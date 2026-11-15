@@ -27,7 +27,7 @@ from validation import PROFILE_CFG_FILES, normalize_graphics, normalize_profile,
 
 
 APP_VERSION = "0.1.0"
-MIN_WEB_ACTION_RUNNER_VERSION = "0.7.6"
+MIN_WEB_ACTION_RUNNER_VERSION = "0.7.7"
 MAX_SYNC_BYTES = 4 * 1024 * 1024
 MAX_CFG_BYTES = 2 * 1024 * 1024
 MIN_LAUNCHER_BYTES = 10_000
@@ -45,6 +45,7 @@ ACTION_PROFILES = {
     "play-exec": frozenset(PROFILE_CFG_FILES),
     "apply-profile": frozenset(PROFILE_CFG_FILES),
     "apply-graphics": frozenset(PROFILE_CFG_FILES),
+    "do-all": frozenset(PROFILE_CFG_FILES),
 }
 ACTION_SESSION_COOKIE = "CafeLauncherActionSession"
 ACTION_SESSION_TTL_SECONDS = 3600
@@ -52,6 +53,7 @@ ACTION_REQUEST_TTL_SECONDS = 90
 # The local runner stops a launcher subprocess after 120 seconds. Keep a short
 # reporting margin so a lost runner result becomes INTERRUPTED promptly.
 ACTION_RESULT_TTL_SECONDS = 180
+ACTION_RESULT_TTL_BY_ACTION = {"do-all": 840}
 MAX_ACTION_BODY_BYTES = 16 * 1024
 MAX_ACTION_DETAIL_CHARS = 1000
 MAX_ACTION_EVENTS = 64
@@ -704,13 +706,13 @@ class ApiHandler(BaseHTTPRequestHandler):
                     connection.execute(
                         "UPDATE action_requests SET state = 'FAILED', runner_version = ?, events_json = ?, result_json = ?, "
                         "upload_expires_at = ? WHERE request_hash = ? AND state = 'REQUESTED'",
-                        (runner_version, _json_bytes(events).decode("utf-8"), _json_bytes(result).decode("utf-8"), now + ACTION_RESULT_TTL_SECONDS, request_hash),
+                        (runner_version, _json_bytes(events).decode("utf-8"), _json_bytes(result).decode("utf-8"), now + ACTION_RESULT_TTL_BY_ACTION.get(row["action"], ACTION_RESULT_TTL_SECONDS), request_hash),
                     )
                     row = connection.execute("SELECT * FROM action_requests WHERE request_hash = ?", (request_hash,)).fetchone()
                     connection.commit()
                     self._send_action_state(row, request_id)
                     return
-                upload_expires = now + ACTION_RESULT_TTL_SECONDS
+                upload_expires = now + ACTION_RESULT_TTL_BY_ACTION.get(row["action"], ACTION_RESULT_TTL_SECONDS)
                 connection.execute(
                     "UPDATE action_requests SET state = 'CLAIMED', claim_capability_hash = ?, runner_version = ?, "
                     "upload_expires_at = ? WHERE request_hash = ? AND state = 'REQUESTED'",
@@ -771,7 +773,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "cfgName": cfg_name,
                 "consoleCommands": [],
             }
-        elif action in {"apply-profile", "apply-graphics"}:
+        elif action in {"apply-profile", "apply-graphics", "do-all"}:
             data = {"executionOutcomeKnown": True}
         else:
             data = {
@@ -961,7 +963,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "cfgName": cfg_name,
                 "consoleCommands": commands,
             }
-        elif action in {"apply-profile", "apply-graphics"}:
+        elif action in {"apply-profile", "apply-graphics", "do-all"}:
             if not isinstance(data, dict) or set(data) != {"executionOutcomeKnown"}:
                 return None
             if not isinstance(data["executionOutcomeKnown"], bool):

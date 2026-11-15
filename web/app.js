@@ -4,6 +4,7 @@ const serviceStatus = document.querySelector("#service-status");
 const applyProfileButton = document.querySelector("#apply-profile-button");
 const applyGraphicsButton = document.querySelector("#apply-graphics-button");
 const playButton = document.querySelector("#play-button");
+const doAllButton = document.querySelector("#do-all-button");
 const checkPcButton = document.querySelector("#check-pc-button");
 const profileSelect = document.querySelector("#profile-select");
 const profileDpi = document.querySelector("#profile-dpi");
@@ -14,7 +15,7 @@ const profileCs2Display = document.querySelector("#profile-cs2-display");
 const profileRevisionDisplay = document.querySelector("#profile-revision");
 const profileCfgFiles = new Map();
 const pointerSpeedLevels = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20];
-const actionButtons = [applyProfileButton, applyGraphicsButton, playButton, checkPcButton];
+const actionButtons = [doAllButton, applyProfileButton, applyGraphicsButton, playButton, checkPcButton];
 const resultPanel = document.querySelector("#result-panel");
 const protocolFallback = document.querySelector("#protocol-fallback");
 const protocolLink = document.querySelector("#protocol-link");
@@ -343,6 +344,7 @@ const actionLabels = {
   "apply-profile": "Apply profile",
   "apply-graphics": "Apply game graphics",
   "play-exec": "Play + Exec",
+  "do-all": "Do All",
 };
 
 function confirmAction(action, profile) {
@@ -352,6 +354,7 @@ function confirmAction(action, profile) {
     "apply-profile": `CafeLauncher will apply the verified ${profile} profile to this Windows session. This can change mouse and NVIDIA settings, install the profile CFG, and set supported Logitech live DPI when the mouse is connected. It also honors the profile's LaunchApps setting: when enabled, CafeLauncher starts Steam and FACEIT Anti-Cheat, opens FACEIT matchmaking and the profile's configured website, and opens Mouse Pointer Options. G HUB stays closed so it cannot overwrite live DPI.`,
     "apply-graphics": `CafeLauncher will apply the verified ${profile} CS2 video settings and supported NVIDIA scaling. CS2 must be closed.`,
     "play-exec": `CafeLauncher will verify the current ${profile} profile and CFG, install the reset baseline and profile CFG, then ask Steam to start CS2.`,
+    "do-all": `CafeLauncher will wait up to 10 minutes for FACEIT Anti-Cheat to show a signed-in account and Connected status. Sign in yourself if needed. Then it will run Apply Profile, Game Graphics, and Play + Settings in that order. It stops before later steps if an earlier step fails or is skipped, and checks FACEIT again before launching CS2.`,
   };
   document.querySelector("#confirm-description").textContent = descriptions[action];
   confirmDialog.showModal();
@@ -704,6 +707,7 @@ async function startAction(action, profile = null) {
 applyProfileButton.addEventListener("click", () => startAction("apply-profile", profileSelect.value));
 applyGraphicsButton.addEventListener("click", () => startAction("apply-graphics", profileSelect.value));
 playButton.addEventListener("click", () => startAction("play-exec", profileSelect.value));
+doAllButton.addEventListener("click", () => startAction("do-all", profileSelect.value));
 checkPcButton.addEventListener("click", () => startAction("detect-pc"));
 document.querySelector("#clear-recent-button").addEventListener("click", () => {
   try { sessionStorage.removeItem(recentStorageKey); }

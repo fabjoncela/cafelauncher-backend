@@ -462,7 +462,7 @@ class ApiTests(unittest.TestCase):
             "steps": [{"name": "CS2 settings", "status": "SUCCESS", "detail": "Verified."}],
             "data": {"executionOutcomeKnown": True},
         }
-        for action in ("apply-profile", "apply-graphics"):
+        for action in ("apply-profile", "apply-graphics", "do-all"):
             with self.subTest(action=action):
                 self.assertEqual(server.ApiHandler._validate_action_result(action, valid), valid)
                 self.assertIsNone(server.ApiHandler._validate_action_result(action, {
@@ -485,6 +485,7 @@ class ApiTests(unittest.TestCase):
             ("detect-pc", None),
             ("apply-profile", "Provmode"),
             ("apply-graphics", "Provmode"),
+            ("do-all", "Provmode"),
             ("play-exec", "Provmode"),
         ):
             with self.subTest(action=action):
@@ -601,6 +602,9 @@ class ApiTests(unittest.TestCase):
         self.assertIn(b"1. Apply profile", home)
         self.assertIn(b"2. Apply game graphics", home)
         self.assertIn(b"3. Play + Exec", home)
+        self.assertIn(b"Do All", home)
+        self.assertIn(b'id="do-all-button"', home)
+        self.assertIn(b"do-all", app_js)
         self.assertIn(b'id="profile-cs2-display"', home)
         self.assertIn(b'id="profile-revision"', home)
         self.assertIn(b"formatCs2Resolution", app_js)
@@ -939,6 +943,7 @@ class ApiTests(unittest.TestCase):
 
     def test_web_action_upload_expiry_becomes_interrupted_and_rejects_late_results(self) -> None:
         self.assertEqual(server.ACTION_RESULT_TTL_SECONDS, 180)
+        self.assertEqual(server.ACTION_RESULT_TTL_BY_ACTION["do-all"], 840)
         request_id, session_cookie, _csrf = self.create_action("detect-pc")
         capability = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii").rstrip("=")
         claim_body = json.dumps({"runnerVersion": server.MIN_WEB_ACTION_RUNNER_VERSION, "protocolVersion": 1, "claimCapability": capability}).encode()
@@ -975,6 +980,21 @@ class ApiTests(unittest.TestCase):
             headers={"Authorization": f"Bearer {capability}"},
         )
         self.assertEqual(status, 410)
+
+    def test_do_all_action_is_pinned_to_a_profile_revision(self) -> None:
+        request_id, _session, _csrf = self.create_action("do-all", "FabMode")
+        capability = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii").rstrip("=")
+        claim_body = json.dumps({
+            "runnerVersion": server.MIN_WEB_ACTION_RUNNER_VERSION,
+            "protocolVersion": 1,
+            "claimCapability": capability,
+        }).encode()
+        status, _, response = self.request(f"/v1/actions/{request_id}/claim", method="POST", body=claim_body)
+        self.assertEqual(status, 200)
+        payload = json.loads(response)
+        self.assertEqual(payload["action"], "do-all")
+        self.assertEqual(payload["profile"], "FabMode")
+        self.assertEqual(payload["profileRevision"], 1)
 
     def test_health_reports_database_unavailable(self) -> None:
         with patch.object(server, "_connect", side_effect=sqlite3.OperationalError("simulated storage outage")):
