@@ -214,6 +214,8 @@ If GitHub is unreachable, the saved backend data and dirty generation remain in 
 
 ## Current CafeLauncher integration and release boundaries
 
+The **logFc** row below **Do All** sends the selected profile in an action ticket. It requires Web Runner 0.7.12 or newer. The runner uses that PC's Home PC settings and the same FACEIT routine as the desktop launcher. The API receives progress and result status only. Credentials stay on the Windows device. Older runners can still claim the existing web actions.
+
 The backend-integrated CafeLauncher client is active on the source project's `main` branch and uses this API for profile, graphics, and CFG reads plus atomic profile-bundle writes. Reads fall back to the public GitHub mirror only after validating manifest identity, expected paths, and payload hashes. The client checks revisions, reads successful writes back, and keeps failed writes locally for retry.
 
 Launcher distribution and profile data are separate. **Launcher updates remain on the original `Cs-script` GitHub update endpoints and the existing Google Drive distribution workflow.** The backend release manifest and publisher are available, but they are not wired into the launcher updater; no launcher release has been published through this backend as of 2026-11-09. Keep the graphics module's reviewed Git blob SHA pin and its GitHub source. The optional Logitech helper download also remains on its separate GitHub release. These are current boundaries, not unimplemented profile API integration.

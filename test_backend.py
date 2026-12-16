@@ -462,7 +462,7 @@ class ApiTests(unittest.TestCase):
             "steps": [{"name": "CS2 settings", "status": "SUCCESS", "detail": "Verified."}],
             "data": {"executionOutcomeKnown": True},
         }
-        for action in ("apply-profile", "apply-graphics", "do-all"):
+        for action in ("apply-profile", "apply-graphics", "do-all", "logfc"):
             with self.subTest(action=action):
                 self.assertEqual(server.ApiHandler._validate_action_result(action, valid), valid)
                 self.assertIsNone(server.ApiHandler._validate_action_result(action, {
@@ -604,6 +604,9 @@ class ApiTests(unittest.TestCase):
         self.assertIn(b"3. Play + Exec", home)
         self.assertIn(b"Do All", home)
         self.assertIn(b'id="do-all-button"', home)
+        self.assertIn(b'id="logfc-button"', home)
+        self.assertLess(home.index(b'id="do-all-button"'), home.index(b'id="logfc-button"'))
+        self.assertIn(b'startAction("logfc", profileSelect.value)', app_js)
         self.assertIn(b"do-all", app_js)
         self.assertIn(b'id="profile-cs2-display"', home)
         self.assertIn(b'id="profile-revision"', home)
@@ -995,6 +998,28 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(payload["action"], "do-all")
         self.assertEqual(payload["profile"], "FabMode")
         self.assertEqual(payload["profileRevision"], 1)
+
+    def test_logfc_requires_updated_runner_and_pins_the_selected_profile(self) -> None:
+        for version, expected_state in ((server.MIN_WEB_ACTION_RUNNER_VERSION, "FAILED"),
+                                        (server.MIN_LOGFC_RUNNER_VERSION, "CLAIMED")):
+            with self.subTest(version=version):
+                request_id, _session, _csrf = self.create_action("logfc", "BrileMode")
+                capability = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii").rstrip("=")
+                claim = json.dumps({
+                    "runnerVersion": version,
+                    "protocolVersion": 1,
+                    "claimCapability": capability,
+                }).encode()
+                status, _, response = self.request(f"/v1/actions/{request_id}/claim", method="POST", body=claim)
+                self.assertEqual(status, 200)
+                state = json.loads(response)
+                self.assertEqual(state["state"], expected_state)
+                self.assertEqual(state["action"], "logfc")
+                self.assertEqual(state["profile"], "BrileMode")
+                self.assertEqual(state["profileRevision"], 1)
+                if expected_state == "FAILED":
+                    self.assertTrue(state["runnerUpdateRequired"])
+                    self.assertEqual(state["minimumRunnerVersion"], server.MIN_LOGFC_RUNNER_VERSION)
 
     def test_health_reports_database_unavailable(self) -> None:
         with patch.object(server, "_connect", side_effect=sqlite3.OperationalError("simulated storage outage")):

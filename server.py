@@ -30,6 +30,7 @@ from validation import PROFILE_CFG_FILES, normalize_graphics, normalize_profile,
 
 APP_VERSION = "0.1.0"
 MIN_WEB_ACTION_RUNNER_VERSION = "0.7.11"
+MIN_LOGFC_RUNNER_VERSION = "0.7.12"
 MAX_SYNC_BYTES = 4 * 1024 * 1024
 MAX_CFG_BYTES = 2 * 1024 * 1024
 MIN_LAUNCHER_BYTES = 10_000
@@ -48,6 +49,7 @@ ACTION_PROFILES = {
     "apply-profile": frozenset(PROFILE_CFG_FILES),
     "apply-graphics": frozenset(PROFILE_CFG_FILES),
     "do-all": frozenset(PROFILE_CFG_FILES),
+    "logfc": frozenset(PROFILE_CFG_FILES),
 }
 ACTION_SESSION_COOKIE = "CafeLauncherActionSession"
 ACTION_SESSION_TTL_SECONDS = 3600
@@ -55,7 +57,7 @@ ACTION_REQUEST_TTL_SECONDS = 90
 # The local runner stops a launcher subprocess after 120 seconds. Keep a short
 # reporting margin so a lost runner result becomes INTERRUPTED promptly.
 ACTION_RESULT_TTL_SECONDS = 180
-ACTION_RESULT_TTL_BY_ACTION = {"do-all": 840}
+ACTION_RESULT_TTL_BY_ACTION = {"do-all": 840, "logfc": 240}
 MAX_ACTION_BODY_BYTES = 16 * 1024
 MAX_ACTION_DETAIL_CHARS = 1000
 MAX_ACTION_EVENTS = 64
@@ -520,7 +522,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "profile": request_row["profile_name"],
                 "profileRevision": request_row["profile_revision"],
                 "runnerVersion": request_row["runner_version"],
-                "minimumRunnerVersion": MIN_WEB_ACTION_RUNNER_VERSION,
+                "minimumRunnerVersion": MIN_LOGFC_RUNNER_VERSION if request_row["action"] == "logfc" else MIN_WEB_ACTION_RUNNER_VERSION,
                 "runnerUpdateRequired": runner_update_required,
                 "state": state,
                 "cancelRequested": bool(request_row["cancel_requested"]),
@@ -740,9 +742,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                     connection.commit()
                     self._error(410, "action_expired", "This action request expired. Return to the page and retry.")
                     return
-                if not self._runner_version_is_current(runner_version):
+                minimum_version = MIN_LOGFC_RUNNER_VERSION if row["action"] == "logfc" else MIN_WEB_ACTION_RUNNER_VERSION
+                if not self._runner_version_is_current(runner_version, minimum_version):
                     detail = (
-                        f"Installed runner v{runner_version} is too old; v{MIN_WEB_ACTION_RUNNER_VERSION} or newer is required. "
+                        f"Installed runner v{runner_version} is too old; v{minimum_version} or newer is required. "
                         "Use Download CafeLauncher and open the downloaded file once to update this PC, then retry."
                     )
                     step = {"name": "Runner update", "status": "FAILED", "detail": detail}
@@ -791,23 +794,24 @@ class ApiHandler(BaseHTTPRequestHandler):
         )
 
     @staticmethod
-    def _runner_version_is_current(version: str) -> bool:
+    def _runner_version_is_current(version: str, minimum_version: str = MIN_WEB_ACTION_RUNNER_VERSION) -> bool:
         if re.fullmatch(r"\d+\.\d+\.\d+", version) is None:
             return False
         return tuple(int(part) for part in version.split(".")) >= tuple(
-            int(part) for part in MIN_WEB_ACTION_RUNNER_VERSION.split(".")
+            int(part) for part in minimum_version.split(".")
         )
 
     @staticmethod
     def _runner_update_required_result(action: str, profile: str | None, version: str) -> dict[str, object]:
+        minimum_version = MIN_LOGFC_RUNNER_VERSION if action == "logfc" else MIN_WEB_ACTION_RUNNER_VERSION
         summary = (
             f"This PC's CafeLauncher runner (v{version}) needs an update before it can run this action. "
-            f"Download and open the latest CafeLauncher runner (v{MIN_WEB_ACTION_RUNNER_VERSION}), then retry."
+            f"Download and open the latest CafeLauncher runner (v{minimum_version}), then retry."
         )
         step = {
             "name": "Runner update",
             "status": "FAILED",
-            "detail": f"v{version} is older than the required v{MIN_WEB_ACTION_RUNNER_VERSION}.",
+            "detail": f"v{version} is older than the required v{minimum_version}.",
         }
         if action == "play-exec":
             cfg_name = PROFILE_CFG_FILES[profile]
@@ -818,7 +822,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "cfgName": cfg_name,
                 "consoleCommands": [],
             }
-        elif action in {"apply-profile", "apply-graphics", "do-all"}:
+        elif action in {"apply-profile", "apply-graphics", "do-all", "logfc"}:
             data = {"executionOutcomeKnown": True}
         else:
             data = {
@@ -1008,7 +1012,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "cfgName": cfg_name,
                 "consoleCommands": commands,
             }
-        elif action in {"apply-profile", "apply-graphics", "do-all"}:
+        elif action in {"apply-profile", "apply-graphics", "do-all", "logfc"}:
             if not isinstance(data, dict) or set(data) != {"executionOutcomeKnown"}:
                 return None
             if not isinstance(data["executionOutcomeKnown"], bool):

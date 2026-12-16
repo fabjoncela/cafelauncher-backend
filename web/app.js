@@ -5,6 +5,7 @@ const applyProfileButton = document.querySelector("#apply-profile-button");
 const applyGraphicsButton = document.querySelector("#apply-graphics-button");
 const playButton = document.querySelector("#play-button");
 const doAllButton = document.querySelector("#do-all-button");
+const logFcButton = document.querySelector("#logfc-button");
 const checkPcButton = document.querySelector("#check-pc-button");
 const profileSelect = document.querySelector("#profile-select");
 const profileDpi = document.querySelector("#profile-dpi");
@@ -15,7 +16,7 @@ const profileCs2Display = document.querySelector("#profile-cs2-display");
 const profileRevisionDisplay = document.querySelector("#profile-revision");
 const profileCfgFiles = new Map();
 const pointerSpeedLevels = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20];
-const actionButtons = [doAllButton, applyProfileButton, applyGraphicsButton, playButton, checkPcButton];
+const actionButtons = [doAllButton, logFcButton, applyProfileButton, applyGraphicsButton, playButton, checkPcButton];
 const resultPanel = document.querySelector("#result-panel");
 const protocolFallback = document.querySelector("#protocol-fallback");
 const protocolLink = document.querySelector("#protocol-link");
@@ -345,6 +346,7 @@ const actionLabels = {
   "apply-graphics": "Apply game graphics",
   "play-exec": "Play + Exec",
   "do-all": "Do All",
+  logfc: "logFc",
 };
 
 function confirmAction(action, profile) {
@@ -632,7 +634,7 @@ async function startAction(action, profile = null) {
   profileSelect.disabled = true;
   // Apply Profile is a one-click action, matching the local CafeLauncher dashboard.
   // Its profile routine already applies settings and launches configured apps.
-  if (action !== "detect-pc" && action !== "apply-profile") {
+  if (action !== "detect-pc" && action !== "apply-profile" && action !== "logfc") {
     try {
       if (!(await confirmAction(action, profile))) {
         activeRequest = false;
@@ -708,6 +710,7 @@ applyProfileButton.addEventListener("click", () => startAction("apply-profile", 
 applyGraphicsButton.addEventListener("click", () => startAction("apply-graphics", profileSelect.value));
 playButton.addEventListener("click", () => startAction("play-exec", profileSelect.value));
 doAllButton.addEventListener("click", () => startAction("do-all", profileSelect.value));
+logFcButton.addEventListener("click", () => startAction("logfc", profileSelect.value));
 checkPcButton.addEventListener("click", () => startAction("detect-pc"));
 document.querySelector("#clear-recent-button").addEventListener("click", () => {
   try { sessionStorage.removeItem(recentStorageKey); }
