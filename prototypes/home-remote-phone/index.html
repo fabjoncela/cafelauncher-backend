@@ -80,6 +80,13 @@ h1{font-size:38px;font-weight:725}h2{font-size:22px;font-weight:700}h3{font-size
 .padded{padding:20px}.large-stack{display:grid;gap:18px}
 .profile-info{display:grid;grid-template-columns:1fr minmax(0,44%);gap:12px;align-items:center}.profile-info .eyebrow{margin-bottom:6px}
 .profile-select{font-size:13px;width:100%}
+.runner-overview{margin-bottom:24px}.runner-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.runner-head h2{font-size:18px}
+.status-link{min-height:44px;display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:680;text-underline-offset:3px}
+.status-link .icon{width:15px;height:15px}.runner-grid,.profile-details dl,.readiness-grid{display:grid;gap:9px 14px;grid-template-columns:repeat(3,minmax(0,1fr));margin:8px 0}
+.runner-grid dt,.profile-details dt,.readiness-grid dt{color:var(--muted);font-size:11px}.runner-grid dd,.profile-details dd,.readiness-grid dd{margin:4px 0 0;font-size:13px;font-weight:650;overflow-wrap:anywhere}
+.runner-note{margin-top:9px}.profile-details{grid-column:1/-1;border-top:1px solid var(--border);padding-top:10px}.profile-details summary{font-size:13px}
+.readiness-grid{margin-top:12px}.readiness-check{margin-top:16px}
+@media(max-width:430px){.runner-grid{grid-template-columns:.9fr 1fr 1.35fr;gap:8px}.runner-overview{padding:12px}.runner-grid dd{font-size:12px}.readiness-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .big-action{display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap;background:#212a19;border-color:#475737}.big-action p{font-size:12px;color:var(--soft);margin-top:6px;max-width:46ch}.big-action h2{font-size:25px}
 .rows{padding:0 14px}
 .row{padding:13px 0;display:flex;align-items:center;justify-content:space-between;gap:14px}
@@ -138,13 +145,22 @@ footer{margin-top:16px}
 <div class="metric"><span class="metric-name"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg> Café agent</span><div class="metric-value" id="agent-value"></div><p class="metric-detail" id="agent-detail"></p></div>
 <div class="metric"><span class="metric-name"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg> Last power-on check</span><div class="metric-value" id="wake-value"></div><p class="metric-detail" id="wake-detail"></p></div>
 </div>
+<section class="card runner-overview" aria-labelledby="runner-heading">
+<div class="runner-head"><h2 id="runner-heading">Web Runner</h2><a class="status-link" href="https://fabjon-hp.tail681ec9.ts.net:10000/status" target="_blank" rel="noopener noreferrer">Backend status<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div>
+<dl class="runner-grid"><div><dt>Runner status</dt><dd>Not checked</dd></div><div><dt>Web app version</dt><dd>v0.1.0</dd></div><div><dt>Web app updated</dt><dd><time datetime="2026-12-17T01:44:48Z">Dec 17, 2026</time></dd></div></dl>
+<p class="muted compact runner-note">Version and date are a reference snapshot. Web Runner status is separate from the Café agent and is not checked in this preview.</p>
+</section>
 <section aria-labelledby="quick-title"><div class="section-head"><h2 id="quick-title">Quick actions</h2><span>Preview only</span></div><div class="quick-grid"><button type="button" class="quick" disabled><svg class="icon" aria-hidden="true"><use href="#i-steam"/></svg>Open Steam</button><button type="button" class="quick" disabled><svg class="icon" aria-hidden="true"><use href="#i-graphics"/></svg>NVIDIA Control Panel</button><button type="button" class="quick" disabled><svg class="icon" aria-hidden="true"><use href="#i-coffee"/></svg>Open Café</button><button type="button" class="quick" disabled><svg class="icon" aria-hidden="true"><use href="#i-device"/></svg>Check this PC</button></div><p class="callout"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg> PC actions need a signed-in Windows session and a ready Café agent.</p></section>
 </section>
 <section id="screen-play" aria-labelledby="play-title" hidden>
 <div class="page-head"><h1 id="play-title" tabindex="-1">Play</h1><p>Pick a profile, then choose the setup you want to run.</p></div>
 <div class="large-stack">
-<div class="card padded profile-info"><div><p class="eyebrow">Active profile</p><h2 id="profile-name">Daily setup</h2><p class="muted compact" id="profile-summary">Example profile · 800 DPI · personal graphics</p></div><select id="profile-select" class="profile-select" aria-label="Choose a mock profile"><option value="daily">Daily setup</option><option value="match">Match setup</option></select></div>
-<div class="card padded big-action"><div><p class="eyebrow">Full setup</p><h2>Do All</h2><p>Apply your setup and run the FACEIT and game steps in one flow.</p></div><button class="action placeholder primary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Do All<span class="sample-tag">Mock</span></button></div>
+<div class="card padded profile-info">
+<div><p class="eyebrow">Active profile · preview</p><h2 id="profile-name">FabMode</h2><p class="muted compact" id="profile-summary">CFG: fab.cfg</p></div>
+<select id="profile-select" class="profile-select" aria-label="Choose a preview profile"><option value="FabMode">FabMode</option><option value="ArliMode">ArliMode</option><option value="BrileMode">BrileMode</option><option value="ArmlMode">ArmlMode</option><option value="OliMode">OliMode</option><option value="Provmode">Provmode</option></select>
+<details class="profile-details"><summary>Profile details</summary><dl><div><dt>DPI</dt><dd>Not loaded</dd></div><div><dt>Pointer</dt><dd>Not loaded</dd></div><div><dt>Display</dt><dd>Not loaded</dd></div><div><dt>CS2</dt><dd>Not loaded</dd></div><div><dt>Backend version</dt><dd>Not loaded</dd></div></dl><p class="muted compact">The names and CFGs are from Café. Selecting one here only previews it and does not change the PC.</p></details>
+</div>
+<div class="card padded big-action"><div><p class="eyebrow">Full setup</p><h2>Do All</h2><p>After FACEIT Anti-Cheat shows Connected, run Apply profile, Apply game graphics, then Play + Exec. Do All does not sign you in.</p></div><button class="action placeholder primary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Do All<span class="sample-tag">Mock</span></button></div>
 <div><div class="section-head"><h2>Individual steps</h2><span>Run only what you need</span></div><div class="card rows"><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><div><h3>Apply profile</h3><p>Mouse, display, and profile settings.</p></div></div><button class="action placeholder secondary" type="button" disabled>Apply</button></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-graphics"/></svg><div><h3>Apply game graphics</h3><p>Use the selected CS2 graphics preset.</p></div></div><button class="action placeholder secondary" type="button" disabled>Apply</button></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><div><h3>Play + Exec</h3><p>Start CS2 and run the selected configuration.</p></div></div><button class="action placeholder secondary" type="button" disabled>Play</button></div></div></div>
 <details class="card padded"><summary>FACEIT tools</summary><p class="muted compact">Optional setup before you play.</p><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><div><h3>logFc</h3><p>Run the existing FACEIT sign-in flow.</p></div></div><button class="action placeholder secondary" type="button" disabled>Run</button></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-command"/></svg><div><h3>rdyrepeek</h3><p>Prepare Repeek and Match Ready.</p></div></div><button class="action placeholder secondary" type="button" disabled>Prepare</button></div></details>
 </div>
@@ -152,7 +168,7 @@ footer{margin-top:16px}
 <section id="screen-activity" aria-labelledby="activity-title" hidden>
 <div class="page-head"><h1 id="activity-title" tabindex="-1">Activity</h1><p>See what your PC is doing and what happened last.</p></div>
 <div class="large-stack"><div class="card padded"><div class="history-head"><h3>Apply game graphics</h3><span class="state-chip warn">In progress · example</span></div><div class="progress" role="progressbar" aria-label="Example action progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="58"><span></span></div><p class="muted compact">Step 2 of 3 · Applying the selected settings</p><div class="control-cluster"><button class="action placeholder secondary" type="button" disabled>Stop action</button></div></div>
-<div><div class="section-head"><h2>Recent activity</h2><span>Example history</span></div><div class="card rows"><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><div><h3>logFc</h3><p>FACEIT sign-in timed out. Nothing else was run.</p><div class="history-time">Today · 21:12</div></div></div><span class="state-chip fail">Failed</span></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-power"/></svg><div><h3>Power on</h3><p>PC responded over Tailscale.</p><div class="history-time">Today · 21:04</div></div></div><span class="state-chip">Reachable</span></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><div><h3>Apply profile</h3><p>Daily setup applied.</p><div class="history-time">Yesterday · 19:46</div></div></div><span class="state-chip">Completed</span></div></div></div>
+<div><div class="section-head"><h2>Recent activity</h2><span>Example history</span></div><div class="card rows"><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><div><h3>logFc</h3><p>FACEIT sign-in timed out. Nothing else was run.</p><div class="history-time">Today · 21:12</div></div></div><span class="state-chip fail">Failed</span></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-power"/></svg><div><h3>Power on</h3><p>PC responded over Tailscale.</p><div class="history-time">Today · 21:04</div></div></div><span class="state-chip">Reachable</span></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><div><h3>Apply profile</h3><p>FabMode applied.</p><div class="history-time">Yesterday · 19:46</div></div></div><span class="state-chip">Completed</span></div></div></div>
 <div><button class="action placeholder secondary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>Download example action log</button></div></div>
 </section>
 <section id="screen-settings" aria-labelledby="settings-title" hidden>
@@ -162,10 +178,11 @@ footer{margin-top:16px}
 <div id="paired-content"><div class="settings-meta"><div><span class="eyebrow">Device</span><p>Gaming PC</p></div><div><span class="eyebrow">Last check-in</span><p id="pair-checkin">Just now</p></div></div><div class="control-cluster"><button class="action placeholder secondary" type="button" disabled>Replace pairing</button><button class="action placeholder danger" type="button" disabled>Unpair PC</button></div><p class="muted compact" style="margin-top:8px">Replacing or unpairing would require confirmation in the live version.</p></div>
 <div id="unpaired-content" hidden><p class="muted compact" style="margin-top:9px">When this is connected, Café on Windows will use a one-time pairing secret. The prototype does not generate secrets.</p><div class="control-cluster"><button class="action placeholder primary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>Pair a PC<span class="sample-tag">Mock</span></button></div></div>
 </section>
+<details class="card padded" id="readiness-preview"><summary>Check this PC · Not checked</summary><p class="muted compact">Preview of the optional, read-only readiness check.</p><dl class="readiness-grid"><div><dt>CafeLauncher</dt><dd>Not checked</dd></div><div><dt>Steam</dt><dd>Not checked</dd></div><div><dt>Steam session</dt><dd>Not checked</dd></div><div><dt>CS2 install</dt><dd>Not checked</dd></div><div><dt>Logitech live DPI</dt><dd>Checked during Apply profile</dd></div></dl></details>
 <section aria-labelledby="tools-title"><div class="section-head"><h2 id="tools-title">Device tools</h2><span>Preview only</span></div><div class="card rows"><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-device"/></svg><div><h3>Check this PC</h3><p>Run a short check from the paired computer.</p></div></div><button class="action placeholder secondary" type="button" disabled>Check</button></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-steam"/></svg><div><h3>Open Steam</h3><p>Open Steam on the gaming PC.</p></div></div><button class="action placeholder secondary" type="button" disabled>Open</button></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-graphics"/></svg><div><h3>Open NVIDIA Control Panel</h3><p>Open the graphics control panel on the PC.</p></div></div><button class="action placeholder secondary" type="button" disabled>Open</button></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-coffee"/></svg><div><h3>Open Café</h3><p>Open the desktop Café launcher.</p></div></div><button class="action placeholder secondary" type="button" disabled>Open</button></div></div></section>
 </div>
 </section>
-<footer>Concept only. Navigation and scenario switching are local to this file. No live data, pairing, or PC actions.</footer>
+<footer>Concept only. Navigation and previews are local. Backend status opens the existing read-only page; no live PC data, pairing, or PC actions.</footer>
 </main><nav class="bottom-nav" aria-label="Main navigation"><button type="button" class="nav-button" data-nav="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span>Home</span></button><button type="button" class="nav-button" data-nav="play"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Play</span></button><button type="button" class="nav-button" data-nav="activity"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg><span>Activity</span></button></nav>
 </div>
 <script>
@@ -178,7 +195,7 @@ const scene = {
  reachable:{tone:"warn",kicker:"Paired device · waiting for Café",title:"PC is reachable",desc:"Tailscale replied, but Café hasn’t checked in. Sign in to Windows to use desktop actions.",reach:["Reachable","PC answered over Tailscale.","good"],agent:["Not ready","Waiting for a signed-in agent.","warn"],wake:["Confirmed","Today, 21:04 · Tailscale reply.","good"],checkin:"Yesterday, 23:12"},
  unpaired:{tone:"idle",kicker:"First-time setup",title:"Pair a PC to get started",desc:"Connect your Home PC from Café Settings on Windows. This demo doesn’t create a pairing secret.",reach:["No PC paired","Status will appear after pairing.","idle"],agent:["Not connected","No paired Windows agent.","idle"],wake:["No check yet","Power on is available after setup.","idle"],checkin:"—",cta:"pair"}
 };
-const profiles = {daily:["Daily setup","Example profile · 800 DPI · personal graphics"],match:["Match setup","Example profile · 400 DPI · competitive graphics"]};
+const profiles = {"FabMode":"fab.cfg","ArliMode":"arli.cfg","BrileMode":"brile.cfg","ArmlMode":"arml.cfg","OliMode":"oli.cfg","Provmode":"prov.cfg"};
 const pages = ["home","play","activity","settings"];
 const graphic = document.querySelector(".hero-graphic");
 const selector = $("scenario");
@@ -241,9 +258,10 @@ function setScene(id) {
 for(const button of document.querySelectorAll("[data-nav]")) button.addEventListener("click",()=>setPage(button.dataset.nav,true));
 selector.addEventListener("change",()=>setScene(selector.value));
 $("profile-select").addEventListener("change",event=>{
- const profile=profiles[event.target.value]||profiles.daily;
- $("profile-name").textContent=profile[0];
- $("profile-summary").textContent=profile[1];
+ const name=event.target.value;
+ if(!Object.hasOwn(profiles,name)) return;
+ $("profile-name").textContent=name;
+ $("profile-summary").textContent="CFG: "+profiles[name];
 });
 const params=new URLSearchParams(location.search);
 setScene(params.get("state")||"ready");

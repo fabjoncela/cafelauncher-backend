@@ -1,13 +1,14 @@
 # Café Home Remote phone prototype
 
-Open `index.html` directly in a browser. It is a self-contained review artifact, not an entry point for the backend or the live private dashboard. It requires no network connection.
+Open `index.html` directly in a browser. It is a self-contained review artifact, not an entry point for the backend or the live private dashboard. The prototype requires no network connection. The optional **Backend status** link opens the existing read-only status page in a separate tab.
 
 ## Review paths
 
 - **Home:** Use the **Simulate** selector to compare ready, offline, waking, awaiting Windows sign-in, and unpaired states. Reachability, agent readiness, and the last wake check each have their own description.
-- **Play:** Pick a mock profile. **Do All** is the main shortcut; **Apply profile**, **Apply game graphics**, and **Play + Exec** remain separate. Expand FACEIT tools to find **logFc** and **rdyrepeek**.
+- **Home → Web Runner:** Runner status stays **Not checked**. Web app version and update date are a static reference snapshot. The existing **Backend status** link is intentionally live and read-only.
+- **Play:** Preview the real Café profile names and CFGs, including **FabMode** and **ArliMode**. Other profile values are not loaded. **Do All** is the main shortcut; **Apply profile**, **Apply game graphics**, and **Play + Exec** remain separate. Expand FACEIT tools to find **logFc** and **rdyrepeek**.
 - **Activity:** See an example with a command in progress, a failed FACEIT action, and a completed wake check. These are examples, not your personal action history.
-- **Settings → Paired PC:** See the paired device and last check-in. **Replace pairing** and **Unpair PC** are mock controls. In the unpaired scenario, the **Pair a PC** placeholder is also prominent on Home. Device tools live below pairing.
+- **Settings → Paired PC:** See the paired device and last check-in. **Replace pairing** and **Unpair PC** are mock controls. In the unpaired scenario, the **Pair a PC** placeholder is also prominent on Home. Device tools and the read-only readiness check preview live below pairing.
 
 ## UX from the current dashboard
 
@@ -17,6 +18,6 @@ The Café web app supplies the action inventory, not the visual design. The prot
 
 ## Scope boundary
 
-Only view navigation, scene selection, profile preview, and disclosure work locally. No forms submit, all mock PC controls are disabled, the content security policy blocks network connections, and no profile, address, credential, or real wake event is used. There are no backend, Windows agent, Tailscale, or deployment changes.
+Only view navigation, scene selection, profile preview, and disclosure work locally. No forms submit, all mock PC controls are disabled, the content security policy blocks network connections, and no profile is applied and no private device address, credential, or real wake event is used. There are no backend, Windows agent, Tailscale, or deployment changes.
 
 For a later implementation, connect read-only live status first, then the already-supported Home Remote actions, then individual Café workflows. Add the combined **Do All** only after the individual actions report progress, failure, and results clearly. Keep the named-action allowlist and the sign-in and CS2 safeguards.
