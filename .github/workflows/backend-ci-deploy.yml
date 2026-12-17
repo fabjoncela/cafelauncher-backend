@@ -33,15 +33,60 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run backend tests
         run: python -m unittest -v test_backend
+      - name: Run private Home Remote tests
+        run: python -m unittest discover -s home-remote -v
       - name: Check viewer and launcher schema parity
         run: python tools/check_launcher_schema.py --launcher-root launcher
 
+  deploy_scope:
+    name: Determine whether push changes the backend API or mirror
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      api_changed: ${{ steps.diff.outputs.api_changed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Compare the whole push, excluding standalone Home Remote files
+        id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$BEFORE" =~ ^0+$ ]]; then
+            BEFORE=$(git hash-object -t tree -w --stdin </dev/null)
+          elif ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            # A forced push can leave its previous tip outside fetched branch history.
+            git fetch --no-tags origin "$BEFORE"
+            git cat-file -e "$BEFORE^{commit}"
+          fi
+          git cat-file -e "$AFTER^{commit}"
+          changed=$(mktemp)
+          trap 'rm -f "$changed"' EXIT
+          git diff --no-renames --name-only -z "$BEFORE" "$AFTER" -- . \
+            ':(exclude)home-remote/**' \
+            ':(exclude)context.md' \
+            ':(exclude)README.md' \
+            ':(exclude).github/workflows/backend-ci-deploy.yml' > "$changed"
+          if [[ -s "$changed" ]]; then
+            echo 'api_changed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'api_changed=false' >> "$GITHUB_OUTPUT"
+          fi
+
   deploy:
     name: Deploy tested main revision
-    needs: tests
+    needs: [tests, deploy_scope]
     if: >-
+      !cancelled() && needs.tests.result == 'success' &&
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && needs.deploy_scope.result == 'success' &&
+        needs.deploy_scope.outputs.api_changed == 'true'))
     runs-on: [self-hosted, Linux, X64, cafe-backend-deploy]
     environment: production
     timeout-minutes: 10

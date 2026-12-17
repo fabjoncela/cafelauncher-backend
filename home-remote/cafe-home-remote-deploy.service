@@ -1,0 +1,12 @@
+[Unit]
+Description=Update the private CafeLauncher Home Remote dashboard from reviewed main
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/cafe-home-remote/dashboard.env
+ExecStart=/usr/bin/python3 -I %h/.local/lib/cafe-home-remote/deploy_dashboard.py
+TimeoutStartSec=150
+TimeoutStopSec=35
+NoNewPrivileges=yes
+UMask=0077
