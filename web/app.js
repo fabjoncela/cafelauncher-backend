@@ -6,6 +6,7 @@ const applyGraphicsButton = document.querySelector("#apply-graphics-button");
 const playButton = document.querySelector("#play-button");
 const doAllButton = document.querySelector("#do-all-button");
 const logFcButton = document.querySelector("#logfc-button");
+const readyRepeekButton = document.querySelector("#rdyrepeek-button");
 const checkPcButton = document.querySelector("#check-pc-button");
 const profileSelect = document.querySelector("#profile-select");
 const profileDpi = document.querySelector("#profile-dpi");
@@ -16,7 +17,7 @@ const profileCs2Display = document.querySelector("#profile-cs2-display");
 const profileRevisionDisplay = document.querySelector("#profile-revision");
 const profileCfgFiles = new Map();
 const pointerSpeedLevels = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20];
-const actionButtons = [doAllButton, logFcButton, applyProfileButton, applyGraphicsButton, playButton, checkPcButton];
+const actionButtons = [doAllButton, logFcButton, readyRepeekButton, applyProfileButton, applyGraphicsButton, playButton, checkPcButton];
 const resultPanel = document.querySelector("#result-panel");
 const protocolFallback = document.querySelector("#protocol-fallback");
 const protocolLink = document.querySelector("#protocol-link");
@@ -347,6 +348,7 @@ const actionLabels = {
   "play-exec": "Play + Exec",
   "do-all": "Do All",
   logfc: "logFc",
+  rdyrepeek: "rdyrepeek",
 };
 
 function confirmAction(action, profile) {
@@ -634,7 +636,7 @@ async function startAction(action, profile = null) {
   profileSelect.disabled = true;
   // Apply Profile is a one-click action, matching the local CafeLauncher dashboard.
   // Its profile routine already applies settings and launches configured apps.
-  if (action !== "detect-pc" && action !== "apply-profile" && action !== "logfc") {
+  if (action !== "detect-pc" && action !== "apply-profile" && action !== "logfc" && action !== "rdyrepeek") {
     try {
       if (!(await confirmAction(action, profile))) {
         activeRequest = false;
@@ -669,7 +671,7 @@ async function startAction(action, profile = null) {
           cache: "no-store",
           headers: { "Content-Type": "application/json", "X-Cafe-CSRF": csrfToken },
           body: JSON.stringify({ action, profile, clientRequestId: requestId,
-            profileRevision: action === "detect-pc" ? null : selectedProfileRevision }),
+            profileRevision: profile === null ? null : selectedProfileRevision }),
         }));
       } catch (error) {
         if (error.code === "profile_revision_changed" && !revisionRefreshAttempted) {
@@ -711,6 +713,7 @@ applyGraphicsButton.addEventListener("click", () => startAction("apply-graphics"
 playButton.addEventListener("click", () => startAction("play-exec", profileSelect.value));
 doAllButton.addEventListener("click", () => startAction("do-all", profileSelect.value));
 logFcButton.addEventListener("click", () => startAction("logfc", profileSelect.value));
+readyRepeekButton.addEventListener("click", () => startAction("rdyrepeek"));
 checkPcButton.addEventListener("click", () => startAction("detect-pc"));
 document.querySelector("#clear-recent-button").addEventListener("click", () => {
   try { sessionStorage.removeItem(recentStorageKey); }

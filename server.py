@@ -31,6 +31,14 @@ from validation import PROFILE_CFG_FILES, normalize_graphics, normalize_profile,
 APP_VERSION = "0.1.0"
 MIN_WEB_ACTION_RUNNER_VERSION = "0.7.11"
 MIN_LOGFC_RUNNER_VERSION = "0.7.12"
+MIN_RDYREPEEK_RUNNER_VERSION = "0.7.13"
+
+
+def minimum_runner_version(action: str) -> str:
+    return {
+        "logfc": MIN_LOGFC_RUNNER_VERSION,
+        "rdyrepeek": MIN_RDYREPEEK_RUNNER_VERSION,
+    }.get(action, MIN_WEB_ACTION_RUNNER_VERSION)
 MAX_SYNC_BYTES = 4 * 1024 * 1024
 MAX_CFG_BYTES = 2 * 1024 * 1024
 MIN_LAUNCHER_BYTES = 10_000
@@ -50,6 +58,7 @@ ACTION_PROFILES = {
     "apply-graphics": frozenset(PROFILE_CFG_FILES),
     "do-all": frozenset(PROFILE_CFG_FILES),
     "logfc": frozenset(PROFILE_CFG_FILES),
+    "rdyrepeek": None,
 }
 ACTION_SESSION_COOKIE = "CafeLauncherActionSession"
 ACTION_SESSION_TTL_SECONDS = 3600
@@ -522,7 +531,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "profile": request_row["profile_name"],
                 "profileRevision": request_row["profile_revision"],
                 "runnerVersion": request_row["runner_version"],
-                "minimumRunnerVersion": MIN_LOGFC_RUNNER_VERSION if request_row["action"] == "logfc" else MIN_WEB_ACTION_RUNNER_VERSION,
+                "minimumRunnerVersion": minimum_runner_version(request_row["action"]),
                 "runnerUpdateRequired": runner_update_required,
                 "state": state,
                 "cancelRequested": bool(request_row["cancel_requested"]),
@@ -614,14 +623,14 @@ class ApiHandler(BaseHTTPRequestHandler):
         expected_profiles = ACTION_PROFILES[action]
         if expected_profiles is None:
             if profile_name is not None:
-                self._error(422, "invalid_action_profile", "Detect PC does not use a profile.")
+                self._error(422, "invalid_action_profile", "This action does not use a profile.")
                 return
         elif not isinstance(profile_name, str) or profile_name not in expected_profiles:
             self._error(422, "invalid_action_profile", "Choose a supported CafeLauncher profile.")
             return
         if expected_profiles is None:
             if has_revision_hint and revision_hint is not None:
-                self._error(422, "invalid_profile_revision", "Detect PC does not use a profile revision.")
+                self._error(422, "invalid_profile_revision", "This action does not use a profile revision.")
                 return
         elif has_revision_hint and (isinstance(revision_hint, bool) or not isinstance(revision_hint, int) or revision_hint < 1):
             self._error(422, "invalid_profile_revision", "Choose a profile with a valid published revision before running this action.")
@@ -742,7 +751,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                     connection.commit()
                     self._error(410, "action_expired", "This action request expired. Return to the page and retry.")
                     return
-                minimum_version = MIN_LOGFC_RUNNER_VERSION if row["action"] == "logfc" else MIN_WEB_ACTION_RUNNER_VERSION
+                minimum_version = minimum_runner_version(row["action"])
                 if not self._runner_version_is_current(runner_version, minimum_version):
                     detail = (
                         f"Installed runner v{runner_version} is too old; v{minimum_version} or newer is required. "
@@ -803,7 +812,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _runner_update_required_result(action: str, profile: str | None, version: str) -> dict[str, object]:
-        minimum_version = MIN_LOGFC_RUNNER_VERSION if action == "logfc" else MIN_WEB_ACTION_RUNNER_VERSION
+        minimum_version = minimum_runner_version(action)
         summary = (
             f"This PC's CafeLauncher runner (v{version}) needs an update before it can run this action. "
             f"Download and open the latest CafeLauncher runner (v{minimum_version}), then retry."
@@ -822,7 +831,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "cfgName": cfg_name,
                 "consoleCommands": [],
             }
-        elif action in {"apply-profile", "apply-graphics", "do-all", "logfc"}:
+        elif action in {"apply-profile", "apply-graphics", "do-all", "logfc", "rdyrepeek"}:
             data = {"executionOutcomeKnown": True}
         else:
             data = {
@@ -1012,7 +1021,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "cfgName": cfg_name,
                 "consoleCommands": commands,
             }
-        elif action in {"apply-profile", "apply-graphics", "do-all", "logfc"}:
+        elif action in {"apply-profile", "apply-graphics", "do-all", "logfc", "rdyrepeek"}:
             if not isinstance(data, dict) or set(data) != {"executionOutcomeKnown"}:
                 return None
             if not isinstance(data["executionOutcomeKnown"], bool):

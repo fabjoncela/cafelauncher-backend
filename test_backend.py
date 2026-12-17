@@ -605,13 +605,15 @@ class ApiTests(unittest.TestCase):
         self.assertIn(b"Do All", home)
         self.assertIn(b'id="do-all-button"', home)
         self.assertIn(b'id="logfc-button"', home)
+        self.assertIn(b'id="rdyrepeek-button"', home)
+        self.assertIn(b'startAction("rdyrepeek")', app_js)
         self.assertLess(home.index(b'id="do-all-button"'), home.index(b'id="logfc-button"'))
         self.assertIn(b'startAction("logfc", profileSelect.value)', app_js)
         self.assertIn(b"do-all", app_js)
         self.assertIn(b'id="profile-cs2-display"', home)
         self.assertIn(b'id="profile-revision"', home)
         self.assertIn(b"formatCs2Resolution", app_js)
-        self.assertIn(b"profileRevision: action === \"detect-pc\" ? null : selectedProfileRevision", app_js)
+        self.assertIn(b"profileRevision: profile === null ? null : selectedProfileRevision", app_js)
         self.assertIn(b"Math.min(1000, delay + 150)", app_js)
         self.assertIn(b"cafelauncher://v1/warmup", app_js)
         self.assertIn(b"profile_revision_changed", app_js)
@@ -998,6 +1000,26 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(payload["action"], "do-all")
         self.assertEqual(payload["profile"], "FabMode")
         self.assertEqual(payload["profileRevision"], 1)
+
+    def test_rdyrepeek_ticket_has_no_profile_and_requires_its_runner(self) -> None:
+        for version, expected_state in ((server.MIN_LOGFC_RUNNER_VERSION, "FAILED"),
+                                        (server.MIN_RDYREPEEK_RUNNER_VERSION, "CLAIMED")):
+            with self.subTest(version=version):
+                request_id, _session, _csrf = self.create_action("rdyrepeek")
+                capability = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii").rstrip("=")
+                body = json.dumps({"runnerVersion": version, "protocolVersion": 1,
+                                   "claimCapability": capability}).encode()
+                status, _, response = self.request(f"/v1/actions/{request_id}/claim", method="POST", body=body)
+                self.assertEqual(status, 200)
+                state = json.loads(response)
+                self.assertEqual(state["state"], expected_state)
+                self.assertIsNone(state["profile"])
+                self.assertIsNone(state["profileRevision"])
+                if expected_state == "FAILED":
+                    self.assertTrue(state["runnerUpdateRequired"])
+                    self.assertEqual(state["minimumRunnerVersion"], server.MIN_RDYREPEEK_RUNNER_VERSION)
+        result = {"summary": "Repeek ready.", "steps": [], "data": {"executionOutcomeKnown": True}}
+        self.assertEqual(server.ApiHandler._validate_action_result("rdyrepeek", result), result)
 
     def test_logfc_requires_updated_runner_and_pins_the_selected_profile(self) -> None:
         for version, expected_state in ((server.MIN_WEB_ACTION_RUNNER_VERSION, "FAILED"),
