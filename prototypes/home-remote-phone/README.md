@@ -1,11 +1,11 @@
 # Café Home Remote phone prototype
 
-Open `index.html` directly in a browser. It is a self-contained review artifact, not an entry point for the backend or the live private dashboard. The prototype requires no network connection. The optional **Backend status** link opens the existing read-only status page in a separate tab.
+Open `index.html` directly in a browser. It is a self-contained review artifact, not an entry point for the backend or the live private dashboard. The prototype requires no network connection. The optional **Backend status** link opens the existing read-only status page. **Download Web Runner** links to the same Windows installer as the Café dashboard. Neither link runs anything on the paired PC.
 
 ## Review paths
 
 - **Home:** Use the **Simulate** selector to compare ready, offline, waking, awaiting Windows sign-in, and unpaired states. Reachability, agent readiness, and the last wake check each have their own description.
-- **Home → Web Runner:** Runner status stays **Not checked**. Web app version and update date are a static reference snapshot. The existing **Backend status** link is intentionally live and read-only.
+- **Home → Web Runner:** Runner status stays **Not checked**. Web app version and update date are a static reference snapshot. **Backend status** links to the live, read-only page; **Download Web Runner** links to the GitHub release.
 - **Play:** Preview the real Café profile names and CFGs, including **FabMode** and **ArliMode**. Other profile values are not loaded. **Do All** is the main shortcut; **Apply profile**, **Apply game graphics**, and **Play + Exec** remain separate. Expand FACEIT tools to find **logFc** and **rdyrepeek**.
 - **Activity:** See an example with a command in progress, a failed FACEIT action, and a completed wake check. These are examples, not your personal action history.
 - **Settings → Paired PC:** See the paired device and last check-in. **Replace pairing** and **Unpair PC** are mock controls. In the unpaired scenario, the **Pair a PC** placeholder is also prominent on Home. Device tools and the read-only readiness check preview live below pairing.
