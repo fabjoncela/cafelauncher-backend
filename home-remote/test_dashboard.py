@@ -177,7 +177,9 @@ class HTTPTests(unittest.TestCase):
             res = con.getresponse()
             self.assertEqual(res.status, 200)
             self.assertEqual(res.getheader("Referrer-Policy"), "same-origin")
-            self.assertIn(b'<form method="post" action="/pair">', res.read())
+            page = res.read()
+            self.assertIn(b'<form method="post" action="/pair">', page)
+            self.assertIn(b"Sign in to Windows to use the desktop controls.", page)
         finally:
             con.close()
 

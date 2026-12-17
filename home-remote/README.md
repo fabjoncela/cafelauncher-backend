@@ -9,4 +9,30 @@ Run the tests with `python3 -m unittest discover -s home-remote -v`.
 - Use a separate non-root systemd user service; the supplied unit expects `dashboard.py` in `~/.local/lib/cafe-home-remote/` and its private configuration in `~/.config/cafe-home-remote/dashboard.env`. Configure `CAFE_HOME_ORIGIN` (exact private Serve HTTPS origin), `CAFE_HOME_OWNER` (Tailscale login), `CAFE_HOME_MAC` (wired Windows adapter), `CAFE_HOME_BROADCAST` (local LAN broadcast), `CAFE_HOME_DB` (private absolute path), and `CAFE_HOME_PORT` (loopback port). Never commit the deployed configuration or pairing database.
 - Verify the loopback port plus an unused, distinct Serve HTTPS port with `tailscale serve status`, `tailscale funnel status` and `ss -ltn`. The service always binds to loopback; expose only through [private Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). Do not change other listeners, publish with Funnel, put another reverse proxy in front of it, or expose the loopback port. The owner identity header is trusted only at this loopback origin behind Serve.
 - Confirm an unauthenticated request is refused and the owner's `/healthz` returns JSON status before pairing. Test from cellular with Tailscale on/off, and verify existing public routes still work. Prove Wake-on-LAN from full S5 after the Windows agent is paired. A sent magic packet is not proof that the PC booted.
-- Do not add this service to the existing automated API/mirror deploy until the first install is verified. Add dedicated health checks and an independent rollback at that stage.
+
+## Automatic updates
+
+Once the dashboard is running and its private health check passes, install the fixed updater and its two user units from a reviewed commit (run from the repository root). Keep the already-installed dashboard and its private environment file:
+
+```sh
+install -d -m 0700 "$HOME/.local/lib/cafe-home-remote" "$HOME/.config/systemd/user"
+install -m 0600 home-remote/deploy_dashboard.py "$HOME/.local/lib/cafe-home-remote/deploy_dashboard.py"
+install -m 0644 home-remote/cafe-home-remote-deploy.service home-remote/cafe-home-remote-deploy.timer "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user start cafe-home-remote-deploy.service
+systemctl --user enable --now cafe-home-remote-deploy.timer
+```
+
+This runs as the dashboard's existing non-root user. Its home directory and GitHub HTTPS access must be available, and that user's systemd manager must already keep the dashboard running when logged out. No GitHub token, sudo rule, inbound webhook, or self-hosted runner change is needed. Manage write and merge access to `main` as production access.
+
+The timer checks GitHub `main` about every two minutes. Only changed `home-remote/dashboard.py` bytes are installed, after their matching tests pass. An active control job defers an update. The owner-only loopback health probe must pass after restart; on failure the updater restores the previous code and checks it again. It will not retry the same failed revision unless an administrator clears the journaled failure marker at `~/.local/state/cafe-home-remote/deploy/failed-revision`. A change to the installed updater or service/timer files requires a deliberate reinstall; the timer does not update itself. Future changes that alter the database schema must preserve backward compatibility or be deployed as an explicit migration.
+
+For verification and troubleshooting:
+
+```sh
+systemctl --user list-timers cafe-home-remote-deploy.timer
+journalctl --user -u cafe-home-remote-deploy.service -n 25 --no-pager
+systemctl --user status cafe-home-remote.service
+```
+
+To stop only future automatic checks, run `systemctl --user disable --now cafe-home-remote-deploy.timer`. The last healthy dashboard remains running. This updater does not restart the API, the mirror, or Tailscale. Read-only dashboard changes can be used to verify an automatic deploy without moving data or sending a wake request.

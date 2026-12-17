@@ -222,6 +222,8 @@ class Handler(BaseHTTPRequestHandler):
         token_view = f'<p>Paste this one-time pairing secret at the PC within ten minutes: <code>{html.escape(token)}</code></p>' if token else ""
         actions = "".join(form("/action", title, action, label != "Café ready" or action not in remote.allowed_actions())
                           for action, title in ACTIONS.items())
+        desktop_hint = ('<p>Sign in to Windows to use the desktop controls.</p>'
+                        if label != "Café ready" else "")
         controls = (form("/pair", "Pair PC" if not device else "Replace pairing") +
                     (form("/revoke", "Unpair PC") if device else ""))
         active = remote.db.execute("SELECT 1 FROM job WHERE state IN ('queued','claimed')").fetchone()
@@ -238,7 +240,7 @@ button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2
 </style><main><h1>Café Home Remote</h1><p role="status"><strong>{label}</strong></p>
 <p>{html.escape(notice)}</p>{token_view}<p><a href="/">Refresh status</a></p>
 <section><h2>Power</h2>{form("/wake", "Power on", disabled=not device or device[2] is None or label in ("Café ready", "Not paired"))}</section>
-<section><h2>Desktop actions</h2>{actions}</section>
+<section><h2>Desktop actions</h2>{desktop_hint}{actions}</section>
 <section><h2>Recent actions</h2><ul>{jobs}</ul></section>
 <section><h2>Device pairing</h2>{controls}</section></main></html>"""
         self.send(status, text, "text/html; charset=utf-8")

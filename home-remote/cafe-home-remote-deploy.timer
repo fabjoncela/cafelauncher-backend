@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for Café Home Remote dashboard updates
+
+[Timer]
+OnStartupSec=1min
+OnUnitInactiveSec=2min
+AccuracySec=10s
+Unit=cafe-home-remote-deploy.service
+
+[Install]
+WantedBy=timers.target

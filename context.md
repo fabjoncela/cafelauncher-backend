@@ -2,7 +2,7 @@
 
 ## Private ProDesk Home Remote dashboard
 
-**Status: dashboard and tests staged under [`home-remote/`](home-remote/); server setup and pipeline integration are separate.** The Windows Home agent and its `cafe.bat` integration stay in [`Cs-script`](https://github.com/fabjoncela/Cs-script/blob/dot/home-remote/context.md#prodesk-dashboard-deployment-plan). This repository will own the Linux dashboard and local Wake-on-LAN relay.
+**The dashboard, tests, and independent ProDesk updater live in [`home-remote/`](home-remote/).** The Windows Home agent and its `cafe.bat` integration stay in [`Cs-script`](https://github.com/fabjoncela/Cs-script/blob/dot/home-remote/context.md#prodesk-dashboard-deployment-plan). This repository owns the Linux dashboard and local Wake-on-LAN relay.
 
 ### One-time authorized setup on the ProDesk
 
@@ -12,4 +12,6 @@
 
 ### Updates after setup
 
-Extend the existing [backend deployment pipeline](deploy/DEPLOYMENT.md#automated-tests-and-deployment) only after the new service is configured and verified. The current pipeline deploys tested `main` commits and controls only the API and mirror; a docs commit does not install Home Remote. Add a dedicated dashboard preflight, health check, and rollback for its own release. If verification fails, restore and check the previous healthy dashboard revision, leave its persistent state intact, and do not restart the API or mirror solely for a dashboard rollback. Do not broaden the self-hosted runner's existing privileges beyond the fixed, reviewed deploy operation.
+After the first install passes validation, enable the dashboard-only [systemd pull timer](home-remote/README.md#automatic-updates). It fetches `main`, validates and tests changed dashboard bytes, and updates only the private dashboard. It verifies the owner-only loopback health check and restores the previous healthy program if the replacement fails. Pairing, environment, and state remain outside Git and are never replaced.
+
+The GitHub deployment workflow continues to handle the API and mirror. Home Remote-only pushes (including their root documentation and CI-only changes) still run CI but do not restart either existing service. Manual backend workflow dispatch retains its existing behavior. No runner privileges, Funnel, Cloudflare, Docker, or router settings are added or changed.
