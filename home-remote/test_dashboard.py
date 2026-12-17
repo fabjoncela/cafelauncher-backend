@@ -168,6 +168,29 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.form("/revoke", id="b" * 32)[0], 303)
         self.assertEqual(self.device("/device/poll", {"ready": True}, token)[0], 401)
 
+    def test_browser_form_referrer_policy_and_origin_gate(self):
+        con = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        try:
+            con.request("GET", "/", headers={"Tailscale-User-Login": self.server.owner})
+            res = con.getresponse()
+            self.assertEqual(res.status, 200)
+            self.assertEqual(res.getheader("Referrer-Policy"), "same-origin")
+            self.assertIn(b'<form method="post" action="/pair">', res.read())
+        finally:
+            con.close()
+
+        body = urlencode({"action": "", "id": "a" * 32})
+        headers = {"Tailscale-User-Login": self.server.owner,
+                   "Content-Type": "application/x-www-form-urlencoded"}
+        for origin in (None, "null", "https://outside.test"):
+            with self.subTest(origin=origin):
+                candidate = {**headers, "Origin": origin} if origin is not None else headers
+                self.assertEqual(self.http("POST", "/pair", body, candidate)[0], 403)
+        self.assertEqual(self.http("POST", "/pair", body, {
+            "Origin": self.server.origin, "Content-Type": headers["Content-Type"],
+        })[0], 403)
+        self.assertEqual(self.form("/pair")[0], 200)
+
     def test_health_requires_owner(self):
         self.assertEqual(self.http("GET", "/healthz")[0], 403)
         code, body = self.http("GET", "/healthz", headers={"Tailscale-User-Login": self.server.owner})
