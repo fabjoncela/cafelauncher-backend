@@ -90,8 +90,10 @@ class WakeConfirmation:
         except RuntimeError:
             self._finish(cancel, "unconfirmed")
 
-    def cancel(self):
+    def cancel(self, report=None):
         with self._lock:
+            if report is not None:
+                report(self._state)
             if self._cancel is not None:
                 self._cancel.set()
             self._cancel = None
@@ -140,11 +142,17 @@ class Remote:
             state TEXT NOT NULL, expires REAL NOT NULL);
           CREATE TABLE IF NOT EXISTS event (key TEXT PRIMARY KEY, value REAL NOT NULL);
           CREATE TABLE IF NOT EXISTS used_form (id TEXT PRIMARY KEY, used REAL NOT NULL);
+          CREATE TABLE IF NOT EXISTS wake_check (
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            requested_at REAL NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('checking','reachable','unconfirmed','not_configured')));
         """)
         # A previous process may have handed work to an agent. Never replay it.
         with self.db:
             self.db.execute("UPDATE job SET state='interrupted' WHERE state IN ('queued','claimed')")
             self.db.execute("UPDATE device SET ready=0")
+            # A process restart cannot resume an in-memory probe.
+            self.db.execute("UPDATE wake_check SET status='unconfirmed' WHERE status='checking'")
 
     def cleanup(self):
         now = self.clock()
@@ -176,6 +184,7 @@ class Remote:
         with self.db:
             self.db.execute("DELETE FROM device")
             self.db.execute("DELETE FROM event WHERE key='wake'")
+            self.db.execute("DELETE FROM wake_check")
             self.db.execute("UPDATE job SET state='canceled' WHERE state='queued'")
             self.db.execute("UPDATE job SET state='unknown_result' WHERE state='claimed'")
 
@@ -199,6 +208,24 @@ class Remote:
         device = self.device()
         return json.loads(device[5]) if device else []
 
+    def _record_wake_probe(self, state, ended=False):
+        if state == "reachable":
+            outcome = "reachable"
+        elif state == "unconfirmed" or ended:
+            outcome = "unconfirmed"
+        else:
+            return
+        self.db.execute("UPDATE wake_check SET status=? WHERE id=1 AND status='checking'", (outcome,))
+
+    def last_wake(self):
+        # Read only the latest summary, associated with the same successful wake.
+        # The join also hides stale history if an older version replaced or cleared that event.
+        row = self.db.execute(
+            "SELECT requested_at, status FROM wake_check "
+            "JOIN event ON event.key='wake' AND event.value=wake_check.requested_at WHERE id=1"
+        ).fetchone()
+        return {"at": int(row[0]), "status": row[1]} if row else None
+
     def status(self):
         d = self.device()
         now = self.clock()
@@ -212,11 +239,15 @@ class Remote:
         if not wake or now - wake[0] >= 120 or d[2] >= wake[0]:
             return "Offline or signed out"
         if self.confirmation:
+            state = self.confirmation.state
+            if state in ("reachable", "unconfirmed"):
+                with self.db:
+                    self._record_wake_probe(state)
             return {
                 "checking": WAKE_CHECKING,
                 "reachable": WAKE_REACHABLE,
                 "unconfirmed": WAKE_UNCONFIRMED,
-            }.get(self.confirmation.state, WAITING_FOR_CHECKIN)
+            }.get(state, WAITING_FOR_CHECKIN)
         return WAITING_FOR_CHECKIN
 
     def mark_wake(self):
@@ -232,8 +263,13 @@ class Remote:
         if previous and self.clock() - previous[0] < 20:
             raise ValueError("Power-on already requested; wait before retrying.")
         self.wake()
+        requested_at = self.clock()
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO event VALUES('wake',?)", (self.clock(),))
+            self.db.execute("INSERT OR REPLACE INTO event VALUES('wake',?)", (requested_at,))
+            self.db.execute(
+                "INSERT OR REPLACE INTO wake_check VALUES(1, ?, ?)",
+                (requested_at, "checking" if self.confirmation else "not_configured"),
+            )
         if self.confirmation:
             self.confirmation.start()
 
@@ -258,9 +294,10 @@ class Remote:
 
     def poll(self, ready, allowed):
         self.cleanup()
-        if self.confirmation:
-            self.confirmation.cancel()
         with self.db:
+            if self.confirmation:
+                # Snapshot a completed peer reply before cancellation makes it unavailable.
+                self.confirmation.cancel(lambda state: self._record_wake_probe(state, ended=True))
             self.db.execute("UPDATE device SET seen=?,ready=?,deadline=?,allowed=? WHERE id=1",
                             (self.clock(), ready, self.clock() + 90 * 86400, json.dumps(allowed)))
             if not ready:
@@ -402,6 +439,9 @@ button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2
               and len(data["allowed"]) <= len(ACTIONS)
               and all(isinstance(a, str) and a in ACTIONS for a in data["allowed"])):
             payload = {"job": remote.poll(data["ready"], data["allowed"])}
+            last_wake = remote.last_wake()
+            if last_wake is not None:
+                payload["last_wake"] = last_wake
         elif self.path == "/device/result" and set(data) == {"id", "result"} and all(isinstance(v, str) for v in data.values()):
             remote.result(data["id"], data["result"])
             payload = {"ok": True}
