@@ -1,15 +1,30 @@
 import http.client
 import json
 import re
+import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from http.server import HTTPServer
 from pathlib import Path
 from urllib.parse import urlencode
 from unittest.mock import patch
 
-from dashboard import ACTIONS, Handler, Remote, send_wake
+from dashboard import (ACTIONS, Handler, Remote, WAKE_CHECKING, WAKE_REACHABLE,
+                       WAKE_UNCONFIRMED, WakeConfirmation, parse_probe_peer,
+                       ping_tailscale, send_wake)
+
+FIXTURE_PEER = "100.64.0.11"
+
+
+def wait_for_confirmation(confirmation, expected):
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        if confirmation.state == expected:
+            return True
+        time.sleep(0.005)
+    return False
 
 class StateTests(unittest.TestCase):
     def setUp(self):
@@ -42,6 +57,120 @@ class StateTests(unittest.TestCase):
         self.assertEqual(self.service.status(), "Waiting for PC check-in")
         with self.assertRaises(ValueError):
             self.service.mark_wake()
+
+    def test_wake_confirmation_blocks_repeat_and_requires_agent_for_actions(self):
+        sent = threading.Event()
+        reply = threading.Event()
+
+        def delayed_pong(peer):
+            self.assertEqual(peer, FIXTURE_PEER)
+            sent.set()
+            return reply.wait(2)
+
+        confirmation = WakeConfirmation(FIXTURE_PEER, delayed_pong)
+        self.service.confirmation = confirmation
+        self.addCleanup(confirmation.cancel)
+        self.addCleanup(reply.set)
+        self.pair()
+        self.now += 16
+        self.service.mark_wake()
+        self.assertTrue(sent.wait(1))
+        self.assertEqual(self.service.status(), WAKE_CHECKING)
+        self.now += 21
+        with self.assertRaisesRegex(ValueError, "already requested"):
+            self.service.mark_wake()
+        self.assertEqual(self.wakes, 1)
+        reply.set()
+        self.assertTrue(wait_for_confirmation(confirmation, "reachable"))
+        self.assertEqual(self.service.status(), WAKE_REACHABLE)
+        with self.assertRaisesRegex(ValueError, "not ready"):
+            self.service.queue("detect-pc", "x" * 32)
+        self.now += 1
+        self.assertIsNone(self.service.poll(True, list(ACTIONS)))
+        self.assertEqual(self.service.status(), "Café ready")
+        self.assertEqual(confirmation.state, "idle")
+        self.now += 16
+        self.assertEqual(self.service.status(), "Offline or signed out")
+
+    def test_wake_confirmation_no_reply_is_uncertain_and_bounded(self):
+        with patch("dashboard.ping_tailscale", return_value=False) as ping:
+            confirmation = WakeConfirmation(FIXTURE_PEER, ping, window=0.03, interval=0.01)
+            self.service.confirmation = confirmation
+            self.addCleanup(confirmation.cancel)
+            self.pair()
+            self.now += 16
+            self.service.mark_wake()
+            self.assertTrue(wait_for_confirmation(confirmation, "unconfirmed"))
+            self.assertEqual(self.service.status(), WAKE_UNCONFIRMED)
+            self.assertGreaterEqual(ping.call_count, 1)
+            self.assertLessEqual(ping.call_count, 4)
+            with self.assertRaisesRegex(ValueError, "already requested"):
+                self.service.mark_wake()
+            self.now += 120
+            self.assertEqual(self.service.status(), "Offline or signed out")
+
+    def test_failed_wol_never_starts_confirmation(self):
+        self.pair()
+        confirmation = WakeConfirmation(FIXTURE_PEER, lambda _: True)
+        self.service.confirmation = confirmation
+        self.now += 16
+        with patch.object(self.service, "wake", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.service.mark_wake()
+        self.assertEqual(confirmation.state, "idle")
+        self.assertEqual(self.service.status(), "Offline or signed out")
+
+    def test_authenticated_heartbeat_discards_a_late_probe_reply(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def delayed_pong(_peer):
+            entered.set()
+            return release.wait(2)
+
+        confirmation = WakeConfirmation(FIXTURE_PEER, delayed_pong)
+        self.service.confirmation = confirmation
+        self.addCleanup(confirmation.cancel)
+        self.addCleanup(release.set)
+        self.pair()
+        self.now += 16
+        self.service.mark_wake()
+        self.assertTrue(entered.wait(1))
+        self.now += 1
+        self.service.poll(False, list(ACTIONS))
+        with patch.object(confirmation, "_finish", wraps=confirmation._finish) as finish:
+            release.set()
+            deadline = time.monotonic() + 1
+            while not finish.called and time.monotonic() < deadline:
+                time.sleep(0.005)
+            self.assertTrue(finish.called)
+        self.assertEqual(confirmation.state, "idle")
+        self.assertEqual(self.service.status(), "Agent not ready")
+
+    def test_ping_accepts_only_the_one_configured_peer_pong(self):
+        self.assertIsNone(parse_probe_peer(None))
+        self.assertIsNone(parse_probe_peer(""))
+        self.assertEqual(parse_probe_peer(FIXTURE_PEER), FIXTURE_PEER)
+        for invalid in ("pc.local", "192.0.2.1", "100.128.0.2", "::1", "--help"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                parse_probe_peer(invalid)
+        with patch("dashboard.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess(
+                [], 0, stdout=f"pong from test-pc ({FIXTURE_PEER}) via TSMP in 1ms\n"
+            )
+            self.assertTrue(ping_tailscale(FIXTURE_PEER))
+            run.assert_called_once_with(
+                ["/usr/bin/tailscale", "ping", "--tsmp", "--c", "1", "--timeout", "2s",
+                 "--until-direct=false", FIXTURE_PEER],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                encoding="utf-8", errors="replace", timeout=3, check=False,
+            )
+            run.return_value = subprocess.CompletedProcess([], 0, stdout="local Tailscale address\n")
+            self.assertFalse(ping_tailscale(FIXTURE_PEER))
+            run.return_value = subprocess.CompletedProcess([], 0, stdout="pong from other (100.64.0.12) via TSMP in 1ms\n")
+            self.assertFalse(ping_tailscale(FIXTURE_PEER))
+            run.side_effect = subprocess.TimeoutExpired("tailscale", 3)
+            self.assertFalse(ping_tailscale(FIXTURE_PEER))
 
     def test_one_claim_and_duplicate_button(self):
         self.pair()
@@ -105,13 +234,15 @@ class StateTests(unittest.TestCase):
 
 class HTTPTests(unittest.TestCase):
     def setUp(self):
+        self.now = 1000.0
+        self.wakes = 0
         ready = threading.Event()
         def start():
             with HTTPServer(("127.0.0.1", 0), Handler) as server:
                 self.server = server
                 self.server.origin = "https://home.test.ts.net"
                 self.server.owner = "owner@example.test"
-                server.remote = Remote(":memory:", lambda: None)
+                server.remote = Remote(":memory:", self.count_wake, lambda: self.now)
                 try:
                     ready.set()
                     server.serve_forever()
@@ -122,6 +253,9 @@ class HTTPTests(unittest.TestCase):
         self.assertTrue(ready.wait(3))
         self.addCleanup(worker.join, 3)
         self.addCleanup(self.server.shutdown)
+
+    def count_wake(self):
+        self.wakes += 1
 
     def http(self, method, route, body=None, headers=None):
         con = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
@@ -169,6 +303,37 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.device("/device/result", {"id": "a" * 32, "result": "detected_steam"}, token)[0], 200)
         self.assertEqual(self.form("/revoke", id="b" * 32)[0], 303)
         self.assertEqual(self.device("/device/poll", {"ready": True}, token)[0], 401)
+
+    def test_authorized_wake_confirms_reachability_and_refreshes_until_heartbeat(self):
+        confirmation = WakeConfirmation(FIXTURE_PEER, lambda _: True)
+        self.server.remote.confirmation = confirmation
+        self.addCleanup(confirmation.cancel)
+        _, page = self.form("/pair")
+        secret = re.search(r"<code>([A-Za-z0-9_-]{43})</code>", page)[1]
+        status, body = self.device("/device/enroll", {}, secret)
+        self.assertEqual(status, 200)
+        token = json.loads(body)["token"]
+        device_state = {"ready": True, "allowed": ["detect-pc"]}
+        self.assertEqual(self.device("/device/poll", device_state, token)[0], 200)
+        self.now += 16
+        self.assertEqual(self.form("/wake", id="b" * 32, valid_origin=False)[0], 403)
+        self.assertEqual(confirmation.state, "idle")
+        self.assertEqual(self.form("/wake", id="b" * 32)[0], 303)
+        self.assertTrue(wait_for_confirmation(confirmation, "reachable"))
+        self.assertEqual(self.form("/wake", id="b" * 32)[0], 400)
+        self.assertEqual(self.wakes, 1)
+        headers = {"Tailscale-User-Login": self.server.owner}
+        _, page = self.http("GET", "/", headers=headers)
+        self.assertIn(WAKE_REACHABLE, page)
+        self.assertIn('http-equiv="refresh" content="4;url=/"', page)
+        self.assertNotIn(FIXTURE_PEER, page)
+        self.assertEqual(self.form("/action", "detect-pc", id="c" * 32)[0], 400)
+        self.now += 1
+        self.assertEqual(self.device("/device/poll", device_state, token)[0], 200)
+        _, page = self.http("GET", "/", headers=headers)
+        self.assertIn("<strong>Café ready</strong>", page)
+        self.assertNotIn(WAKE_REACHABLE, page)
+        self.assertNotIn("http-equiv=\"refresh\"", page)
 
     def test_cs2_block_is_a_completed_result_with_explanation(self):
         _, page = self.form("/pair")

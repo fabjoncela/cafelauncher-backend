@@ -10,6 +10,18 @@ Run the tests with `python3 -m unittest discover -s home-remote -v`.
 - Verify the loopback port plus an unused, distinct Serve HTTPS port with `tailscale serve status`, `tailscale funnel status` and `ss -ltn`. The service always binds to loopback; expose only through [private Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve). Do not change other listeners, publish with Funnel, put another reverse proxy in front of it, or expose the loopback port. The owner identity header is trusted only at this loopback origin behind Serve.
 - Confirm an unauthenticated request is refused and the owner's `/healthz` returns JSON status before pairing. Test from cellular with Tailscale on/off, and verify existing public routes still work. Prove Wake-on-LAN from full S5 after the Windows agent is paired. A sent magic packet is not proof that the PC booted.
 
+## Wake and reachability
+
+Wake-on-LAN sends a local wired magic packet; that by itself does not prove the PC booted. Optionally set `CAFE_HOME_WINDOWS_TAILSCALE_IP` in the ProDesk user's private `~/.config/cafe-home-remote/dashboard.env` to the paired Windows PC's exact Tailscale IPv4 address. Use only a literal address in `100.64.0.0/10`, not its LAN address or a hostname. Do not put the actual address in Git. Omitting it preserves the normal wait for the Café agent. No firewall opening is required.
+
+With the option set, an authorized dashboard wake starts one nonblocking check for up to about 90 seconds. A matched peer response displays **PC reachable over Tailscale; Café not ready**. An unanswered check is inconclusive: Windows could still be starting or Tailscale may not have connected. The page keeps refreshing within the two-minute wake window until the user agent checks in. An active check or already-reachable peer prevents duplicate wake requests during that window.
+
+For pre-sign-in reachability, Windows Tailscale must be running when no one is signed in; see [Tailscale's unattended mode documentation](https://tailscale.com/docs/how-to/run-unattended). A [TSMP response](https://tailscale.com/docs/reference/ping-types) verifies the peer path only, not the Windows login screen, sign-in, or Café desktop readiness. Desktop commands still require the separate signed-in user agent.
+
+### Future plan: tasks before Windows sign-in
+
+This release does not install a Windows service or execute any action before sign-in. If specific noninteractive tasks are approved later, use a separate opt-in Home PC service under a dedicated least-privileged account with a separate short-lived, scoped device credential. Start with a read-only readiness signal; sign off separately on each fixed noninteractive task, with local controls, timeouts, a record of who requested it, and deny-by-default behavior. Keep Steam, NVIDIA, and other desktop actions on the existing user agent. Do not store a Windows PIN or password, configure automatic sign-in, bypass the Windows sign-in screen, or accept arbitrary commands.
+
 ## Automatic updates
 
 Once the dashboard is running and its private health check passes, install the fixed updater and its two user units from a reviewed commit (run from the repository root). Keep the already-installed dashboard and its private environment file:
