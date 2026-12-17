@@ -18,6 +18,8 @@ With the option set, an authorized dashboard wake starts one nonblocking check f
 
 For pre-sign-in reachability, Windows Tailscale must be running when no one is signed in; see [Tailscale's unattended mode documentation](https://tailscale.com/docs/how-to/run-unattended). A [TSMP response](https://tailscale.com/docs/reference/ping-types) verifies the peer path only, not the Windows login screen, sign-in, or Café desktop readiness. Desktop commands still require the separate signed-in user agent.
 
+The dashboard keeps just the latest successful wake request's time and probe outcome. The authenticated agent can receive that optional summary in its normal poll, without a separate endpoint. A successful TSMP reply is preserved when the agent checks in; an incomplete check is reported as unconfirmed. Unpairing clears the summary. No peer address, identity, credential or probe output is stored in this history.
+
 ### Future plan: tasks before Windows sign-in
 
 This release does not install a Windows service or execute any action before sign-in. If specific noninteractive tasks are approved later, use a separate opt-in Home PC service under a dedicated least-privileged account with a separate short-lived, scoped device credential. Start with a read-only readiness signal; sign off separately on each fixed noninteractive task, with local controls, timeouts, a record of who requested it, and deny-by-default behavior. Keep Steam, NVIDIA, and other desktop actions on the existing user agent. Do not store a Windows PIN or password, configure automatic sign-in, bypass the Windows sign-in screen, or accept arbitrary commands.

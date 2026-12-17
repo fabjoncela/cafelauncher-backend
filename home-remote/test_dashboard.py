@@ -55,6 +55,7 @@ class StateTests(unittest.TestCase):
         self.service.mark_wake()
         self.assertEqual(self.wakes, 1)
         self.assertEqual(self.service.status(), "Waiting for PC check-in")
+        self.assertEqual(self.service.last_wake(), {"at": int(self.now), "status": "not_configured"})
         with self.assertRaises(ValueError):
             self.service.mark_wake()
 
@@ -102,6 +103,7 @@ class StateTests(unittest.TestCase):
             self.service.mark_wake()
             self.assertTrue(wait_for_confirmation(confirmation, "unconfirmed"))
             self.assertEqual(self.service.status(), WAKE_UNCONFIRMED)
+            self.assertEqual(self.service.last_wake(), {"at": int(self.now), "status": "unconfirmed"})
             self.assertGreaterEqual(ping.call_count, 1)
             self.assertLessEqual(ping.call_count, 4)
             with self.assertRaisesRegex(ValueError, "already requested"):
@@ -146,6 +148,37 @@ class StateTests(unittest.TestCase):
             self.assertTrue(finish.called)
         self.assertEqual(confirmation.state, "idle")
         self.assertEqual(self.service.status(), "Agent not ready")
+
+    def test_first_heartbeat_saves_confirmed_summary_before_cancel_without_a_page_view(self):
+        confirmation = WakeConfirmation(FIXTURE_PEER, lambda _: True)
+        self.service.confirmation = confirmation
+        self.addCleanup(confirmation.cancel)
+        self.pair()
+        self.now += 16
+        self.service.mark_wake()
+        requested = int(self.now)
+        self.assertTrue(wait_for_confirmation(confirmation, "reachable"))
+        # No new GET / or other view observed the result yet.
+        self.assertEqual(self.service.last_wake(), {"at": requested, "status": "checking"})
+        self.now += 1
+        self.service.poll(False, list(ACTIONS))
+        self.assertEqual(confirmation.state, "idle")
+        self.assertEqual(self.service.last_wake(), {"at": requested, "status": "reachable"})
+        self.service.poll(True, list(ACTIONS))
+        self.assertEqual(self.service.last_wake(), {"at": requested, "status": "reachable"})
+        self.service.revoke()
+        self.assertIsNone(self.service.last_wake())
+        self.assertIsNone(self.service.db.execute("SELECT 1 FROM wake_check").fetchone())
+
+    def test_summary_is_bound_to_the_latest_wake_even_across_old_deployments(self):
+        self.pair()
+        self.now += 16
+        self.service.mark_wake()
+        self.assertIsNotNone(self.service.last_wake())
+        # An older release only updated the existing wake event, not the summary.
+        with self.service.db:
+            self.service.db.execute("UPDATE event SET value=? WHERE key='wake'", (self.now + 20,))
+        self.assertIsNone(self.service.last_wake())
 
     def test_ping_accepts_only_the_one_configured_peer_pong(self):
         self.assertIsNone(parse_probe_peer(None))
@@ -314,7 +347,9 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         token = json.loads(body)["token"]
         device_state = {"ready": True, "allowed": ["detect-pc"]}
-        self.assertEqual(self.device("/device/poll", device_state, token)[0], 200)
+        status, body = self.device("/device/poll", device_state, token)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"job": None})  # Old clients receive the same shape before a wake.
         self.now += 16
         self.assertEqual(self.form("/wake", id="b" * 32, valid_origin=False)[0], 403)
         self.assertEqual(confirmation.state, "idle")
@@ -328,12 +363,28 @@ class HTTPTests(unittest.TestCase):
         self.assertIn('http-equiv="refresh" content="4;url=/"', page)
         self.assertNotIn(FIXTURE_PEER, page)
         self.assertEqual(self.form("/action", "detect-pc", id="c" * 32)[0], 400)
+        requested = int(self.now)
         self.now += 1
-        self.assertEqual(self.device("/device/poll", device_state, token)[0], 200)
+        status, body = self.device("/device/poll", device_state, token)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"job": None, "last_wake": {"at": requested, "status": "reachable"}})
+        self.assertNotIn(FIXTURE_PEER, body)
+        status, body = self.device("/device/poll", device_state, "x" * 43)
+        self.assertEqual(status, 401)
+        self.assertNotIn("last_wake", body)
         _, page = self.http("GET", "/", headers=headers)
         self.assertIn("<strong>Café ready</strong>", page)
         self.assertNotIn(WAKE_REACHABLE, page)
         self.assertNotIn("http-equiv=\"refresh\"", page)
+        self.assertEqual(self.device("/device/revoke", {}, token)[0], 200)
+        _, page = self.form("/pair", id="d" * 32)
+        secret = re.search(r"<code>([A-Za-z0-9_-]{43})</code>", page)[1]
+        status, body = self.device("/device/enroll", {}, secret)
+        self.assertEqual(status, 200)
+        replacement_token = json.loads(body)["token"]
+        status, body = self.device("/device/poll", device_state, replacement_token)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"job": None})
 
     def test_cs2_block_is_a_completed_result_with_explanation(self):
         _, page = self.form("/pair")
