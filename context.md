@@ -2,7 +2,7 @@
 
 ## Private ProDesk Home Remote dashboard
 
-**Status: design recorded; code transfer, server setup, and pipeline integration are not yet done.** The Windows Home agent and its `cafe.bat` integration stay in [`Cs-script`](https://github.com/fabjoncela/Cs-script/blob/dot/home-remote/context.md#prodesk-dashboard-deployment-plan). This repository will own the Linux dashboard and local Wake-on-LAN relay.
+**Status: dashboard and tests staged under [`home-remote/`](home-remote/); server setup and pipeline integration are separate.** The Windows Home agent and its `cafe.bat` integration stay in [`Cs-script`](https://github.com/fabjoncela/Cs-script/blob/dot/home-remote/context.md#prodesk-dashboard-deployment-plan). This repository will own the Linux dashboard and local Wake-on-LAN relay.
 
 ### One-time authorized setup on the ProDesk
 
