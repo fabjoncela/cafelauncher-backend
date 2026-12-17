@@ -225,7 +225,9 @@ class Handler(BaseHTTPRequestHandler):
         controls = (form("/pair", "Pair PC" if not device else "Replace pairing") +
                     (form("/revoke", "Unpair PC") if device else ""))
         active = remote.db.execute("SELECT 1 FROM job WHERE state IN ('queued','claimed')").fetchone()
-        refresh = '<meta http-equiv="refresh" content="4;url=/">' if self.command == "GET" and (active or label == "Waiting for PC check-in") else ""
+        # Refresh action results promptly, but use a slower rate while the PC boots.
+        refresh_seconds = (1 if active else (4 if label == "Waiting for PC check-in" else 0)) if self.command == "GET" else 0
+        refresh = f'<meta http-equiv="refresh" content="{refresh_seconds};url=/">' if refresh_seconds else ""
         text = f"""<!doctype html><html lang="en"><meta charset="utf-8">{refresh}
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Café Home Remote</title><style>

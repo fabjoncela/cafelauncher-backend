@@ -161,6 +161,8 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.device("/device/poll", {"ready": True, "allowed": ["detect-pc"]}, token)[0], 200)
         self.assertEqual(self.form("/action", "open-cafe", id="c" * 32)[0], 400)
         self.assertEqual(self.form("/action", "detect-pc")[0], 303)
+        _, pending_page = self.http("GET", "/", headers={"Tailscale-User-Login": self.server.owner})
+        self.assertIn('http-equiv="refresh" content="1;url=/"', pending_page)
         code, body = self.device("/device/poll", {"ready": True, "allowed": ["detect-pc"]}, token)
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(body)["job"]["action"], "detect-pc")
