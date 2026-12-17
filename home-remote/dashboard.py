@@ -9,6 +9,8 @@ import re
 import secrets
 import socket
 import sqlite3
+import subprocess
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -22,6 +24,96 @@ RESULTS = {"launch_requested", "detected", "not_found", "failed", "not_ready",
            "detected_steam", "detected_no_steam", "blocked_cs2"}
 
 
+WAITING_FOR_CHECKIN = "Waiting for PC check-in"
+WAKE_CHECKING = "Power-on sent; checking Tailscale reachability"
+WAKE_REACHABLE = "PC reachable over Tailscale; Café not ready"
+WAKE_UNCONFIRMED = "Power-on sent; PC reachability not confirmed"
+WAKE_STATUSES = {WAITING_FOR_CHECKIN, WAKE_CHECKING, WAKE_REACHABLE, WAKE_UNCONFIRMED}
+
+
+def parse_probe_peer(value):
+    if not value:
+        return None
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        raise ValueError("Set a literal Windows Tailscale IPv4 in CAFE_HOME_WINDOWS_TAILSCALE_IP.") from None
+    if address not in ipaddress.IPv4Network("100.64.0.0/10"):
+        raise ValueError("Windows Tailscale IPv4 must be within 100.64.0.0/10.")
+    return str(address)
+
+
+def ping_tailscale(peer):
+    try:
+        result = subprocess.run(
+            ["/usr/bin/tailscale", "ping", "--tsmp", "--c", "1", "--timeout", "2s",
+             "--until-direct=false", peer],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            encoding="utf-8", errors="replace", timeout=3, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    # The CLI may exit zero for a local address without a peer reply.
+    reply = rf"^pong from .* \({re.escape(peer)}(?:, [0-9]+)?\) via "
+    return result.returncode == 0 and re.search(reply, result.stdout, re.MULTILINE) is not None
+
+
+class WakeConfirmation:
+    """One bounded, cancellable wake check; no network or SQLite work on the request thread."""
+
+    def __init__(self, peer, ping=ping_tailscale, *, window=90, interval=3):
+        self.peer = parse_probe_peer(peer)
+        if self.peer is None:
+            raise ValueError("A private peer address is required for wake confirmation.")
+        self.ping = ping
+        self.window = window
+        self.interval = interval
+        self._lock = threading.Lock()
+        self._cancel = None
+        self._state = "idle"
+
+    @property
+    def state(self):
+        with self._lock:
+            return self._state
+
+    def start(self):
+        with self._lock:
+            if self._state == "checking":
+                return
+            cancel = threading.Event()
+            self._cancel = cancel
+            self._state = "checking"
+        worker = threading.Thread(target=self._probe, args=(cancel,), daemon=True, name="home-wake-check")
+        try:
+            worker.start()
+        except RuntimeError:
+            self._finish(cancel, "unconfirmed")
+
+    def cancel(self):
+        with self._lock:
+            if self._cancel is not None:
+                self._cancel.set()
+            self._cancel = None
+            self._state = "idle"
+
+    def _finish(self, cancel, state):
+        with self._lock:
+            # A heartbeat, revocation, or newer wake invalidates old results.
+            if self._cancel is cancel:
+                self._cancel = None
+                self._state = state
+
+    def _probe(self, cancel):
+        deadline = time.monotonic() + self.window
+        while not cancel.is_set() and time.monotonic() < deadline:
+            if self.ping(self.peer):
+                self._finish(cancel, "reachable")
+                return
+            cancel.wait(min(self.interval, max(0, deadline - time.monotonic())))
+        self._finish(cancel, "unconfirmed")
+
+
 def fingerprint(token):
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
@@ -33,10 +125,11 @@ def send_wake(mac, broadcast):
 
 
 class Remote:
-    def __init__(self, db, wake, clock=time.time):
+    def __init__(self, db, wake, clock=time.time, confirmation=None):
         self.db = sqlite3.connect(db)
         self.wake = wake
         self.clock = clock
+        self.confirmation = confirmation
         self.db.executescript("""
           CREATE TABLE IF NOT EXISTS device (
             id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL,
@@ -78,8 +171,11 @@ class Remote:
         return token
 
     def revoke(self):
+        if self.confirmation:
+            self.confirmation.cancel()
         with self.db:
             self.db.execute("DELETE FROM device")
+            self.db.execute("DELETE FROM event WHERE key='wake'")
             self.db.execute("UPDATE job SET state='canceled' WHERE state='queued'")
             self.db.execute("UPDATE job SET state='unknown_result' WHERE state='claimed'")
 
@@ -105,27 +201,41 @@ class Remote:
 
     def status(self):
         d = self.device()
-        if not d or d[1] <= self.clock():
+        now = self.clock()
+        if not d or d[1] <= now:
             return "Not paired"
         if d[2] is None:
             return "Waiting for first pairing"
-        if self.clock() - d[2] > 15:
-            wake = self.db.execute("SELECT value FROM event WHERE key='wake'").fetchone()
-            return "Waiting for PC check-in" if wake and self.clock() - wake[0] < 120 else "Offline or signed out"
-        return "Café ready" if d[3] else "Agent not ready"
+        if now - d[2] <= 15:
+            return "Café ready" if d[3] else "Agent not ready"
+        wake = self.db.execute("SELECT value FROM event WHERE key='wake'").fetchone()
+        if not wake or now - wake[0] >= 120 or d[2] >= wake[0]:
+            return "Offline or signed out"
+        if self.confirmation:
+            return {
+                "checking": WAKE_CHECKING,
+                "reachable": WAKE_REACHABLE,
+                "unconfirmed": WAKE_UNCONFIRMED,
+            }.get(self.confirmation.state, WAITING_FOR_CHECKIN)
+        return WAITING_FOR_CHECKIN
 
     def mark_wake(self):
         d = self.device()
         if not d or d[2] is None or d[1] <= self.clock():
             raise ValueError("Pair the Windows PC before using power-on.")
-        if self.status() == "Café ready":
+        status = self.status()
+        if status == "Café ready":
             raise ValueError("The PC is already ready.")
+        if status in (WAKE_CHECKING, WAKE_REACHABLE):
+            raise ValueError("Power-on already requested; waiting for the Windows agent.")
         previous = self.db.execute("SELECT value FROM event WHERE key='wake'").fetchone()
         if previous and self.clock() - previous[0] < 20:
             raise ValueError("Power-on already requested; wait before retrying.")
         self.wake()
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO event VALUES('wake',?)", (self.clock(),))
+        if self.confirmation:
+            self.confirmation.start()
 
     def queue(self, action, job_id):
         self.cleanup()
@@ -148,6 +258,8 @@ class Remote:
 
     def poll(self, ready, allowed):
         self.cleanup()
+        if self.confirmation:
+            self.confirmation.cancel()
         with self.db:
             self.db.execute("UPDATE device SET seen=?,ready=?,deadline=?,allowed=? WHERE id=1",
                             (self.clock(), ready, self.clock() + 90 * 86400, json.dumps(allowed)))
@@ -232,7 +344,12 @@ class Handler(BaseHTTPRequestHandler):
                     (form("/revoke", "Unpair PC") if device else ""))
         active = remote.db.execute("SELECT 1 FROM job WHERE state IN ('queued','claimed')").fetchone()
         # Refresh action results promptly, but use a slower rate while the PC boots.
-        refresh_seconds = (1 if active else (4 if label == "Waiting for PC check-in" else 0)) if self.command == "GET" else 0
+        refresh_seconds = (1 if active else (4 if label in WAKE_STATUSES else 0)) if self.command == "GET" else 0
+        power_hint = ""
+        if label == WAKE_REACHABLE:
+            power_hint = "<p>The peer replied. This does not confirm Windows is signed in.</p>"
+        elif label == WAKE_UNCONFIRMED:
+            power_hint = "<p>No peer reply yet. Windows may still be starting or Tailscale may not be connected.</p>"
         refresh = f'<meta http-equiv="refresh" content="{refresh_seconds};url=/">' if refresh_seconds else ""
         text = f"""<!doctype html><html lang="en"><meta charset="utf-8">{refresh}
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -243,7 +360,7 @@ button,a{{font:inherit}}button{{width:100%;height:3rem;margin:.3rem 0;background
 button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2{{font-size:1.15rem}}
 </style><main><h1>Café Home Remote</h1><p role="status"><strong>{label}</strong></p>
 <p>{html.escape(notice)}</p>{token_view}<p><a href="/">Refresh status</a></p>
-<section><h2>Power</h2>{form("/wake", "Power on", disabled=not device or device[2] is None or label in ("Café ready", "Not paired"))}</section>
+<section><h2>Power</h2>{power_hint}{form("/wake", "Power on", disabled=not device or device[2] is None or label in ("Café ready", "Not paired", WAKE_CHECKING, WAKE_REACHABLE))}</section>
 <section><h2>Desktop actions</h2>{desktop_hint}{actions}</section>
 <section><h2>Recent actions</h2><ul>{jobs}</ul></section>
 <section><h2>Device pairing</h2>{controls}</section></main></html>"""
@@ -354,9 +471,11 @@ def main():
     broadcast = str(ipaddress.IPv4Address(os.environ["CAFE_HOME_BROADCAST"]))
     db = Path(os.environ.get("CAFE_HOME_DB", "cafe-home.sqlite3"))
     port = int(os.environ.get("CAFE_HOME_PORT", "8765"))
+    peer = parse_probe_peer(os.environ.get("CAFE_HOME_WINDOWS_TAILSCALE_IP"))
+    confirmation = WakeConfirmation(peer) if peer is not None else None
     with HTTPServer(("127.0.0.1", port), Handler) as server:
         server.owner, server.origin = owner, origin
-        server.remote = Remote(db, lambda: send_wake(mac, broadcast))
+        server.remote = Remote(db, lambda: send_wake(mac, broadcast), confirmation=confirmation)
         server.serve_forever()
 
 
