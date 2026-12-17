@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; connect-src 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="theme-color" content="#111310"><title>Café Home Remote · Mobile prototype</title>
+<style>
+:root{color-scheme:dark;--bg:#111310;--panel:#1a1d18;--panel-2:#21251e;--border:#333a30;--ink:#f0f4e9;--muted:#aeb6a6;--soft:#cbd3c3;--accent:#c9f47d;--accent-dim:#313f25;--amber:#f6cb8b;--coral:#f3a496;--radius:20px;--font:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 var(--font);-webkit-font-smoothing:antialiased;min-height:100vh}
+button,select{font:inherit;color:inherit}
+button{border:0}
+a{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+[hidden]{display:none!important}
+svg.icon{width:20px;height:20px;flex:0 0 auto;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+h1,h2,h3,p{margin:0}
+h1,h2,h3{line-height:1.14;letter-spacing:-.035em}
+h1{font-size:38px;font-weight:725}h2{font-size:22px;font-weight:700}h3{font-size:16px;font-weight:650}
+.eyebrow{font-size:10px;font-weight:740;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);line-height:1.15}
+.muted{color:var(--muted)}.compact{font-size:12px}.brand-mark{display:grid;place-items:center;width:42px;height:42px;border-radius:13px;background:var(--accent);color:#202916;flex:0 0 auto}.brand-mark .icon{width:23px;height:23px}
+.brand-type{display:flex;flex-direction:column;gap:3px;min-width:0}.brand-type strong{font-size:17px;letter-spacing:-.045em;line-height:1.08}
+.shell{width:min(100%,1240px);margin:auto;display:grid;grid-template-columns:216px minmax(0,1fr);min-height:100vh}
+.sidebar{border-right:1px solid var(--border);padding:34px 20px;display:flex;flex-direction:column;gap:35px;position:sticky;top:0;height:100vh}
+.brand{display:flex;align-items:center;gap:10px}
+.side-nav{display:grid;gap:5px}
+.nav-button{display:flex;align-items:center;gap:11px;text-align:left;border-radius:12px;background:transparent;color:var(--muted);cursor:pointer;padding:11px 12px;min-height:45px}
+.nav-button:hover,.nav-button[aria-current="page"]{color:var(--ink);background:var(--panel-2)}
+.nav-button[aria-current="page"]{box-shadow:inset 2px 0 var(--accent);color:var(--accent)}
+.side-foot{margin-top:auto;color:var(--muted);border:1px solid var(--border);padding:13px 12px;border-radius:13px;font-size:12px;display:flex;gap:9px;align-items:flex-start}
+.side-foot svg{width:16px;height:16px;margin-top:1px;color:var(--accent)}
+.main{min-width:0;padding:28px clamp(22px,4.1vw,64px) 40px}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:34px}
+.topbar .brand{display:none}
+.topbar-actions{display:flex;align-items:center;gap:10px;min-width:0}
+.preview-control{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px;color:var(--muted)}
+.preview-control label{font-size:10px;letter-spacing:.12em;font-weight:740;text-transform:uppercase}
+.preview-control select,.profile-select{border:1px solid var(--border);border-radius:11px;background:var(--panel);padding:9px 10px;cursor:pointer;min-height:40px;max-width:100%}
+.gear{display:flex;align-items:center;justify-content:center;gap:7px;border:1px solid var(--border);border-radius:11px;background:var(--panel);min-width:42px;min-height:42px;padding:0 10px;cursor:pointer}
+.gear:hover,.gear[aria-current="page"]{border-color:#677456;color:var(--accent)}
+.page-head{margin-bottom:20px;display:flex;flex-direction:column;gap:8px}
+.page-head p{font-size:14px;color:var(--muted)}
+.preview-note{display:flex;align-items:center;gap:8px;margin-bottom:14px;color:var(--muted);font-size:12px}
+.preview-dot{width:7px;height:7px;background:var(--accent);border-radius:50%;flex:0 0 auto}
+.hero{position:relative;isolation:isolate;overflow:hidden;padding:25px;border:1px solid #485439;border-radius:24px;background:radial-gradient(ellipse at 93% 4%,#3b4a2b 0,transparent 55%),linear-gradient(116deg,#22291d,#191d17 77%);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center}
+.hero[data-tone="warn"]{border-color:#554733;background:radial-gradient(ellipse at 96% 0%,#463924 0,transparent 58%),#211d17}
+.hero[data-tone="idle"]{border-color:var(--border);background:radial-gradient(ellipse at right top,#353b30 0,transparent 56%),#1c2019}
+.hero-copy{display:flex;flex-direction:column;align-items:flex-start;gap:10px}
+.hero-kicker{display:flex;align-items:center;gap:7px;font-size:10px;letter-spacing:.13em;font-weight:740;text-transform:uppercase;color:var(--soft)}
+.hero-kicker .icon{width:15px;height:15px}
+.hero h2{font-size:34px;max-width:25ch}
+.hero-description{font-size:14px;color:var(--soft);max-width:50ch}
+.hero-graphic{width:144px;height:118px;color:var(--accent);align-self:center;opacity:.85}
+.hero[data-tone="warn"] .hero-graphic{color:var(--amber)}
+.hero[data-tone="idle"] .hero-graphic{color:#a5b39d}
+.hero-graphic svg{width:100%;height:100%;display:block}
+.hero-actions{display:flex;gap:8px;align-items:center;margin-top:3px;flex-wrap:wrap}
+.action{padding:10px 12px;border-radius:11px;display:inline-flex;align-items:center;gap:7px;justify-content:center;min-height:40px;font-size:13px;line-height:1.2;font-weight:680;text-align:center}
+.action svg{width:16px;height:16px}
+.action.primary{background:var(--accent);color:#232d17}
+.action.placeholder.primary{background:#adcd77;color:#26301e;border:1px solid #bbdc86}
+.action.placeholder:disabled{cursor:not-allowed}
+.action.real{cursor:pointer;background:var(--accent);color:#212919}
+.action.real:hover{background:#dcffa4}
+.action.secondary{border:1px solid #465140;background:#282d24;color:var(--soft)}
+.action.danger{border:1px solid #5b413c;background:#2e211f;color:var(--coral)}
+.sample-tag{font-size:9px;text-transform:uppercase;letter-spacing:.1em;font-weight:780;color:inherit;opacity:.8;border:1px solid currentColor;border-radius:4px;padding:3px 4px;line-height:1}
+.metrics{display:grid;gap:10px;grid-template-columns:repeat(3,minmax(0,1fr));margin:12px 0 25px}
+.metric,.card{border:1px solid var(--border);background:var(--panel);border-radius:var(--radius);min-width:0}
+.metric{padding:13px}.metric-name{color:var(--muted);font-size:11px;font-weight:650;display:flex;align-items:center;gap:6px}.metric-name svg{width:15px;height:15px}
+.metric-value{font-size:14px;font-weight:700;line-height:1.22;margin:7px 0 4px;min-height:17px;overflow-wrap:anywhere}
+.metric-value[data-tone="good"]{color:var(--accent)}.metric-value[data-tone="warn"]{color:var(--amber)}
+.metric-detail{font-size:11px;color:var(--muted);line-height:1.35}
+.section-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:9px}
+.section-head h2{font-size:18px}.section-head span{color:var(--muted);font-size:11px}
+.card{padding:16px}
+.quick-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.quick{background:var(--panel);border:1px solid var(--border);border-radius:15px;padding:11px;color:var(--soft);display:flex;gap:7px;align-items:center;min-height:45px;font-size:12px;font-weight:650;text-align:left}
+.quick:disabled{cursor:not-allowed}.quick .icon{width:17px;height:17px;color:#a9bba2}
+.callout{margin-top:15px;padding:11px 13px;border-radius:13px;background:#1b2018;color:var(--muted);border:1px solid var(--border);font-size:12px;display:flex;align-items:flex-start;gap:8px}.callout .icon{width:16px;height:16px;margin-top:1px}
+.stack{display:grid;gap:12px}
+.padded{padding:20px}.large-stack{display:grid;gap:18px}
+.profile-info{display:grid;grid-template-columns:1fr minmax(0,44%);gap:12px;align-items:center}.profile-info .eyebrow{margin-bottom:6px}
+.profile-select{font-size:13px;width:100%}
+.big-action{display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap;background:#212a19;border-color:#475737}.big-action p{font-size:12px;color:var(--soft);margin-top:6px;max-width:46ch}.big-action h2{font-size:25px}
+.rows{padding:0 14px}
+.row{padding:13px 0;display:flex;align-items:center;justify-content:space-between;gap:14px}
+.row+.row{border-top:1px solid var(--border)}
+.row-copy{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.row-copy .icon{margin-top:1px;color:#afbcaa}.row-copy h3{line-height:1.2}.row-copy p{font-size:12px;color:var(--muted);margin-top:4px}
+.row .action{flex:0 0 auto}
+details summary{cursor:pointer;font-weight:680;color:var(--ink)}
+details .row:first-of-type{margin-top:9px}details .muted{margin-top:8px}
+.state-chip{font-size:10px;font-weight:720;letter-spacing:.04em;padding:4px 8px;border-radius:999px;background:var(--accent-dim);color:var(--accent);white-space:nowrap}
+.state-chip.warn{background:#453525;color:var(--amber)}.state-chip.fail{background:#4a2e2a;color:var(--coral)}
+.history-head{display:flex;justify-content:space-between;align-items:center;gap:10px}.history-head h3{font-size:18px}
+.progress{margin:12px 0 10px;border-radius:100px;background:#313a2c;overflow:hidden;height:7px}.progress>span{display:block;width:58%;height:100%;background:var(--accent)}
+.history-time{font-size:11px;color:var(--muted);margin-top:3px}
+.settings-meta{display:grid;gap:10px;grid-template-columns:1fr 1fr;margin-top:14px}.settings-meta div{padding:10px;background:#20251d;border-radius:12px}
+.settings-meta p{margin-top:5px;font-weight:650;font-size:13px}
+.control-cluster{display:flex;gap:8px;flex-wrap:wrap;margin-top:15px}
+.bottom-nav{display:none}
+footer{margin-top:27px;color:var(--muted);font-size:11px;line-height:1.35}
+@media(max-width:830px){.shell{grid-template-columns:172px minmax(0,1fr)}.sidebar{padding:25px 13px}.main{padding:23px 24px 32px}.hero-graphic{width:114px;height:96px}.hero h2{font-size:29px}}
+@media(max-width:600px){
+.shell{display:block}.sidebar{display:none}.main{padding:13px 15px calc(82px + env(safe-area-inset-bottom));margin:auto;max-width:520px}
+.topbar{margin-bottom:14px;min-height:42px;gap:6px}.topbar>.eyebrow{display:none}.topbar .brand{display:flex;gap:7px}.brand-mark{width:34px;height:34px;border-radius:10px}.brand-mark .icon{width:20px;height:20px}.brand-type .eyebrow{font-size:8px}.brand-type strong{font-size:14px}
+.topbar-actions{gap:6px}.preview-control{gap:3px}.preview-control label{display:none}.preview-control select{font-size:11px;max-width:108px;min-height:38px;padding:8px 4px 8px 6px}.gear{padding:0;min-width:37px;min-height:38px}.gear span{display:none}.gear svg{width:18px;height:18px}
+.page-head{gap:5px;margin-bottom:12px}h1{font-size:29px}.page-head p{font-size:12px}.preview-note{font-size:10px;margin-bottom:10px}
+.hero{padding:15px;gap:5px;border-radius:20px}.hero-copy{gap:7px}.hero-kicker{font-size:9px;gap:4px}.hero h2{font-size:25px}.hero-description{font-size:14px;line-height:1.38}.hero-graphic{width:66px;height:70px;margin-right:-1px}.hero-actions{gap:6px}.action{min-height:39px;padding:8px 9px;font-size:12px}.sample-tag{font-size:8px}.action svg{width:14px;height:14px}
+.metrics{gap:6px;margin:9px 0 16px}.metric{padding:8px 7px;border-radius:13px}.metric-name{font-size:10px;gap:3px}.metric-name svg{width:12px;height:12px}.metric-value{font-size:14px;margin:6px 0 4px;line-height:1.16}.metric-detail{font-size:11px;line-height:1.32}
+.section-head{margin-bottom:7px}.section-head h2{font-size:16px}.section-head span{font-size:10px}.quick-grid{gap:6px;grid-template-columns:repeat(2,minmax(0,1fr))}.quick{font-size:12px;padding:8px;min-height:44px;border-radius:11px}.quick svg{width:14px;height:14px}
+.callout{margin-top:11px;padding:8px 9px;gap:6px;font-size:10px}.callout .icon{width:13px;height:13px}
+.bottom-nav{position:fixed;z-index:2;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;bottom:0;left:0;right:0;background:#171a15;border-top:1px solid var(--border);padding:5px 14px calc(5px + env(safe-area-inset-bottom));}
+.bottom-nav .nav-button{min-height:49px;padding:5px 3px;font-size:10px;gap:2px;flex-direction:column;justify-content:center;border-radius:9px;text-align:center}
+.bottom-nav .nav-button[aria-current="page"]{box-shadow:inset 0 2px var(--accent)}
+.bottom-nav .nav-button svg{width:18px;height:18px}
+.card.padded{padding:14px}.large-stack{gap:13px}.row{gap:6px;padding:10px 0}.row-copy{gap:6px}.row-copy>.icon{width:16px;height:16px}.row-copy h3{font-size:14px}.row-copy p{font-size:12px}.row .action{font-size:10px}.big-action{padding:15px;gap:11px}
+footer{margin-top:16px}
+}
+@media(max-width:355px){.preview-control select{max-width:88px}.hero-graphic{display:none}.hero{grid-template-columns:1fr}.brand-type strong{font-size:13px}.metric-name svg{display:none}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+
+</style></head>
+<body>
+<svg aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0"><symbol id="i-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21v-7h6v7"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></symbol><symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol><symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/><circle cx="12" cy="12" r="7"/></symbol><symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10m5-7a8 8 0 1 1-10 0"/></symbol><symbol id="i-link" viewBox="0 0 24 24"><path d="M9 17H7a5 5 0 0 1 0-10h2m6 0h2a5 5 0 0 1 0 10h-2m-7-5h8"/></symbol><symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol><symbol id="i-device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol><symbol id="i-coffee" viewBox="0 0 24 24"><path d="M3 8h13v6a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4zm13 1h2a3 3 0 0 1 0 6h-2M2 22h18M7 2v3m5-3v3"/></symbol><symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s7-3 7-9V5l-7-3-7 3v8c0 6 7 9 7 9z"/><path d="m9 12 2 2 4-4"/></symbol><symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol><symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2" fill="var(--panel)"/><circle cx="15" cy="12" r="2" fill="var(--panel)"/><circle cx="11" cy="18" r="2" fill="var(--panel)"/></symbol><symbol id="i-graphics" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1"/><path d="m21 16-5-5-6 6-3-3-4 4"/></symbol><symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M3 20v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3M17 4a3 3 0 0 1 0 6m4 10v-3a4 4 0 0 0-3-4"/></symbol><symbol id="i-command" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 8 4 4-4 4m7 0h3"/></symbol><symbol id="i-steam" viewBox="0 0 24 24"><circle cx="16" cy="8" r="3"/><path d="M3 15l5 2 5-7m4 1-3 5-4 3-5-2"/><circle cx="7" cy="17" r="3"/></symbol><symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></symbol></svg>
+<div class="shell">
+<aside class="sidebar"><div class="brand"><span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-coffee"/></svg></span><div class="brand-type"><span class="eyebrow">Café Launcher</span><strong>Home Remote</strong></div></div><nav class="side-nav" aria-label="Workspace"><button type="button" class="nav-button" data-nav="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span>Home</span></button><button type="button" class="nav-button" data-nav="play"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Play</span></button><button type="button" class="nav-button" data-nav="activity"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg><span>Activity</span></button></nav><div class="side-foot"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>Private by design<br><span class="muted">Prototype · no PC connection</span></span></div></aside>
+<main class="main">
+<header class="topbar"><span class="eyebrow">Café Launcher / Home Remote</span><div class="brand"><span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-coffee"/></svg></span><div class="brand-type"><span class="eyebrow">Café Launcher</span><strong>Home Remote</strong></div></div><div class="topbar-actions"><div class="preview-control"><label for="scenario">Simulate</label><select id="scenario" aria-label="Simulate dashboard state"><option value="ready">PC ready</option><option value="offline">PC offline</option><option value="waking">Waking</option><option value="reachable">Awaiting sign-in</option><option value="unpaired">Not paired</option></select></div><button class="gear" type="button" data-nav="settings" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg><span>Settings</span></button></div></header>
+<div class="preview-note"><span class="preview-dot"></span><span>UI preview · simulated data · PC controls disabled</span></div>
+<section id="screen-home" aria-labelledby="home-title">
+<div class="page-head"><h1 id="home-title" tabindex="-1">Gaming PC</h1><p>Your private Café setup, from your phone.</p></div>
+<section class="hero" id="hero" data-tone="good" aria-labelledby="hero-title">
+<div class="hero-copy"><div class="hero-kicker"><svg class="icon" aria-hidden="true"><use href="#i-device"/></svg> <span id="hero-kicker">Paired device</span></div><h2 id="hero-title"></h2><p class="hero-description" id="hero-description"></p><div class="hero-actions" id="hero-actions"></div></div>
+<div class="hero-graphic" aria-hidden="true"><svg viewBox="0 0 144 118" fill="none"><path d="M8 87h128M22 97h100M32 107h80M17 20h.1M128 31h.1M17 33h.1M128 44h.1" stroke="currentColor" opacity=".32" stroke-width="2" stroke-linecap="round"/><rect x="27" y="21" width="90" height="61" rx="9" stroke="currentColor" stroke-width="1.6"/><rect x="34" y="28" width="76" height="44" rx="4" stroke="currentColor" opacity=".55" stroke-width="1.3"/><path d="M49 93h46M65 82v11m14-11v11" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M45 54h12l5-11 8 17 6-11h18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="109" cy="77" r="1.6" fill="currentColor"/></svg></div>
+</section>
+<div class="metrics" id="metrics" aria-live="polite">
+<div class="metric"><span class="metric-name"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg> PC reachability</span><div class="metric-value" id="reach-value"></div><p class="metric-detail" id="reach-detail"></p></div>
+<div class="metric"><span class="metric-name"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg> Café agent</span><div class="metric-value" id="agent-value"></div><p class="metric-detail" id="agent-detail"></p></div>
+<div class="metric"><span class="metric-name"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg> Last power-on check</span><div class="metric-value" id="wake-value"></div><p class="metric-detail" id="wake-detail"></p></div>
+</div>
+<section aria-labelledby="quick-title"><div class="section-head"><h2 id="quick-title">Quick actions</h2><span>Preview only</span></div><div class="quick-grid"><button type="button" class="quick" disabled><svg class="icon" aria-hidden="true"><use href="#i-steam"/></svg>Open Steam</button><button type="button" class="quick" disabled><svg class="icon" aria-hidden="true"><use href="#i-graphics"/></svg>NVIDIA Control Panel</button><button type="button" class="quick" disabled><svg class="icon" aria-hidden="true"><use href="#i-coffee"/></svg>Open Café</button><button type="button" class="quick" disabled><svg class="icon" aria-hidden="true"><use href="#i-device"/></svg>Check this PC</button></div><p class="callout"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg> PC actions need a signed-in Windows session and a ready Café agent.</p></section>
+</section>
+<section id="screen-play" aria-labelledby="play-title" hidden>
+<div class="page-head"><h1 id="play-title" tabindex="-1">Play</h1><p>Pick a profile, then choose the setup you want to run.</p></div>
+<div class="large-stack">
+<div class="card padded profile-info"><div><p class="eyebrow">Active profile</p><h2 id="profile-name">Daily setup</h2><p class="muted compact" id="profile-summary">Example profile · 800 DPI · personal graphics</p></div><select id="profile-select" class="profile-select" aria-label="Choose a mock profile"><option value="daily">Daily setup</option><option value="match">Match setup</option></select></div>
+<div class="card padded big-action"><div><p class="eyebrow">Full setup</p><h2>Do All</h2><p>Apply your setup and run the FACEIT and game steps in one flow.</p></div><button class="action placeholder primary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Do All<span class="sample-tag">Mock</span></button></div>
+<div><div class="section-head"><h2>Individual steps</h2><span>Run only what you need</span></div><div class="card rows"><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><div><h3>Apply profile</h3><p>Mouse, display, and profile settings.</p></div></div><button class="action placeholder secondary" type="button" disabled>Apply</button></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-graphics"/></svg><div><h3>Apply game graphics</h3><p>Use the selected CS2 graphics preset.</p></div></div><button class="action placeholder secondary" type="button" disabled>Apply</button></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><div><h3>Play + Exec</h3><p>Start CS2 and run the selected configuration.</p></div></div><button class="action placeholder secondary" type="button" disabled>Play</button></div></div></div>
+<details class="card padded"><summary>FACEIT tools</summary><p class="muted compact">Optional setup before you play.</p><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><div><h3>logFc</h3><p>Run the existing FACEIT sign-in flow.</p></div></div><button class="action placeholder secondary" type="button" disabled>Run</button></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-command"/></svg><div><h3>rdyrepeek</h3><p>Prepare Repeek and Match Ready.</p></div></div><button class="action placeholder secondary" type="button" disabled>Prepare</button></div></details>
+</div>
+</section>
+<section id="screen-activity" aria-labelledby="activity-title" hidden>
+<div class="page-head"><h1 id="activity-title" tabindex="-1">Activity</h1><p>See what your PC is doing and what happened last.</p></div>
+<div class="large-stack"><div class="card padded"><div class="history-head"><h3>Apply game graphics</h3><span class="state-chip warn">In progress · example</span></div><div class="progress" role="progressbar" aria-label="Example action progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="58"><span></span></div><p class="muted compact">Step 2 of 3 · Applying the selected settings</p><div class="control-cluster"><button class="action placeholder secondary" type="button" disabled>Stop action</button></div></div>
+<div><div class="section-head"><h2>Recent activity</h2><span>Example history</span></div><div class="card rows"><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><div><h3>logFc</h3><p>FACEIT sign-in timed out. Nothing else was run.</p><div class="history-time">Today · 21:12</div></div></div><span class="state-chip fail">Failed</span></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-power"/></svg><div><h3>Power on</h3><p>PC responded over Tailscale.</p><div class="history-time">Today · 21:04</div></div></div><span class="state-chip">Reachable</span></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><div><h3>Apply profile</h3><p>Daily setup applied.</p><div class="history-time">Yesterday · 19:46</div></div></div><span class="state-chip">Completed</span></div></div></div>
+<div><button class="action placeholder secondary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>Download example action log</button></div></div>
+</section>
+<section id="screen-settings" aria-labelledby="settings-title" hidden>
+<div class="page-head"><h1 id="settings-title" tabindex="-1">Settings</h1><p>Manage the PC that receives your Café actions.</p></div>
+<div class="large-stack">
+<section class="card padded" aria-labelledby="paired-heading"><div class="history-head"><h2 id="paired-heading">Paired PC</h2><span class="state-chip" id="pair-chip">Paired</span></div><p class="muted compact" id="pair-intro" style="margin-top:6px"></p>
+<div id="paired-content"><div class="settings-meta"><div><span class="eyebrow">Device</span><p>Gaming PC</p></div><div><span class="eyebrow">Last check-in</span><p id="pair-checkin">Just now</p></div></div><div class="control-cluster"><button class="action placeholder secondary" type="button" disabled>Replace pairing</button><button class="action placeholder danger" type="button" disabled>Unpair PC</button></div><p class="muted compact" style="margin-top:8px">Replacing or unpairing would require confirmation in the live version.</p></div>
+<div id="unpaired-content" hidden><p class="muted compact" style="margin-top:9px">When this is connected, Café on Windows will use a one-time pairing secret. The prototype does not generate secrets.</p><div class="control-cluster"><button class="action placeholder primary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>Pair a PC<span class="sample-tag">Mock</span></button></div></div>
+</section>
+<section aria-labelledby="tools-title"><div class="section-head"><h2 id="tools-title">Device tools</h2><span>Preview only</span></div><div class="card rows"><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-device"/></svg><div><h3>Check this PC</h3><p>Run a short check from the paired computer.</p></div></div><button class="action placeholder secondary" type="button" disabled>Check</button></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-steam"/></svg><div><h3>Open Steam</h3><p>Open Steam on the gaming PC.</p></div></div><button class="action placeholder secondary" type="button" disabled>Open</button></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-graphics"/></svg><div><h3>Open NVIDIA Control Panel</h3><p>Open the graphics control panel on the PC.</p></div></div><button class="action placeholder secondary" type="button" disabled>Open</button></div><div class="row"><div class="row-copy"><svg class="icon" aria-hidden="true"><use href="#i-coffee"/></svg><div><h3>Open Café</h3><p>Open the desktop Café launcher.</p></div></div><button class="action placeholder secondary" type="button" disabled>Open</button></div></div></section>
+</div>
+</section>
+<footer>Concept only. Navigation and scenario switching are local to this file. No live data, pairing, or PC actions.</footer>
+</main><nav class="bottom-nav" aria-label="Main navigation"><button type="button" class="nav-button" data-nav="home" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span>Home</span></button><button type="button" class="nav-button" data-nav="play"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span>Play</span></button><button type="button" class="nav-button" data-nav="activity"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg><span>Activity</span></button></nav>
+</div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const scene = {
+ ready:{tone:"good",kicker:"Paired device · available",title:"Café is ready",desc:"Windows is signed in and the Café agent can run desktop actions.",reach:["Reachable","PC answered over Tailscale.","good"],agent:["Ready","Signed in · checked in just now.","good"],wake:["Confirmed","Today, 21:04 · Tailscale reply.","good"],checkin:"Just now",cta:"play"},
+ offline:{tone:"idle",kicker:"Paired device · no recent reply",title:"PC is not reachable",desc:"The PC may be off or disconnected. Send a wake request, then watch for a Tailscale reply.",reach:["No recent reply","This does not prove the PC is off.","idle"],agent:["Offline","No recent agent check-in.","idle"],wake:["Prior wake confirmed","Yesterday, 19:46 · Tailscale reply.","idle"],checkin:"Yesterday, 23:12",cta:"power"},
+ waking:{tone:"warn",kicker:"Paired device · waking",title:"Power-on requested",desc:"Waiting for a reply over Tailscale. A reply shows reachability, not Windows sign-in.",reach:["Checking…","Looking for a Tailscale reply.","warn"],agent:["Not ready","Waiting for the Windows agent.","idle"],wake:["In progress","Today, 21:04 · request sent.","warn"],checkin:"Yesterday, 23:12"},
+ reachable:{tone:"warn",kicker:"Paired device · waiting for Café",title:"PC is reachable",desc:"Tailscale replied, but Café hasn’t checked in. Sign in to Windows to use desktop actions.",reach:["Reachable","PC answered over Tailscale.","good"],agent:["Not ready","Waiting for a signed-in agent.","warn"],wake:["Confirmed","Today, 21:04 · Tailscale reply.","good"],checkin:"Yesterday, 23:12"},
+ unpaired:{tone:"idle",kicker:"First-time setup",title:"Pair a PC to get started",desc:"Connect your Home PC from Café Settings on Windows. This demo doesn’t create a pairing secret.",reach:["No PC paired","Status will appear after pairing.","idle"],agent:["Not connected","No paired Windows agent.","idle"],wake:["No check yet","Power on is available after setup.","idle"],checkin:"—",cta:"pair"}
+};
+const profiles = {daily:["Daily setup","Example profile · 800 DPI · personal graphics"],match:["Match setup","Example profile · 400 DPI · competitive graphics"]};
+const pages = ["home","play","activity","settings"];
+const graphic = document.querySelector(".hero-graphic");
+const selector = $("scenario");
+function setPage(page, focus) {
+ if(!pages.includes(page)) return;
+ for(const p of pages) $("screen-"+p).hidden=p!==page;
+ for(const button of document.querySelectorAll("[data-nav]")) {
+  if(button.dataset.nav===page) button.setAttribute("aria-current","page");
+  else button.removeAttribute("aria-current");
+ }
+ if(focus) {
+  $(page+"-title").focus({preventScroll:true});
+  window.scrollTo(0,0);
+ }
+}
+function addButton(host,label,id,options={}) {
+ const b=document.createElement("button");
+ b.type="button";
+ b.className="action "+(options.disabled?"placeholder primary":options.secondary?"secondary":"real");
+ const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+ svg.setAttribute("class","icon");svg.setAttribute("aria-hidden","true");
+ const use=document.createElementNS("http://www.w3.org/2000/svg","use");
+ use.setAttribute("href","#i-"+id);svg.append(use);b.append(svg,document.createTextNode(label));
+ if(options.disabled) {
+  b.disabled=true;
+  const chip=document.createElement("span");chip.className="sample-tag";chip.textContent="Mock";b.append(chip);
+ } else { b.addEventListener("click",()=>setPage(options.page,true)); }
+ host.append(b);
+}
+function setScene(id) {
+ if(!Object.hasOwn(scene,id)) id="ready";
+ const data=scene[id];
+ selector.value=id;
+ $("hero").dataset.tone=data.tone;
+ $("hero-kicker").textContent=data.kicker;
+ $("hero-title").textContent=data.title;
+ $("hero-description").textContent=data.desc;
+ for(const key of ["reach","agent","wake"]) {
+  $(key+"-value").textContent=data[key][0];
+  $(key+"-detail").textContent=data[key][1];
+  $(key+"-value").dataset.tone=data[key][2];
+ }
+ const actions=$("hero-actions");
+ actions.replaceChildren();
+ if(data.cta==="play") addButton(actions,"Go to Play","arrow",{page:"play"});
+ if(data.cta==="power") addButton(actions,"Power on","power",{disabled:true});
+ if(data.cta==="pair") {
+  addButton(actions,"Pair a PC","link",{disabled:true});
+  addButton(actions,"Pairing settings","gear",{page:"settings",secondary:true});
+ }
+ actions.hidden=!actions.childElementCount;
+ const unpaired=id==="unpaired";
+ $("pair-chip").textContent=unpaired?"Not paired":"Paired";
+ $("pair-chip").classList.toggle("warn",unpaired);
+ $("pair-intro").textContent=unpaired?"No PC is connected yet.":"This device is the only PC in this Home Remote setup.";
+ $("paired-content").hidden=unpaired;
+ $("unpaired-content").hidden=!unpaired;
+ $("pair-checkin").textContent=data.checkin;
+}
+for(const button of document.querySelectorAll("[data-nav]")) button.addEventListener("click",()=>setPage(button.dataset.nav,true));
+selector.addEventListener("change",()=>setScene(selector.value));
+$("profile-select").addEventListener("change",event=>{
+ const profile=profiles[event.target.value]||profiles.daily;
+ $("profile-name").textContent=profile[0];
+ $("profile-summary").textContent=profile[1];
+});
+const params=new URLSearchParams(location.search);
+setScene(params.get("state")||"ready");
+setPage(params.get("page")||"home",false);
+</script>
+</body></html>
