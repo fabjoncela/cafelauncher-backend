@@ -19,7 +19,7 @@ ACTIONS = {
     "open-cafe": "Open Café", "detect-pc": "Detect PC",
 }
 RESULTS = {"launch_requested", "detected", "not_found", "failed", "not_ready",
-           "detected_steam", "detected_no_steam"}
+           "detected_steam", "detected_no_steam", "blocked_cs2"}
 
 
 def fingerprint(token):
@@ -217,7 +217,11 @@ class Handler(BaseHTTPRequestHandler):
                     f'<button {"disabled" if disabled else ""}>{title}</button></form>')
         def title_for(action):
             return ACTIONS.get(action, action)
-        jobs = "".join(f'<li>{html.escape(title_for(a))}: {html.escape(s.replace("_", " "))}</li>'
+        def result_for(state):
+            if state == "blocked_cs2":
+                return "blocked while CS2 is running"
+            return state.replace("_", " ")
+        jobs = "".join(f'<li>{html.escape(title_for(a))}: {html.escape(result_for(s))}</li>'
                        for a, s in remote.db.execute("SELECT action,state FROM job ORDER BY made DESC LIMIT 8"))
         token_view = f'<p>Paste this one-time pairing secret at the PC within ten minutes: <code>{html.escape(token)}</code></p>' if token else ""
         actions = "".join(form("/action", title, action, label != "Café ready" or action not in remote.allowed_actions())
