@@ -170,6 +170,28 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.form("/revoke", id="b" * 32)[0], 303)
         self.assertEqual(self.device("/device/poll", {"ready": True}, token)[0], 401)
 
+    def test_cs2_block_is_a_completed_result_with_explanation(self):
+        _, page = self.form("/pair")
+        secret = re.search(r"<code>([A-Za-z0-9_-]{43})</code>", page)[1]
+        status, body = self.device("/device/enroll", {}, secret)
+        self.assertEqual(status, 200)
+        token = json.loads(body)["token"]
+        device_state = {"ready": True, "allowed": ["open-steam", "detect-pc"]}
+        self.assertEqual(self.device("/device/poll", device_state, token)[0], 200)
+        self.assertEqual(self.form("/action", "open-steam")[0], 303)
+        status, body = self.device("/device/poll", device_state, token)
+        self.assertEqual(status, 200)
+        job = json.loads(body)["job"]
+        self.assertEqual(self.device("/device/result", {
+            "id": job["id"], "result": "blocked_cs2",
+        }, token)[0], 200)
+        _, page = self.http("GET", "/", headers={"Tailscale-User-Login": self.server.owner})
+        self.assertIn("Open Steam: blocked while CS2 is running", page)
+        _, body = self.device("/device/poll", device_state, token)
+        self.assertIsNone(json.loads(body)["job"])
+        self.assertEqual(self.form("/action", "detect-pc", id="b" * 32)[0], 303)
+
+
     def test_browser_form_referrer_policy_and_origin_gate(self):
         con = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
         try:
