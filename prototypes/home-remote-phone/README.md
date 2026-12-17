@@ -5,7 +5,7 @@ Open `index.html` directly in a browser. It is a self-contained review artifact,
 ## Review paths
 
 - **Home:** Use the **Simulate** selector to compare ready, offline, waking, awaiting Windows sign-in, and unpaired states. Reachability, agent readiness, and the last wake check each have their own description.
-- **Home → Web Runner:** Runner status stays **Not checked**. Web app version and update date are a static reference snapshot. **Backend status** links to the live, read-only page; **Download Web Runner** links to the GitHub release.
+- **Web Runner:** A sticky top-right card is available across views on wide screens. On phones and narrow windows, expand **Web Runner** below Quick actions on Home. Runner status stays **Not checked**. Web app version and update date are a static reference snapshot. **Backend status** links to the live, read-only page; **Download Web Runner** links to the GitHub release.
 - **Play:** Preview the real Café profile names and CFGs, including **FabMode** and **ArliMode**. Other profile values are not loaded. **Do All** is the main shortcut; **Apply profile**, **Apply game graphics**, and **Play + Exec** remain separate. Expand FACEIT tools to find **logFc** and **rdyrepeek**.
 - **Activity:** See an example with a command in progress, a failed FACEIT action, and a completed wake check. These are examples, not your personal action history.
 - **Settings → Paired PC:** See the paired device and last check-in. **Replace pairing** and **Unpair PC** are mock controls. In the unpaired scenario, the **Pair a PC** placeholder is also prominent on Home. Device tools and the read-only readiness check preview live below pairing.
