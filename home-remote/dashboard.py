@@ -37,6 +37,14 @@ PLAY_ACTIONS = {
     "rdyrepeek": "rdyrepeek",
 }
 PLAY_RESULTS = {"completed", "partial", "skipped", "interrupted", "blocked_cs2", "not_ready", "failed"}
+DO_ALL_REASONS = {
+    "faceit_setup": "Set up the FACEIT account in Cafe on Windows, then retry.",
+    "faceit_website_unverified": "Cafe could not verify the FACEIT website session. Finish signing in on Windows, then retry.",
+    "faceit_wrong_account": "The FACEIT website is signed into a different account. Switch to the configured account on Windows, then retry.",
+    "faceit_ac_unverified": "Cafe could not verify FACEIT Anti-Cheat. Open it on Windows and finish setup, then retry.",
+    "faceit_ac_not_connected": "FACEIT Anti-Cheat was not connected. Connect it on Windows, then retry.",
+    "faceit_manual_timeout": "Cafe stopped waiting for manual FACEIT sign-in. Finish signing in on Windows, then retry.",
+}
 PLAY_ENABLED = PLAY_ACTIONS.keys()
 DO_ALL_REQUIRED = {"logfc", "apply-profile", "apply-graphics", "play-exec"}
 DO_ALL_STAGES = ("Checking Steam", "Verifying FACEIT with logFc", "Applying profile", "Applying game graphics", "Starting CS2")
@@ -187,6 +195,8 @@ class Remote:
           CREATE TABLE IF NOT EXISTS job_do_all (
             id TEXT PRIMARY KEY, stage INTEGER NOT NULL DEFAULT 0,
             cancel INTEGER NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS job_do_all_reason (
+            id TEXT PRIMARY KEY, reason TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS device_play (
             id INTEGER PRIMARY KEY CHECK(id=1), allowed TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS event (key TEXT PRIMARY KEY, value REAL NOT NULL);
@@ -212,6 +222,7 @@ class Remote:
             self.db.execute("DELETE FROM job WHERE id NOT IN (SELECT id FROM job ORDER BY made DESC LIMIT 30)")
             self.db.execute("DELETE FROM job_play WHERE id NOT IN (SELECT id FROM job)")
             self.db.execute("DELETE FROM job_do_all WHERE id NOT IN (SELECT id FROM job)")
+            self.db.execute("DELETE FROM job_do_all_reason WHERE id NOT IN (SELECT id FROM job)")
 
     def once(self, key):
         if not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", key):
@@ -466,7 +477,7 @@ class Remote:
             "WHERE j.state IN ('queued','claimed') AND j.expires>? LIMIT 1", (self.clock(),),
         ).fetchone()
 
-    def result(self, job_id, result, *, v2=False):
+    def result(self, job_id, result, *, v2=False, reason=None):
         self.cleanup()
         row = self.db.execute("SELECT action FROM job WHERE id=? AND state='claimed'", (job_id,)).fetchone()
         if row is None:
@@ -474,8 +485,13 @@ class Remote:
         advanced = row[0] in PLAY_ACTIONS
         if ((advanced and not v2) or result not in (PLAY_RESULTS if advanced else RESULTS)):
             raise ValueError("Invalid result.")
+        if reason is not None and (not v2 or row[0] != "do-all" or
+                                   not isinstance(reason, str) or reason not in DO_ALL_REASONS):
+            raise ValueError("Invalid Do All result reason.")
         with self.db:
             self.db.execute("UPDATE job SET state=? WHERE id=? AND state='claimed'", (result, job_id))
+            if reason is not None:
+                self.db.execute("INSERT INTO job_do_all_reason VALUES(?, ?)", (job_id, reason))
 
 
 
@@ -547,9 +563,10 @@ def preview_snapshot(remote):
         if state in ("reachable", "unconfirmed"):
             wake["status"] = state
     jobs = []
-    for action, state, made, expires, profile, revision, stage in remote.db.execute(
-        "SELECT j.action,j.state,j.made,j.expires,p.profile,p.revision,d.stage FROM job j LEFT JOIN job_play p ON p.id=j.id LEFT JOIN job_do_all d ON d.id=j.id "
-        "ORDER BY j.made DESC, j.rowid DESC LIMIT 8"
+    for action, state, made, expires, profile, revision, stage, reason in remote.db.execute(
+        "SELECT j.action,j.state,j.made,j.expires,p.profile,p.revision,d.stage,r.reason FROM job j "
+        "LEFT JOIN job_play p ON p.id=j.id LEFT JOIN job_do_all d ON d.id=j.id "
+        "LEFT JOIN job_do_all_reason r ON r.id=j.id ORDER BY j.made DESC, j.rowid DESC LIMIT 8"
     ):
         if expires <= now and state in ("queued", "claimed"):
             state = "expired" if state == "queued" else "unknown_result"
@@ -560,7 +577,10 @@ def preview_snapshot(remote):
             "skipped", "failed", "partial", "interrupted", "unknown_result"
         }:
             label = f"{label} · Last step: {DO_ALL_STAGES[stage]}"
-        jobs.append((label, PREVIEW_JOB_STATES.get(state, "Status unavailable"), made))
+        outcome = PREVIEW_JOB_STATES.get(state, "Status unavailable")
+        if action == "do-all" and reason in DO_ALL_REASONS:
+            outcome = f"{outcome} · {DO_ALL_REASONS[reason]}"
+        jobs.append((label, outcome, made))
     return {"paired": paired, "enrolled": enrolled, "agent": agent, "seen": seen, "wake": wake, "jobs": jobs, "now": now}
 
 
@@ -691,7 +711,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
             <label for="play-profile-name">Profile</label>
             <select name="profile" id="play-profile-name" required{" disabled" if not profile_ready else ""}>{options}</select>
             <div class="actions">{buttons}</div>
-          </form><p class="time-note">Do All opens Steam if closed and allowed, waits for its signed-in session, then runs logFc, applies the profile and graphics, and starts CS2. Enable Do All, logFc, and all three Play actions on Windows.</p></section>
+          </form><p class="time-note">Do All opens Steam if closed and allowed and waits for its signed-in session. It reuses verified FACEIT sessions when possible and runs logFc when verification is needed. Finish any manual FACEIT sign-in on the Windows PC before Do All applies the profile and graphics and starts CS2. Enable Do All, logFc, and all three Play actions on Windows.</p></section>
           <details class="card section"><summary>FACEIT tools</summary>
             <p class="muted">logFc uses the selected profile. Readiness checks run only on the PC.</p>
             <div class="actions">{play_button("logfc")}
@@ -831,10 +851,14 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/device/v2/do-all-progress":
             if set(data) != {"id", "stage"} or not isinstance(data["id"], str):
                 raise ValueError("Invalid Do All progress.")
-            payload = {"stop": remote.do_all_progress(data["id"], data["stage"])}
-        elif (self.path in ("/device/result", "/device/v2/result")
-              and set(data) == {"id", "result"} and all(isinstance(v, str) for v in data.values())):
-            remote.result(data["id"], data["result"], v2=self.path == "/device/v2/result")
+            payload = {"stop": remote.do_all_progress(data["id"], data["stage"]), "do_all_reason_v1": True}
+        elif self.path in ("/device/result", "/device/v2/result"):
+            v2 = self.path == "/device/v2/result"
+            keys = set(data)
+            if ((keys != {"id", "result"} and not (v2 and keys == {"id", "result", "reason"}))
+                    or not all(isinstance(v, str) for v in data.values())):
+                raise ValueError("Invalid device result.")
+            remote.result(data["id"], data["result"], v2=v2, reason=data.get("reason"))
             payload = {"ok": True}
         elif self.path == "/device/revoke" and not data:
             remote.revoke()

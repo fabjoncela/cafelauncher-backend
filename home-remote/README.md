@@ -56,3 +56,5 @@ systemctl --user status cafe-home-remote.service
 ```
 
 To stop only future automatic checks, run `systemctl --user disable --now cafe-home-remote-deploy.timer`. The last healthy dashboard remains running. This updater does not restart the API, the mirror, or Tailscale. Read-only dashboard changes can be used to verify an automatic deploy without moving data or sending a wake request.
+
+The private agent's Do All progress response advertises `do_all_reason_v1: true`. Supported agents may report an optional fixed FACEIT verification reason in the claimed Do All job's v2 result. The owner-only Activity view translates it to next steps without capturing raw text, account details, or credentials. Old payloads without the reason still work.
