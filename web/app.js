@@ -466,7 +466,7 @@ function confirmAction(action, profile) {
     "apply-profile": `CafeLauncher will apply the verified ${profile} profile to this Windows session. This can change mouse and NVIDIA settings, install the profile CFG, and set supported Logitech live DPI when the mouse is connected. It also honors the profile's LaunchApps setting: when enabled, CafeLauncher starts Steam and FACEIT Anti-Cheat, opens FACEIT matchmaking and the profile's configured website, and opens Mouse Pointer Options. G HUB stays closed so it cannot overwrite live DPI.`,
     "apply-graphics": `CafeLauncher will apply the verified ${profile} CS2 video settings and supported NVIDIA scaling. CS2 must be closed.`,
     "play-exec": `CafeLauncher will verify the current ${profile} profile and CFG, install the reset baseline and profile CFG, then ask Steam to start CS2.`,
-    "do-all": `CafeLauncher checks Steam and the CS2 install, then runs your configured logFc for this profile. Finish any prompts on this PC. Only after it verifies the expected FACEIT account and Anti-Cheat connection will it apply the profile, apply game graphics, and run Play + Exec. It stops on failure and rechecks Anti-Cheat before launching CS2.`,
+    "do-all": `CafeLauncher opens Steam if closed, waits for your existing session, and checks the CS2 install. It then runs your configured logFc for this profile. Finish any prompts on this PC. Only after it verifies the expected FACEIT account and Anti-Cheat connection will it apply the profile, apply game graphics, and run Play + Exec. It stops on failure and rechecks Anti-Cheat before launching CS2.`,
   };
   document.querySelector("#confirm-description").textContent = descriptions[action];
   confirmDialog.showModal();
