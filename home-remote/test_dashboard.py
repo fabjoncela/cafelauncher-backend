@@ -335,24 +335,14 @@ class HTTPTests(unittest.TestCase):
             "Authorization": "Bearer " + token, "Content-Type": "application/json",
         })
 
-    def test_root_is_canonical_and_preview_is_removed(self):
+    def test_root_is_canonical_and_temporary_routes_are_removed(self):
         owner = {"Tailscale-User-Login": self.server.owner}
         self.assertEqual(self.http("GET", "/")[0], 403)
         self.assertEqual(self.http("GET", "/controls")[0], 403)
-        for suffix in ("", "?view=activity", "?view=play"):
-            con = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
-            try:
-                con.request("GET", "/controls" + suffix, headers=owner)
-                response = con.getresponse()
-                self.assertEqual(response.status, 303)
-                self.assertEqual(response.getheader("Location"), "/" + suffix)
-                self.assertEqual(response.getheader("Cache-Control"), "no-store")
-            finally:
-                con.close()
-        self.assertEqual(self.http("GET", "/controls?view=unrecognized", headers=owner)[0], 404)
-        self.assertEqual(self.http("GET", "/preview", headers=owner)[0], 404)
-        self.assertEqual(self.http("GET", "/preview?view=activity", headers=owner)[0], 404)
-        self.assertEqual(self.form("/preview")[0], 404)
+        for old in ("/controls", "/controls?view=activity", "/controls?view=play", "/preview", "/preview?view=activity"):
+            self.assertEqual(self.http("GET", old, headers=owner)[0], 404)
+        for old in ("/controls/action", "/controls/wake", "/preview"):
+            self.assertEqual(self.form(old)[0], 404)
         for view in ("home", "play", "activity", "settings"):
             code, page = self.http("GET", "/?view=" + view, headers=owner)
             self.assertEqual(code, 200)
@@ -393,11 +383,11 @@ class HTTPTests(unittest.TestCase):
     def test_controls_owner_only_and_no_new_action_types(self):
         owner = {"Tailscale-User-Login": self.server.owner}
         self.assertEqual(self.http("GET", "/controls")[0], 403)
-        self.assertEqual(self.form("/controls/wake", valid_origin=False)[0], 403)
-        self.assertEqual(self.form("/controls/action", "detect-pc", valid_origin=False)[0], 403)
-        self.assertEqual(self.form("/controls/wake")[0], 400)
-        self.assertEqual(self.form("/controls/action", "do-all")[0], 400)
-        self.assertEqual(self.form("/controls/action", "detect-pc")[0], 400)
+        self.assertEqual(self.form("/wake", valid_origin=False)[0], 403)
+        self.assertEqual(self.form("/action", "detect-pc", valid_origin=False)[0], 403)
+        self.assertEqual(self.form("/wake")[0], 400)
+        self.assertEqual(self.form("/action", "do-all")[0], 400)
+        self.assertEqual(self.form("/action", "detect-pc")[0], 400)
         self.assertEqual(self.form("/controls/pair")[0], 404)
         code, page = self.http("GET", "/", headers=owner)
         self.assertEqual(code, 200)
@@ -418,10 +408,10 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertRegex(page, r'<button class="action-button" >Check Steam</button>')
         self.assertIn('<button class="action-button" disabled>Open Steam</button>', page)
-        self.assertEqual(self.form("/controls/action", "open-steam")[0], 400)
+        self.assertEqual(self.form("/action", "open-steam")[0], 400)
         request_id = "c" * 32
-        self.assertEqual(self.form("/controls/action", "detect-pc", request_id)[0], 303)
-        self.assertEqual(self.form("/controls/action", "detect-pc", request_id)[0], 303)
+        self.assertEqual(self.form("/action", "detect-pc", request_id)[0], 303)
+        self.assertEqual(self.form("/action", "detect-pc", request_id)[0], 303)
         self.assertEqual(self.form("/action", "detect-pc", "d" * 32)[0], 400)
         code, body = self.device("/device/poll", ready, token)
         self.assertEqual(code, 200)
@@ -440,10 +430,10 @@ class HTTPTests(unittest.TestCase):
         secret = re.search(r"<code>([A-Za-z0-9_-]{43})</code>", self.form("/pair")[1])[1]
         token = json.loads(self.device("/device/enroll", {}, secret)[1])["token"]
         self.assertEqual(self.device("/device/poll", {"ready": True, "allowed": []}, token)[0], 200)
-        self.assertEqual(self.form("/controls/wake", id="a" * 32)[0], 400)
+        self.assertEqual(self.form("/wake", id="a" * 32)[0], 400)
         self.now += 16
-        self.assertEqual(self.form("/controls/wake", id="e" * 32)[0], 303)
-        self.assertEqual(self.form("/controls/wake", id="e" * 32)[0], 400)
+        self.assertEqual(self.form("/wake", id="e" * 32)[0], 303)
+        self.assertEqual(self.form("/wake", id="e" * 32)[0], 400)
         self.assertEqual(self.form("/wake", id="f" * 32)[0], 400)
         code, page = self.http("GET", "/", headers=owner)
         self.assertEqual(code, 200)

@@ -6,7 +6,7 @@ Run the tests with `python3 -m unittest discover -s home-remote -v`.
 
 ## Dashboard and pairing
 
-Open the private Serve address at / for the Home Remote dashboard. Old /controls bookmarks forward to the corresponding view. The temporary /preview route is no longer served.
+Open the private Serve address at / for the Home Remote dashboard. The temporary /controls and /preview routes are no longer served.
 
 Use **Settings → Pair a PC** to generate the one-time secret, then enter it in **Home PC Remote Control** in Café on the Windows PC. **Replace pairing** and **Unpair PC** have a separate confirmation screen. Updating the dashboard does not require re-pairing.
 

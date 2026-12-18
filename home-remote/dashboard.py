@@ -579,13 +579,9 @@ class Handler(BaseHTTPRequestHandler):
             self.server.remote.db.execute("SELECT 1").fetchone()
             return self.send(200, '{"status":"ok"}', "application/json")
         path, _, query = self.path.partition("?")
-        if path not in ("/", "/controls"):
+        if path != "/":
             return self.send(404, "Not found.")
         view = "home" if not query else next((key for key in PREVIEW_VIEWS if query == "view=" + key), None)
-        if path == "/controls":
-            if view is None:
-                return self.send(404, "Not found.")
-            return self.redirect("/" if not query else "/?view=" + view)
         if query in ("view=settings&confirm=pair", "view=settings&confirm=revoke"):
             return self.page(view="settings", confirm=query.split("=")[-1])
         if view is None:
@@ -640,7 +636,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.owner() or self.headers.get_all("Origin", []) != [self.server.origin]:
             self.send(403, "Owner access and same-origin request required.")
             return
-        route = {"/controls/wake": "/wake", "/controls/action": "/action"}.get(self.path, self.path)
+        route = self.path
         if route not in ("/pair", "/revoke", "/wake", "/action"):
             return self.send(404, "Not found.")
         view = "settings" if route in ("/pair", "/revoke") else "home"
