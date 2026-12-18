@@ -34,12 +34,14 @@ APP_VERSION = "0.1.1"
 MIN_WEB_ACTION_RUNNER_VERSION = "0.7.11"
 MIN_LOGFC_RUNNER_VERSION = "0.7.12"
 MIN_RDYREPEEK_RUNNER_VERSION = "0.7.13"
+MIN_DO_ALL_RUNNER_VERSION = "0.7.15"
 
 
 def minimum_runner_version(action: str) -> str:
     return {
         "logfc": MIN_LOGFC_RUNNER_VERSION,
         "rdyrepeek": MIN_RDYREPEEK_RUNNER_VERSION,
+        "do-all": MIN_DO_ALL_RUNNER_VERSION,
     }.get(action, MIN_WEB_ACTION_RUNNER_VERSION)
 MAX_SYNC_BYTES = 4 * 1024 * 1024
 MAX_CFG_BYTES = 2 * 1024 * 1024

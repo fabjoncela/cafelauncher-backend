@@ -532,7 +532,7 @@ class ApiTests(unittest.TestCase):
                 payload = json.loads(response)
                 self.assertEqual(payload["state"], "FAILED")
                 self.assertEqual(payload["runnerVersion"], "0.2.0")
-                self.assertEqual(payload["minimumRunnerVersion"], server.MIN_WEB_ACTION_RUNNER_VERSION)
+                self.assertEqual(payload["minimumRunnerVersion"], server.minimum_runner_version(action))
                 self.assertTrue(payload["runnerUpdateRequired"])
                 self.assertIn("open the latest CafeLauncher runner", payload["result"]["summary"])
                 self.assertEqual(payload["result"]["steps"][0]["name"], "Runner update")
@@ -1021,7 +1021,7 @@ class ApiTests(unittest.TestCase):
         request_id, _session, _csrf = self.create_action("do-all", "FabMode")
         capability = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii").rstrip("=")
         claim_body = json.dumps({
-            "runnerVersion": server.MIN_WEB_ACTION_RUNNER_VERSION,
+            "runnerVersion": server.MIN_DO_ALL_RUNNER_VERSION,
             "protocolVersion": 1,
             "claimCapability": capability,
         }).encode()

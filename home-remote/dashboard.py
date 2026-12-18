@@ -37,11 +37,12 @@ PLAY_ACTIONS = {
     "rdyrepeek": "rdyrepeek",
 }
 PLAY_RESULTS = {"completed", "partial", "skipped", "interrupted", "blocked_cs2", "not_ready", "failed"}
-# Do All is reserved until local progress and interruption handling are proven.
-PLAY_ENABLED = PLAY_ACTIONS.keys() - {"do-all"}
+PLAY_ENABLED = PLAY_ACTIONS.keys()
+DO_ALL_REQUIRED = {"logfc", "apply-profile", "apply-graphics", "play-exec"}
+DO_ALL_STAGES = ("Checking Steam", "Verifying FACEIT with logFc", "Applying profile", "Applying game graphics", "Starting CS2")
 V2_ACTIONS = ACTIONS.keys() | PLAY_ACTIONS.keys()
 PLAY_JOB_ID = re.compile(r"[A-Za-z0-9_-]{43}")
-PLAY_CLAIM_TTL = {"logfc": 240, "do-all": 840}
+PLAY_CLAIM_TTL = {"logfc": 240, "do-all": 390}
 
 
 def published_profile_revision(profile):
@@ -183,6 +184,9 @@ class Remote:
             state TEXT NOT NULL, expires REAL NOT NULL);
           CREATE TABLE IF NOT EXISTS job_play (
             id TEXT PRIMARY KEY, profile TEXT, revision INTEGER);
+          CREATE TABLE IF NOT EXISTS job_do_all (
+            id TEXT PRIMARY KEY, stage INTEGER NOT NULL DEFAULT 0,
+            cancel INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS device_play (
             id INTEGER PRIMARY KEY CHECK(id=1), allowed TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS event (key TEXT PRIMARY KEY, value REAL NOT NULL);
@@ -207,6 +211,7 @@ class Remote:
             self.db.execute("UPDATE job SET state='unknown_result' WHERE state='claimed' AND expires<=?", (now,))
             self.db.execute("DELETE FROM job WHERE id NOT IN (SELECT id FROM job ORDER BY made DESC LIMIT 30)")
             self.db.execute("DELETE FROM job_play WHERE id NOT IN (SELECT id FROM job)")
+            self.db.execute("DELETE FROM job_do_all WHERE id NOT IN (SELECT id FROM job)")
 
     def once(self, key):
         if not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", key):
@@ -372,7 +377,8 @@ class Remote:
         device = self.device()
         if device is None or device[2] is None or not 0 <= self.clock() - device[2] <= 15:
             raise ValueError("Wait for a fresh Home Agent check-in.")
-        if action not in (self.allowed_play() or ()):
+        allowed = set(self.allowed_play() or ())
+        if action not in allowed or (action == "do-all" and not DO_ALL_REQUIRED <= allowed):
             raise ValueError("Update the Home Agent and enable this action in its Windows settings.")
         if self.busy():
             raise ValueError("Wait for the pending action.")
@@ -386,6 +392,8 @@ class Remote:
                 raise ValueError("This form has already been used. Refresh the dashboard.")
             self.db.execute("INSERT INTO job VALUES(?,?,?,'queued',?)", (job_id, action, now, now + 12))
             self.db.execute("INSERT INTO job_play VALUES(?,?,?)", (job_id, profile, revision))
+            if action == "do-all":
+                self.db.execute("INSERT INTO job_do_all(id) VALUES(?)", (job_id,))
 
     def poll(self, ready, allowed, *, v2=False):
         self.cleanup()
@@ -398,6 +406,8 @@ class Remote:
                             (self.clock(), ready, self.clock() + 90 * 86400, json.dumps(basic)))
             if v2:
                 play = [action for action in allowed if action in PLAY_ENABLED]
+                if "do-all" in play and not DO_ALL_REQUIRED <= set(play):
+                    play.remove("do-all")
                 self.db.execute("INSERT OR REPLACE INTO device_play VALUES(1,?)", (json.dumps(play),))
             else:
                 self.db.execute("DELETE FROM device_play")
@@ -424,6 +434,37 @@ class Remote:
             if v2:
                 payload.update(profile=profile, revision=revision)
             return payload
+
+    def do_all_progress(self, job_id, stage):
+        if not PLAY_JOB_ID.fullmatch(job_id) or type(stage) is not int or not 0 <= stage < len(DO_ALL_STAGES):
+            raise ValueError("Invalid Do All progress.")
+        self.cleanup()
+        row = self.db.execute(
+            "SELECT d.cancel FROM job_do_all d JOIN job j ON j.id=d.id WHERE j.id=? AND j.state='claimed'",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("Do All job is no longer active.")
+        with self.db:
+            self.db.execute("UPDATE job_do_all SET stage=MAX(stage,?) WHERE id=?", (stage, job_id))
+        return bool(row[0])
+
+    def stop_do_all(self, job_id):
+        if not PLAY_JOB_ID.fullmatch(job_id):
+            raise ValueError("Invalid Do All job.")
+        self.cleanup()
+        with self.db:
+            self.db.execute("UPDATE job SET state='canceled' WHERE id=? AND action='do-all' AND state='queued'", (job_id,))
+            self.db.execute(
+                "UPDATE job_do_all SET cancel=1 WHERE id=? AND EXISTS "
+                "(SELECT 1 FROM job WHERE id=? AND state='claimed')", (job_id, job_id)
+            )
+
+    def active_do_all(self):
+        return self.db.execute(
+            "SELECT d.id,d.stage,d.cancel FROM job_do_all d JOIN job j ON j.id=d.id "
+            "WHERE j.state IN ('queued','claimed') AND j.expires>? LIMIT 1", (self.clock(),),
+        ).fetchone()
 
     def result(self, job_id, result, *, v2=False):
         self.cleanup()
@@ -506,8 +547,8 @@ def preview_snapshot(remote):
         if state in ("reachable", "unconfirmed"):
             wake["status"] = state
     jobs = []
-    for action, state, made, expires, profile, revision in remote.db.execute(
-        "SELECT j.action,j.state,j.made,j.expires,p.profile,p.revision FROM job j LEFT JOIN job_play p ON p.id=j.id "
+    for action, state, made, expires, profile, revision, stage in remote.db.execute(
+        "SELECT j.action,j.state,j.made,j.expires,p.profile,p.revision,d.stage FROM job j LEFT JOIN job_play p ON p.id=j.id LEFT JOIN job_do_all d ON d.id=j.id "
         "ORDER BY j.made DESC, j.rowid DESC LIMIT 8"
     ):
         if expires <= now and state in ("queued", "claimed"):
@@ -515,6 +556,10 @@ def preview_snapshot(remote):
         label = ACTIONS.get(action, PLAY_ACTIONS.get(action, "Desktop action"))
         if action in PLAY_ACTIONS and profile in PLAY_PROFILES and type(revision) is int:
             label = f"{label} - {profile}, revision {revision}"
+        if action == "do-all" and type(stage) is int and 0 <= stage < len(DO_ALL_STAGES) and state in {
+            "skipped", "failed", "partial", "interrupted", "unknown_result"
+        }:
+            label = f"{label} · Last step: {DO_ALL_STAGES[stage]}"
         jobs.append((label, PREVIEW_JOB_STATES.get(state, "Status unavailable"), made))
     return {"paired": paired, "enrolled": enrolled, "agent": agent, "seen": seen, "wake": wake, "jobs": jobs, "now": now}
 
@@ -600,11 +645,22 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
           {metric("Last power-on check", wake_label, "Request sent: " + wake_time if wake else wake_time)}</dl>
           <section class="card section"><h2>Quick actions</h2><p class="muted">{esc(hint)}</p>{quick}</section>"""
     elif view == "activity":
+        active = remote.active_do_all()
+        progress = ""
+        if active:
+            job_id, stage, stopping = active
+            hint = "Stop requested. Steps already applied may remain." if stopping else DO_ALL_STAGES[stage]
+            stop = "" if stopping else (
+                '<form method="post" action="/do-all-stop"><input type="hidden" name="action" value="">'
+                f'<input type="hidden" name="id" value="{esc(job_id)}">'
+                '<button type="submit">Stop Do All</button></form>'
+            )
+            progress = f'<p class="time-note">Do All: {esc(hint)}</p>{stop}'
         jobs = "".join(
             f'<li><strong>{esc(action)}</strong><span class="job-state">{esc(state)}</span><span class="muted">{preview_time(made)}</span></li>'
             for action, state, made in data["jobs"]
         )
-        main = f"""<section class="card section"><h2>Recent jobs</h2><p class="muted">Live outcomes from this private dashboard. Times are when jobs were queued.</p>
+        main = f"""<section class="card section"><h2>Recent jobs</h2><p class="muted">Live outcomes from this private dashboard. Times are when jobs were queued.</p>{progress}
           {('<ol class="jobs">' + jobs + '</ol>') if jobs else '<p class="time-note">No recent jobs recorded.</p>'}</section>"""
     elif view == "play":
         play_advert = remote.allowed_play() if ready else None
@@ -635,7 +691,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
             <label for="play-profile-name">Profile</label>
             <select name="profile" id="play-profile-name" required{" disabled" if not profile_ready else ""}>{options}</select>
             <div class="actions">{buttons}</div>
-          </form><p class="time-note">Do All is not yet available from Home Remote.</p></section>
+          </form><p class="time-note">Do All checks Steam, runs logFc for the selected account, then applies the profile and graphics and starts CS2. Enable Do All, logFc, and all three Play actions on Windows.</p></section>
           <details class="card section"><summary>FACEIT tools</summary>
             <p class="muted">logFc uses the selected profile. Readiness checks run only on the PC.</p>
             <div class="actions">{play_button("logfc")}
@@ -772,6 +828,10 @@ class Handler(BaseHTTPRequestHandler):
             last_wake = remote.last_wake()
             if last_wake is not None:
                 payload["last_wake"] = last_wake
+        elif self.path == "/device/v2/do-all-progress":
+            if set(data) != {"id", "stage"} or not isinstance(data["id"], str):
+                raise ValueError("Invalid Do All progress.")
+            payload = {"stop": remote.do_all_progress(data["id"], data["stage"])}
         elif (self.path in ("/device/result", "/device/v2/result")
               and set(data) == {"id", "result"} and all(isinstance(v, str) for v in data.values())):
             remote.result(data["id"], data["result"], v2=self.path == "/device/v2/result")
@@ -794,7 +854,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(403, "Owner access and same-origin request required.")
             return
         route = self.path
-        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action"):
+        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action", "/do-all-stop"):
             return self.send(404, "Not found.")
         view = "settings" if route in ("/pair", "/revoke") else "play" if route == "/play-action" else "home"
         try:
@@ -811,6 +871,11 @@ class Handler(BaseHTTPRequestHandler):
             action, request_id = data["action"][0], data["id"][0]
             if route == "/play-action":
                 remote.queue_play(action, request_id, data["profile"][0] if "profile" in data else None)
+                return self.redirect("/?view=activity")
+            if route == "/do-all-stop":
+                if action:
+                    raise ValueError("Invalid stop action.")
+                remote.stop_do_all(request_id)
                 return self.redirect("/?view=activity")
             if route != "/action":
                 if action:
