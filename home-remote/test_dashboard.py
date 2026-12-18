@@ -352,6 +352,70 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.wakes, 0)
         self.assertIn('<form method="post"', self.http("GET", "/", headers=owner)[1])
 
+    def test_controls_owner_only_and_no_new_action_types(self):
+        owner = {"Tailscale-User-Login": self.server.owner}
+        self.assertEqual(self.http("GET", "/controls")[0], 403)
+        self.assertEqual(self.form("/controls/wake", valid_origin=False)[0], 403)
+        self.assertEqual(self.form("/controls/action", "detect-pc", valid_origin=False)[0], 403)
+        self.assertEqual(self.form("/controls/wake")[0], 400)
+        self.assertEqual(self.form("/controls/action", "do-all")[0], 400)
+        self.assertEqual(self.form("/controls/action", "detect-pc")[0], 400)
+        self.assertEqual(self.form("/controls/pair")[0], 404)
+        code, page = self.http("GET", "/controls", headers=owner)
+        self.assertEqual(code, 200)
+        self.assertTrue(all("disabled" in button for button in re.findall(r"<button[^>]*>", page)))
+        for view in ("play", "settings"):
+            body = self.http("GET", "/controls?view=" + view, headers=owner)[1]
+            self.assertNotIn("<form", body)
+        self.assertEqual(self.wakes, 0)
+
+    def test_controls_uses_same_agent_queue_and_shares_results(self):
+        owner = {"Tailscale-User-Login": self.server.owner}
+        enrollment_page = self.form("/pair")[1]
+        secret = re.search(r"<code>([A-Za-z0-9_-]{43})</code>", enrollment_page)[1]
+        token = json.loads(self.device("/device/enroll", {}, secret)[1])["token"]
+        ready = {"ready": True, "allowed": ["detect-pc"]}
+        self.assertEqual(self.device("/device/poll", ready, token)[0], 200)
+        code, page = self.http("GET", "/controls", headers=owner)
+        self.assertEqual(code, 200)
+        self.assertRegex(page, r'<button class="action-button" >Check Steam</button>')
+        self.assertIn('<button class="action-button" disabled>Open Steam</button>', page)
+        self.assertEqual(self.form("/controls/action", "open-steam")[0], 400)
+        request_id = "c" * 32
+        self.assertEqual(self.form("/controls/action", "detect-pc", request_id)[0], 303)
+        self.assertEqual(self.form("/controls/action", "detect-pc", request_id)[0], 303)
+        self.assertEqual(self.form("/action", "detect-pc", "d" * 32)[0], 400)
+        code, body = self.device("/device/poll", ready, token)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["job"], {"action": "detect-pc", "id": request_id})
+        self.assertIsNone(json.loads(self.device("/device/poll", ready, token)[1])["job"])
+        self.assertEqual(self.device("/device/result", {"id": request_id, "result": "detected_steam"}, token)[0], 200)
+        code, activity = self.http("GET", "/controls?view=activity", headers=owner)
+        self.assertEqual(code, 200)
+        self.assertIn("Steam found", activity)
+        self.assertNotIn("http-equiv", activity)
+        self.assertNotIn(token, activity)
+        self.assertNotIn(request_id, activity)
+        code, legacy = self.http("GET", "/", headers=owner)
+        self.assertEqual(code, 200)
+        self.assertIn("detected steam", legacy)
+
+    def test_controls_wake_runs_once_and_preserves_legacy_poll(self):
+        owner = {"Tailscale-User-Login": self.server.owner}
+        secret = re.search(r"<code>([A-Za-z0-9_-]{43})</code>", self.form("/pair")[1])[1]
+        token = json.loads(self.device("/device/enroll", {}, secret)[1])["token"]
+        self.assertEqual(self.device("/device/poll", {"ready": True, "allowed": []}, token)[0], 200)
+        self.assertEqual(self.form("/controls/wake", id="a" * 32)[0], 400)
+        self.now += 16
+        self.assertEqual(self.form("/controls/wake", id="e" * 32)[0], 303)
+        self.assertEqual(self.form("/controls/wake", id="e" * 32)[0], 400)
+        self.assertEqual(self.form("/wake", id="f" * 32)[0], 400)
+        code, page = self.http("GET", "/controls", headers=owner)
+        self.assertEqual(code, 200)
+        self.assertIn("reachability check unavailable", page)
+        self.assertIn('<button class="wake-button" disabled>', page)
+        self.assertEqual(self.wakes, 1)
+
     def test_owner_browser_to_agent_and_revocation(self):
         self.assertEqual(self.http("GET", "/")[0], 403)
         self.assertEqual(self.form("/pair", valid_origin=False)[0], 403)

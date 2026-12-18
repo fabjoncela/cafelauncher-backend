@@ -341,6 +341,9 @@ a[aria-current="page"]{background:#283223}.hero,.card{padding:17px;border:1px so
 dd{margin:7px 0 4px;font-weight:680;overflow-wrap:anywhere}.time-note{color:var(--muted);font-size:12px;margin-top:6px}
 .section+.section{margin-top:16px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 button{font:inherit;min-height:44px;border:1px solid #465140;border-radius:10px;padding:8px 11px}button:disabled{color:#a4ad9e;background:#232820}
+.actions form{margin:0}.actions button:not(:disabled){border-color:#718858;color:var(--ink);background:#293921;cursor:pointer}
+.actions button:not(:disabled):hover{background:#3b502c}.actions .power-button:not(:disabled){background:var(--accent);color:#1d2912}
+.notice{padding:12px;border:1px solid #a0784e;border-radius:12px;background:#30271b;margin:12px 0}
 .jobs{list-style:none;margin:10px 0 0;padding:0}.jobs li{padding:10px 0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
 .jobs li+li{border-top:1px solid var(--border)}.job-state{font-size:13px;font-weight:680}.runner-title{margin-bottom:8px}.rail p{margin:8px 0}.runner-mobile,.mobile-nav{display:none}
 details summary{cursor:pointer;font-weight:700;padding:8px 0}footer{font-size:12px;color:var(--muted);padding-top:16px}
@@ -404,14 +407,31 @@ def preview_time(value):
     return f'<time datetime="{time.strftime("%Y-%m-%dT%H:%M:%SZ", stamp)}">{time.strftime("%b %d · %H:%M UTC", stamp)}</time>'
 
 
-def render_preview(remote, view):
+def render_preview(remote, view, *, controls=False, notice=""):
+    route = "/controls" if controls else "/preview"
     data = preview_snapshot(remote)
     esc = html.escape
     nav = "".join(
-        f'<a href="/preview?view={key}"' + (' aria-current="page"' if key == view else '') + f'>{label}</a>'
+        f'<a href="{route}?view={key}"' + (' aria-current="page"' if key == view else '') + f'>{label}</a>'
         for key, label in PREVIEW_VIEWS.items()
     )
     wake = data["wake"]
+    ready = data["agent"] == "Ready"
+    busy = any(state in ("Queued", "Claimed") for _, state, _ in data["jobs"])
+    allowed = remote.allowed_actions() if controls and ready else ()
+    now = data["now"]
+    wake_age = now - wake["at"] if wake else None
+    waiting_wake = wake_age is not None and 0 <= wake_age < 120 and not ready
+    wake_disabled = (
+        not data["enrolled"] or data["seen"] is None or ready
+        or (wake_age is not None and wake_age < 20)
+        or (waiting_wake and data["seen"] < wake["at"] and wake["status"] in ("checking", "reachable"))
+    )
+    refresh_seconds = 2 if view == "activity" and busy else 4 if view == "home" and waiting_wake else 0
+    refresh = (
+        f'<meta http-equiv="refresh" content="{refresh_seconds};url={route}?view={view}">'
+        if controls and refresh_seconds else ""
+    )
     reach_label = "Not recently verified"
     reach_info = "Reachability is checked after a wake request, not continuously."
     wake_label = "No wake check recorded"
@@ -427,6 +447,16 @@ def render_preview(remote, view):
             reach_label, reach_info = "Not confirmed", "No reply does not prove the PC is off."
     def disabled(*labels):
         return '<div class="actions">' + ''.join(f'<button type="button" disabled>{esc(label)}</button>' for label in labels) + '</div>'
+    def control_form(kind, label, value="", inactive=False):
+        if not controls:
+            return disabled(label)
+        return (
+            f'<form method="post" action="/controls/{kind}">'
+            f'<input type="hidden" name="action" value="{esc(value)}">'
+            f'<input type="hidden" name="id" value="{secrets.token_urlsafe(24)}">'
+            f'<button class="{kind}-button" {"disabled" if inactive else ""}>{esc(label)}</button></form>'
+        )
+
     def metric(label, title, detail):
         return f'<div class="card"><dt>{esc(label)}</dt><dd>{esc(title)}</dd><p class="time-note">{detail}</p></div>'
     runner = """<p class="muted">Runner status: not checked from Home Remote. The public Web Runner is separate from the home agent.</p>
@@ -434,14 +464,29 @@ def render_preview(remote, view):
       <div class="links"><a href="https://fabjon-hp.tail681ec9.ts.net:10000/status" target="_blank" rel="noopener noreferrer">Backend status (public Café)</a>
       <a href="https://github.com/fabjoncela/Cs-script/releases/latest/download/CafeLauncherWebRunner.exe" target="_blank" rel="noopener noreferrer">Download Web Runner (Windows)</a></div>"""
     if view == "home":
+        quick = disabled("Open Steam", "NVIDIA Control Panel", "Open Café", "Check Steam")
+        hint = "Not wired in this preview."
+        if controls:
+            quick = '<div class="actions">' + "".join(
+                control_form("action", "Check Steam" if action == "detect-pc" else label,
+                             value=action, inactive=busy or action not in allowed)
+                for action, label in ACTIONS.items()
+            ) + "</div>"
+            if busy:
+                hint = "One job is pending. See Activity for its outcome."
+            elif not ready:
+                hint = "Sign in on Windows and start or resume Café Home Agent to use desktop controls."
+            else:
+                hint = "Only actions allowed on the gaming PC are enabled. Check Steam does not open it."
+        power = ('<div class="actions">' + control_form("wake", "Power on", inactive=wake_disabled) + '</div>'
+                 if controls else disabled("Power on"))
         main = f"""<div class="hero"><p class="eyebrow">Gaming PC · live status</p><h2>{esc(data["agent"])}</h2>
-          <p class="muted">A Tailscale reply, a Windows sign-in and Café readiness are separate.</p>{disabled("Power on")}</div>
+          <p class="muted">A Tailscale reply, a Windows sign-in and Café readiness are separate.</p>{power}</div>
           <dl class="metrics">
           {metric("PC reachability", reach_label, esc(reach_info))}
           {metric("Café agent", data["agent"], "Last check-in: " + preview_time(data["seen"]))}
           {metric("Last power-on check", wake_label, "Request sent: " + wake_time if wake else wake_time)}</dl>
-          <section class="card section"><h2>Quick actions</h2><p class="muted">Not wired in this preview.</p>
-          {disabled("Open Steam", "NVIDIA Control Panel", "Open Café", "Check Steam")}</section>
+          <section class="card section"><h2>Quick actions</h2><p class="muted">{esc(hint)}</p>{quick}</section>
           <details class="card section runner-mobile"><summary>Public Café · Web Runner</summary>{runner}</details>"""
     elif view == "activity":
         jobs = "".join(
@@ -461,13 +506,17 @@ def render_preview(remote, view):
           {disabled("Replace pairing", "Unpair PC") if data["paired"] else disabled("Pair a PC")}
           <p class="time-note">Pairing remains available only on the existing dashboard.</p></section>"""
     heading = "Gaming PC" if view == "home" else PREVIEW_VIEWS[view]
+    mode = "Private · Home Remote controls" if controls else "Private · read-only preview"
+    footer = "Play and pairing controls are not enabled here." if controls else "No PC controls are enabled here."
+    notice_view = f'<p class="notice" role="status">{esc(notice)}</p>' if notice else ""
+    preview_link = '<a href="/preview">Read-only preview</a>' if controls else ""
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-    <title>Café Home Remote · Read-only preview</title><style>{PREVIEW_STYLE}</style>
+    <title>Café Home Remote · {"Controls" if controls else "Read-only preview"}</title>{refresh}<style>{PREVIEW_STYLE}</style>
     <div class="shell"><nav class="sidebar" aria-label="Preview navigation"><strong>Café Home Remote</strong>{nav}</nav>
-    <main><div class="top"><span class="eyebrow">Private · read-only preview</span>
-    <div class="links"><a href="/preview?view={view}">Refresh status</a><a href="/">Existing dashboard</a></div></div>
-    <h1>{heading}</h1>{main}<footer>Snapshot at {preview_time(data["now"])}. No PC controls are enabled here.</footer></main>
+    <main><div class="top"><span class="eyebrow">{mode}</span>
+    <div class="links"><a href="{route}?view={view}">Refresh status</a><a href="/">Existing dashboard</a>{preview_link}</div></div>
+    <h1>{heading}</h1>{notice_view}{main}<footer>Snapshot at {preview_time(data["now"])}. {footer}</footer></main>
     <aside class="rail card" aria-labelledby="runner-title"><h2 class="runner-title" id="runner-title">Public Café · Web Runner</h2>{runner}</aside>
     </div><nav class="mobile-nav" aria-label="Preview navigation">{nav}</nav></html>"""
 
@@ -498,9 +547,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def redirect(self):
+    def redirect(self, destination="/"):
         self.send_response(303)
-        self.send_header("Location", "/")
+        self.send_header("Location", destination)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -559,13 +608,14 @@ button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2
         elif self.path == "/healthz":
             self.server.remote.db.execute("SELECT 1").fetchone()
             self.send(200, '{"status":"ok"}', "application/json")
-        elif self.path == "/preview" or self.path.startswith("/preview?"):
+        elif self.path.partition("?")[0] in ("/preview", "/controls"):
+            controls = self.path.partition("?")[0] == "/controls"
             query = urlsplit(self.path).query
             view = next((key for key in PREVIEW_VIEWS if query == "view=" + key), None)
             if query and view is None:
                 return self.send(404, "Not found.", read_only=True)
-            self.send(200, render_preview(self.server.remote, view or "home"),
-                      "text/html; charset=utf-8", read_only=True)
+            self.send(200, render_preview(self.server.remote, view or "home", controls=controls),
+                      "text/html; charset=utf-8", read_only=not controls)
         elif self.path != "/":
             self.send(404, "Not found.")
         else:
@@ -623,6 +673,7 @@ button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2
         if not self.owner() or self.headers.get_all("Origin", []) != [self.server.origin]:
             self.send(403, "Owner access and same-origin request required.")
             return
+        controls = self.path in ("/controls/wake", "/controls/action")
         try:
             if self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 raise ValueError("Invalid form.")
@@ -630,6 +681,15 @@ button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2
             if set(data) != {"action", "id"} or any(len(v) != 1 for v in data.values()):
                 raise ValueError("Invalid form.")
             remote = self.server.remote
+            if self.path == "/controls/action":
+                remote.queue(data["action"][0], data["id"][0])
+                return self.redirect("/controls?view=activity")
+            if self.path == "/controls/wake":
+                if data["action"][0]:
+                    raise ValueError("Invalid power-on request.")
+                remote.once(data["id"][0])
+                remote.mark_wake()
+                return self.redirect("/controls")
             if self.path in ("/pair", "/revoke", "/wake"):
                 remote.once(data["id"][0])
             if self.path == "/pair":
@@ -646,9 +706,18 @@ button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2
             else:
                 self.send(404, "Not found.")
         except ValueError as exc:
-            self.page(str(exc), status=400)
+            if controls:
+                self.send(400, render_preview(self.server.remote, "home", controls=True, notice=str(exc)),
+                          "text/html; charset=utf-8")
+            else:
+                self.page(str(exc), status=400)
         except OSError:
-            self.page("Power-on could not be sent. Check the ProDesk network configuration.", status=502)
+            notice = "Power-on could not be sent. Check the ProDesk network configuration."
+            if controls:
+                self.send(502, render_preview(self.server.remote, "home", controls=True, notice=notice),
+                          "text/html; charset=utf-8")
+            else:
+                self.page(notice, status=502)
 
 
 def main():

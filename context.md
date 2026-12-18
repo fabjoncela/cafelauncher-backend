@@ -29,3 +29,5 @@ The GitHub deployment workflow continues to handle the API and mirror. Home Remo
 ### Home Remote UI rollout
 
 The [implementation audit](home-remote/IMPLEMENTATION-AUDIT.md) records the prototype-to-production gaps and acceptance tests. The first step is the owner-only, read-only /preview path alongside the existing dashboard: real agent check-in, last wake evidence and recent jobs, with all PC controls disabled. Keep public Web Runner separate and preserve existing device clients. Wire the already supported private controls before adding Play actions.
+
+The next rollout step is /controls: the same private UI with Power on, Open Steam, Open NVIDIA Control Panel, Open Café and Check Steam. It uses the existing owner and same-origin checks, single-job queue, wake cooldown and local action permissions. The original / dashboard and read-only /preview remain available. Play, FACEIT and pairing changes are not wired into /controls.
