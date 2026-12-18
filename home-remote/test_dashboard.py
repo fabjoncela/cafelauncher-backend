@@ -467,23 +467,54 @@ class HTTPTests(unittest.TestCase):
         self.assertIsNone(json.loads(self.device("/device/v2/poll", allowed, token)[1])["job"])
         self.assertEqual(self.device(path, {"id": job_id, "stage": 1}, "x" * 43)[0], 401)
         self.assertEqual(self.device(path, {"id": job_id, "stage": 5}, token)[0], 400)
-        self.assertEqual(json.loads(self.device(path, {"id": job_id, "stage": 1}, token)[1]), {"stop": False})
+        self.assertEqual(json.loads(self.device(path, {"id": job_id, "stage": 1}, token)[1]), {"stop": False, "do_all_reason_v1": True})
         owner = {"Tailscale-User-Login": self.server.owner, "Origin": self.server.origin,
                  "Content-Type": "application/x-www-form-urlencoded"}
         activity = self.http("GET", "/?view=activity", headers=owner)[1]
-        self.assertIn("Verifying FACEIT with logFc", activity)
+        self.assertIn("Verifying FACEIT session", activity)
         self.assertIn("Stop Do All", activity)
         form = urlencode({"action": "", "id": job_id})
         self.assertEqual(self.http("POST", "/do-all-stop", form, {**owner, "Origin": "https://outside.test"})[0], 403)
         self.assertEqual(self.http("POST", "/do-all-stop", form, owner)[0], 303)
-        self.assertEqual(json.loads(self.device(path, {"id": job_id, "stage": 0}, token)[1]), {"stop": True})
+        self.assertEqual(json.loads(self.device(path, {"id": job_id, "stage": 0}, token)[1]), {"stop": True, "do_all_reason_v1": True})
         self.assertEqual(self.play_form("apply-profile", "FabMode", "R" * 43)[0], 400)
         self.assertEqual(self.device("/device/v2/result", {"id": job_id, "result": "interrupted"}, token)[0], 200)
         activity = self.http("GET", "/?view=activity", headers=owner)[1]
-        self.assertIn("Last step: Verifying FACEIT with logFc", activity)
+        self.assertIn("Last step: Verifying FACEIT session", activity)
         self.assertNotIn("Stop Do All", activity)
         self.assertEqual(self.device(path, {"id": job_id, "stage": 2}, token)[0], 400)
         self.assertEqual(self.play_form("apply-profile", "FabMode", "R" * 43)[0], 303)
+
+    def test_do_all_terminal_reason_is_fixed_private_and_requires_a_v2_claim(self):
+        token = self.paired_token()
+        allowed = {"ready": True, "allowed": ["do-all", "logfc", "apply-profile", "apply-graphics", "play-exec"]}
+        job_id = "J" * 43
+        path = "/device/v2/result"
+        valid = {"id": job_id, "result": "skipped", "reason": "faceit_manual_timeout"}
+        self.assertEqual(self.device("/device/v2/poll", allowed, token)[0], 200)
+        self.assertEqual(self.play_form("do-all", "FabMode", job_id)[0], 303)
+        self.assertEqual(self.device(path, valid, token)[0], 400)  # queued, not claimed
+        self.assertEqual(json.loads(self.device("/device/v2/poll", allowed, token)[1])["job"]["id"], job_id)
+        for unauth in ("", "x" * 43):
+            self.assertEqual(self.device(path, valid, unauth)[0], 401)
+        self.assertEqual(self.http("POST", path, json.dumps(valid), {"Content-Type": "application/json"})[0], 401)
+        for invalid in ("FACEIT_MANUAL_TIMEOUT", "arbitrary user content", None, 1):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.device(path, {**valid, "reason": invalid}, token)[0], 400)
+        self.assertEqual(self.device("/device/result", valid, token)[0], 400)
+        self.assertEqual(self.device(path, valid, token)[0], 200)
+        self.assertEqual(self.device(path, valid, token)[0], 400)
+        activity_path = "/?view=activity"
+        self.assertEqual(self.http("GET", activity_path)[0], 403)
+        private = self.http("GET", activity_path, headers={"Tailscale-User-Login": self.server.owner})[1]
+        self.assertIn("Cafe stopped waiting for manual FACEIT sign-in", private)
+        self.assertNotIn("arbitrary user content", private)
+        self.assertNotIn("faceit_manual_timeout", private)
+        next_id = "K" * 43
+        self.assertEqual(self.play_form("apply-profile", "FabMode", next_id)[0], 303)
+        self.assertEqual(json.loads(self.device("/device/v2/poll", allowed, token)[1])["job"]["id"], next_id)
+        self.assertEqual(self.device(path, {**valid, "id": next_id}, token)[0], 400)
+        self.assertEqual(self.device(path, {"id": next_id, "result": "completed"}, token)[0], 200)
 
     def test_play_pins_revision_and_shares_global_lock_and_results(self):
         token = self.paired_token()
