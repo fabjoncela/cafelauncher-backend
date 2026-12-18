@@ -25,3 +25,7 @@ A pre-sign-in Windows service is a future Home PC-only option, not installed or 
 The deployed dashboard-only [systemd pull timer](home-remote/README.md#automatic-updates) fetches `main`, validates and tests changed dashboard bytes, waits for pending jobs, and updates only the private dashboard. It verifies the owner-only loopback health check and restores the previous healthy program if the replacement fails. Pairing, environment, and state remain outside Git and are never replaced.
 
 The GitHub deployment workflow continues to handle the API and mirror. Home Remote-only pushes (including their root documentation and CI-only changes) still run CI but do not restart either existing service. Manual backend workflow dispatch retains its existing behavior. No runner privileges, Funnel, Cloudflare, Docker, or router settings are added or changed.
+
+### Home Remote UI rollout
+
+The [implementation audit](home-remote/IMPLEMENTATION-AUDIT.md) records the prototype-to-production gaps and acceptance tests. The first step is the owner-only, read-only /preview path alongside the existing dashboard: real agent check-in, last wake evidence and recent jobs, with all PC controls disabled. Keep public Web Runner separate and preserve existing device clients. Wire the already supported private controls before adding Play actions.

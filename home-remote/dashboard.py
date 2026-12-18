@@ -323,6 +323,155 @@ class Remote:
                 raise ValueError("Request is no longer active.")
 
 
+
+# Kept in this module so the existing dashboard-only updater stages and rolls
+# back the preview together with the owner gate. The prototype remains separate.
+PREVIEW_STYLE = """
+:root{color-scheme:dark;--bg:#111310;--panel:#1a1d18;--border:#333a30;--ink:#f0f4e9;--muted:#aeb6a6;--accent:#c9f47d;font:16px system-ui,sans-serif}
+*{box-sizing:border-box}body{background:var(--bg);color:var(--ink);margin:0}a{color:var(--accent);text-underline-offset:.2em}
+.shell{max-width:1500px;min-height:100vh;margin:auto;display:grid;grid-template-columns:190px minmax(0,1fr) 275px;gap:24px;padding:24px}
+.sidebar,.rail{position:sticky;top:24px;align-self:start;min-width:0}.sidebar{display:grid;gap:12px}.sidebar strong{font-size:20px}
+main{min-width:0}h1,h2,p,dl,dd{margin:0}h1{font-size:clamp(29px,4vw,42px);letter-spacing:-.04em;margin:13px 0 4px}h2{font-size:18px}
+.muted,dt{color:var(--muted);font-size:13px}.eyebrow{font-size:11px;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}time{white-space:nowrap}
+.top,.runner-title,.links{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.links{justify-content:flex-start}
+.links a,.sidebar a,.mobile-nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;border:1px solid var(--border);border-radius:10px}
+a[aria-current="page"]{background:#283223}.hero,.card{padding:17px;border:1px solid var(--border);border-radius:18px;background:var(--panel);min-width:0}
+.hero{background:linear-gradient(110deg,#252d1f,#171b15);margin:18px 0 12px}.hero p{margin-top:8px}.hero h2{font-size:25px}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:16px}
+dd{margin:7px 0 4px;font-weight:680;overflow-wrap:anywhere}.time-note{color:var(--muted);font-size:12px;margin-top:6px}
+.section+.section{margin-top:16px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+button{font:inherit;min-height:44px;border:1px solid #465140;border-radius:10px;padding:8px 11px}button:disabled{color:#a4ad9e;background:#232820}
+.jobs{list-style:none;margin:10px 0 0;padding:0}.jobs li{padding:10px 0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
+.jobs li+li{border-top:1px solid var(--border)}.job-state{font-size:13px;font-weight:680}.runner-title{margin-bottom:8px}.rail p{margin:8px 0}.runner-mobile,.mobile-nav{display:none}
+details summary{cursor:pointer;font-weight:700;padding:8px 0}footer{font-size:12px;color:var(--muted);padding-top:16px}
+@media(max-width:1100px){.shell{grid-template-columns:155px minmax(0,1fr);max-width:970px}.rail{display:none}.runner-mobile{display:block}}
+@media(max-width:610px){.shell{display:block;padding:15px 15px calc(80px + env(safe-area-inset-bottom))}.sidebar{display:none}.mobile-nav{display:flex;position:fixed;z-index:2;bottom:0;left:0;right:0;justify-content:space-around;gap:4px;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:#171a15;border-top:1px solid var(--border)}.mobile-nav a{border-color:transparent;font-size:13px;padding:0 7px}.metrics{gap:6px}.metrics .card{padding:9px}.metrics dt{font-size:11px}.metrics dd{font-size:13px}.metrics time{white-space:normal}.top .links a{font-size:13px}}
+"""
+
+PREVIEW_VIEWS = {"home": "Home", "play": "Play", "activity": "Activity", "settings": "Settings"}
+PREVIEW_WAKE = {
+    "checking": "Request sent · checking",
+    "reachable": "Peer replied",
+    "unconfirmed": "No Tailscale reply confirmed",
+    "not_configured": "Request sent · reachability check unavailable",
+}
+PREVIEW_JOB_STATES = {
+    "queued": "Queued", "claimed": "Claimed", "expired": "Expired before start",
+    "unknown_result": "Outcome unknown", "interrupted": "Interrupted · check the PC",
+    "canceled": "Canceled before start", "launch_requested": "Launch requested",
+    "detected": "Detected", "detected_steam": "Steam found",
+    "detected_no_steam": "Steam not found", "not_found": "Not found",
+    "not_ready": "Agent not ready", "blocked_cs2": "Blocked while CS2 is running",
+    "failed": "Failed",
+}
+
+
+def preview_snapshot(remote):
+    """Read existing telemetry without sending a probe, cleaning up jobs or writing state."""
+    now = remote.clock()
+    device = remote.db.execute("SELECT deadline, seen, ready, enrolled FROM device WHERE id=1").fetchone()
+    paired = bool(device and device[0] > now)
+    enrolled = paired and bool(device[3])
+    seen = device[1] if enrolled else None
+    fresh = seen is not None and 0 <= now - seen <= 15
+    if not paired:
+        agent = "Not paired"
+    elif not enrolled or seen is None:
+        agent = "Waiting for first check-in"
+    elif not fresh:
+        agent = "No recent check-in"
+    else:
+        agent = "Ready" if device[2] else "Connected · not ready"
+    wake = remote.last_wake() if enrolled else None
+    if wake and wake["status"] == "checking":
+        state = remote.confirmation.state if remote.confirmation else None
+        if state in ("reachable", "unconfirmed"):
+            wake["status"] = state
+    jobs = []
+    for action, state, made, expires in remote.db.execute(
+        "SELECT action,state,made,expires FROM job ORDER BY made DESC, rowid DESC LIMIT 8"
+    ):
+        if expires <= now and state in ("queued", "claimed"):
+            state = "expired" if state == "queued" else "unknown_result"
+        jobs.append((ACTIONS.get(action, "Desktop action"), PREVIEW_JOB_STATES.get(state, "Status unavailable"), made))
+    return {"paired": paired, "enrolled": enrolled, "agent": agent, "seen": seen, "wake": wake, "jobs": jobs, "now": now}
+
+
+def preview_time(value):
+    if value is None:
+        return "Not recorded"
+    stamp = time.gmtime(value)
+    return f'<time datetime="{time.strftime("%Y-%m-%dT%H:%M:%SZ", stamp)}">{time.strftime("%b %d · %H:%M UTC", stamp)}</time>'
+
+
+def render_preview(remote, view):
+    data = preview_snapshot(remote)
+    esc = html.escape
+    nav = "".join(
+        f'<a href="/preview?view={key}"' + (' aria-current="page"' if key == view else '') + f'>{label}</a>'
+        for key, label in PREVIEW_VIEWS.items()
+    )
+    wake = data["wake"]
+    reach_label = "Not recently verified"
+    reach_info = "Reachability is checked after a wake request, not continuously."
+    wake_label = "No wake check recorded"
+    wake_time = "No request time recorded"
+    if wake:
+        wake_label = PREVIEW_WAKE.get(wake["status"], "Status unavailable")
+        wake_time = preview_time(wake["at"])
+        if wake["status"] == "checking":
+            reach_label, reach_info = "Checking after wake", "Waiting for the configured Tailscale peer to reply."
+        elif wake["status"] == "reachable":
+            reach_label, reach_info = "Peer replied at last check", "A past reply does not prove the PC is still online."
+        elif wake["status"] == "unconfirmed":
+            reach_label, reach_info = "Not confirmed", "No reply does not prove the PC is off."
+    def disabled(*labels):
+        return '<div class="actions">' + ''.join(f'<button type="button" disabled>{esc(label)}</button>' for label in labels) + '</div>'
+    def metric(label, title, detail):
+        return f'<div class="card"><dt>{esc(label)}</dt><dd>{esc(title)}</dd><p class="time-note">{detail}</p></div>'
+    runner = """<p class="muted">Runner status: not checked from Home Remote. The public Web Runner is separate from the home agent.</p>
+      <p class="time-note">Web app reference snapshot: v0.1.0 · updated Dec 17, 2026.</p>
+      <div class="links"><a href="https://fabjon-hp.tail681ec9.ts.net:10000/status" target="_blank" rel="noopener noreferrer">Backend status (public Café)</a>
+      <a href="https://github.com/fabjoncela/Cs-script/releases/latest/download/CafeLauncherWebRunner.exe" target="_blank" rel="noopener noreferrer">Download Web Runner (Windows)</a></div>"""
+    if view == "home":
+        main = f"""<div class="hero"><p class="eyebrow">Gaming PC · live status</p><h2>{esc(data["agent"])}</h2>
+          <p class="muted">A Tailscale reply, a Windows sign-in and Café readiness are separate.</p>{disabled("Power on")}</div>
+          <dl class="metrics">
+          {metric("PC reachability", reach_label, esc(reach_info))}
+          {metric("Café agent", data["agent"], "Last check-in: " + preview_time(data["seen"]))}
+          {metric("Last power-on check", wake_label, "Request sent: " + wake_time if wake else wake_time)}</dl>
+          <section class="card section"><h2>Quick actions</h2><p class="muted">Not wired in this preview.</p>
+          {disabled("Open Steam", "NVIDIA Control Panel", "Open Café", "Check Steam")}</section>
+          <details class="card section runner-mobile"><summary>Public Café · Web Runner</summary>{runner}</details>"""
+    elif view == "activity":
+        jobs = "".join(
+            f'<li><strong>{esc(action)}</strong><span class="job-state">{esc(state)}</span><span class="muted">{preview_time(made)}</span></li>'
+            for action, state, made in data["jobs"]
+        )
+        main = f"""<section class="card section"><h2>Recent jobs</h2><p class="muted">Live outcomes from this private dashboard. Times are when jobs were queued.</p>
+          {('<ol class="jobs">' + jobs + '</ol>') if jobs else '<p class="time-note">No recent jobs recorded.</p>'}</section>"""
+    elif view == "play":
+        main = f"""<section class="card section"><h2>Profile actions</h2><p class="muted">No profile is selected or applied from this preview.</p>
+          {disabled("Do All", "Apply profile", "Apply game graphics", "Play + Exec")}</section>
+          <details class="card section"><summary>FACEIT tools</summary>{disabled("logFc", "rdyrepeek")}</details>"""
+    else:
+        label = ("Paired PC" if data["enrolled"] else "Pairing pending") if data["paired"] else "No active pairing"
+        main = f"""<section class="card section"><h2>{label}</h2><p>{esc(data["agent"])}</p>
+          <p class="muted">Last check-in: {preview_time(data["seen"])}</p>
+          {disabled("Replace pairing", "Unpair PC") if data["paired"] else disabled("Pair a PC")}
+          <p class="time-note">Pairing remains available only on the existing dashboard.</p></section>"""
+    heading = "Gaming PC" if view == "home" else PREVIEW_VIEWS[view]
+    return f"""<!doctype html><html lang="en"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <title>Café Home Remote · Read-only preview</title><style>{PREVIEW_STYLE}</style>
+    <div class="shell"><nav class="sidebar" aria-label="Preview navigation"><strong>Café Home Remote</strong>{nav}</nav>
+    <main><div class="top"><span class="eyebrow">Private · read-only preview</span>
+    <div class="links"><a href="/preview?view={view}">Refresh status</a><a href="/">Existing dashboard</a></div></div>
+    <h1>{heading}</h1>{main}<footer>Snapshot at {preview_time(data["now"])}. No PC controls are enabled here.</footer></main>
+    <aside class="rail card" aria-labelledby="runner-title"><h2 class="runner-title" id="runner-title">Public Café · Web Runner</h2>{runner}</aside>
+    </div><nav class="mobile-nav" aria-label="Preview navigation">{nav}</nav></html>"""
+
+
 class Handler(BaseHTTPRequestHandler):
     # Loopback-only origin behind Serve. Tailscale itself injects this identity header.
     server_version = "CafeHome"
@@ -335,10 +484,11 @@ class Handler(BaseHTTPRequestHandler):
     def owner(self):
         return self.headers.get_all("Tailscale-User-Login", []) == [self.server.owner]
 
-    def send(self, status, body, content_type="text/plain; charset=utf-8"):
+    def send(self, status, body, content_type="text/plain; charset=utf-8", *, read_only=False):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        form_rule = "'none'" if read_only else "'self'"
+        self.send_header("Content-Security-Policy", f"default-src 'none'; style-src 'unsafe-inline'; form-action {form_rule}; frame-ancestors 'none'; base-uri 'none'")
         self.send_header("Cache-Control", "no-store")
         # no-referrer can send Origin: null on same-origin HTML form POSTs.
         self.send_header("Referrer-Policy", "same-origin")
@@ -409,6 +559,13 @@ button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2
         elif self.path == "/healthz":
             self.server.remote.db.execute("SELECT 1").fetchone()
             self.send(200, '{"status":"ok"}', "application/json")
+        elif self.path == "/preview" or self.path.startswith("/preview?"):
+            query = urlsplit(self.path).query
+            view = next((key for key in PREVIEW_VIEWS if query == "view=" + key), None)
+            if query and view is None:
+                return self.send(404, "Not found.", read_only=True)
+            self.send(200, render_preview(self.server.remote, view or "home"),
+                      "text/html; charset=utf-8", read_only=True)
         elif self.path != "/":
             self.send(404, "Not found.")
         else:
@@ -453,6 +610,10 @@ button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2
         self.send(200, json.dumps(payload), "application/json")
 
     def do_POST(self):
+        if self.path == "/preview" or self.path.startswith("/preview?"):
+            if not self.owner():
+                return self.send(403, "Owner access required.", read_only=True)
+            return self.send(405, "The preview is read-only.", read_only=True)
         if self.path.startswith("/device/"):
             try:
                 self.device_request()

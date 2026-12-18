@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from dashboard import (ACTIONS, Handler, Remote, WAKE_CHECKING, WAKE_REACHABLE,
                        WAKE_UNCONFIRMED, WakeConfirmation, parse_probe_peer,
-                       ping_tailscale, send_wake)
+                       ping_tailscale, preview_snapshot, send_wake)
 
 FIXTURE_PEER = "100.64.0.11"
 
@@ -44,6 +44,30 @@ class StateTests(unittest.TestCase):
         self.assertFalse(self.service.authorized(enrollment, enrollment=True))
         self.service.poll(True, list(ACTIONS))
         return token
+
+    def test_preview_uses_read_only_state_and_projects_expiry(self):
+        repo = self.service
+        self.assertEqual(preview_snapshot(repo)["agent"], "Not paired")
+        repo.pair()
+        self.assertEqual(preview_snapshot(repo)["agent"], "Waiting for first check-in")
+        repo.enroll()
+        repo.poll(True, list(ACTIONS))
+        self.assertEqual(preview_snapshot(repo)["agent"], "Ready")
+        self.assertIsNone(preview_snapshot(repo)["wake"])
+        repo.queue("detect-pc", "b" * 32)
+        repo.poll(True, list(ACTIONS))
+        self.now += 61
+        before = repo.db.total_changes
+        snap = preview_snapshot(repo)
+        self.assertEqual(snap["agent"], "No recent check-in")
+        self.assertEqual(snap["jobs"][0][1], "Outcome unknown")
+        self.assertEqual(repo.db.total_changes, before)
+        self.assertEqual(repo.db.execute("SELECT state FROM job").fetchone()[0], "claimed")
+        repo.mark_wake()
+        before = repo.db.total_changes
+        self.assertEqual(preview_snapshot(repo)["wake"]["status"], "not_configured")
+        self.assertEqual(repo.db.total_changes, before)
+        self.assertEqual(self.wakes, 1)
 
     def test_wake_before_pairing_or_when_ready_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -310,6 +334,23 @@ class HTTPTests(unittest.TestCase):
         return self.http("POST", route, json.dumps(body), {
             "Authorization": "Bearer " + token, "Content-Type": "application/json",
         })
+
+    def test_preview_has_only_owner_get_and_no_controls(self):
+        owner = {"Tailscale-User-Login": self.server.owner}
+        self.assertEqual(self.http("GET", "/preview")[0], 403)
+        self.assertEqual(self.http("GET", "/preview", headers={"Authorization": "Bearer dummy"})[0], 403)
+        self.assertEqual(self.http("GET", "/preview?view=unrecognized", headers=owner)[0], 404)
+        for view in ("home", "play", "activity", "settings"):
+            code, page = self.http("GET", "/preview?view=" + view, headers=owner)
+            self.assertEqual(code, 200)
+            self.assertIn("Private · read-only preview", page)
+            self.assertNotIn("<form", page)
+            self.assertNotIn("<script", page)
+            self.assertTrue(all("disabled" in button for button in re.findall(r"<button[^>]*>", page)))
+        self.assertEqual(self.http("POST", "/preview", "{}")[0], 403)
+        self.assertEqual(self.http("POST", "/preview", "{}", owner)[0], 405)
+        self.assertEqual(self.wakes, 0)
+        self.assertIn('<form method="post"', self.http("GET", "/", headers=owner)[1])
 
     def test_owner_browser_to_agent_and_revocation(self):
         self.assertEqual(self.http("GET", "/")[0], 403)
