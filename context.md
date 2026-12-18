@@ -42,3 +42,7 @@ The [implementation audit](home-remote/IMPLEMENTATION-AUDIT.md) records the prot
 - Legacy controls and Play/FACEIT share one queued or claimed job. Successful submissions create one durable job; older browsers, repeated requests, agent downtime, and an expired lease do not silently replay it. If a claim expires without a result, check the Windows PC before trying again. The schema is additive and the existing updater still defers while a job is active.
 
 Release the compatible private dashboard first; it remains usable with v1 agents while Play is disabled. After the paired PC is updated, enable only the intended actions in Windows and test one at a time. A public Web Runner is not used by the private dashboard.
+
+### Planned managed Windows launcher and updater
+
+See the [managed Home launcher and silent update plan](https://github.com/fabjoncela/Cs-script/blob/main/context.md#managed-home-launcher-and-silent-updates-planned). GitHub Releases will publish the matched Windows launcher and agent. The ProDesk will continue to provide the private dashboard and remote jobs, and may report the running version and update status. It will not serve executable updates or decide what Windows installs. No automatic Windows updates or migrations are active yet.
