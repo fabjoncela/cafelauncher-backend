@@ -34,8 +34,17 @@ _STEPS = {
 _RESULTS = frozenset({"unavailable", "failed", "partial", "expired", "interrupted", "unknown-outcome", "update-required"})
 
 
-def configured() -> bool:
-    return os.environ.get("CAFELAUNCHER_ERROR_REPORT_DSN", "") == CAFE_DSN
+_PUBLIC_REPORTING_ORIGIN = "https://fabjon-hp.tail681ec9.ts.net:10000"
+
+
+def configured(origin: str | None = None) -> bool:
+    override = os.environ.get("CAFELAUNCHER_ERROR_REPORT_DSN")
+    if override is not None:
+        # An explicit disable or unknown value always fails closed.
+        return override == CAFE_DSN
+    # Only the reviewed production dashboard is enabled automatically.
+    # The caller obtains this value from server configuration, not the client.
+    return origin == _PUBLIC_REPORTING_ORIGIN
 
 
 def validate(payload: object) -> dict:

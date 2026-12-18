@@ -1720,7 +1720,7 @@ class ApiHandler(BaseHTTPRequestHandler):
     def _post_error_report(self) -> None:
         if not self._check_action_origin():
             return
-        if not error_reports.configured():
+        if not error_reports.configured(self._action_origin()):
             self._error(503, "error_report_unconfigured", "Error reporting is not available on this dashboard.")
             return
         payload = self._action_json_body(error_reports.MAX_REQUEST_BYTES)

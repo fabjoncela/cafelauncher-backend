@@ -15,6 +15,20 @@ def example(**values):
 
 
 class ErrorReportTests(unittest.TestCase):
+    def test_activation_is_production_only_or_exact_opt_in(self):
+        active = "https://fabjon-hp.tail681ec9.ts.net:10000"
+        private = "https://fabjon-hp.tail681ec9.ts.net:9443"
+        with patch.dict(error_reports.os.environ, {}, clear=True):
+            self.assertTrue(error_reports.configured(active))
+            self.assertFalse(error_reports.configured(private))
+            self.assertFalse(error_reports.configured("https://example.test"))
+            self.assertFalse(error_reports.configured())
+        for override in ("off", "", "https://not-allowed.example"):
+            with patch.dict(error_reports.os.environ, {"CAFELAUNCHER_ERROR_REPORT_DSN": override}):
+                self.assertFalse(error_reports.configured(active))
+        with patch.dict(error_reports.os.environ, {"CAFELAUNCHER_ERROR_REPORT_DSN": error_reports.CAFE_DSN}):
+            self.assertTrue(error_reports.configured("https://example.test"))
+
     def test_bounded_clean_envelope(self):
         raw = error_reports.build_envelope(example())
         header, item, data = raw.splitlines()
