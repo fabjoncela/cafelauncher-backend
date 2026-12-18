@@ -333,7 +333,7 @@ PREVIEW_STYLE = """
 .sidebar,.rail{position:sticky;top:24px;align-self:start;min-width:0}.sidebar{display:grid;gap:12px}.sidebar strong{font-size:20px}
 main{min-width:0}h1,h2,p,dl,dd{margin:0}h1{font-size:clamp(29px,4vw,42px);letter-spacing:-.04em;margin:13px 0 4px}h2{font-size:18px}
 .muted,dt{color:var(--muted);font-size:13px}.eyebrow{font-size:11px;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}time{white-space:nowrap}
-.top,.runner-title,.links{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.links{justify-content:flex-start}
+.top,.links{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.links{justify-content:flex-start}
 .links a,.sidebar a,.mobile-nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;border:1px solid var(--border);border-radius:10px}
 a[aria-current="page"]{background:#283223}.hero,.card{padding:17px;border:1px solid var(--border);border-radius:18px;background:var(--panel);min-width:0}
 .hero{background:linear-gradient(110deg,#252d1f,#171b15);margin:18px 0 12px}.hero p{margin-top:8px}.hero h2{font-size:25px}
@@ -345,9 +345,9 @@ button{font:inherit;min-height:44px;border:1px solid #465140;border-radius:10px;
 .actions button:not(:disabled):hover{background:#3b502c}.actions .power-button:not(:disabled){background:var(--accent);color:#1d2912}
 .notice{padding:12px;border:1px solid #a0784e;border-radius:12px;background:#30271b;margin:12px 0}
 .jobs{list-style:none;margin:10px 0 0;padding:0}.jobs li{padding:10px 0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
-.jobs li+li{border-top:1px solid var(--border)}.job-state{font-size:13px;font-weight:680}.runner-title{margin-bottom:8px}.rail p{margin:8px 0}.runner-mobile,.mobile-nav{display:none}
+.jobs li+li{border-top:1px solid var(--border)}.job-state{font-size:13px;font-weight:680}.agent-title{margin-bottom:12px}.rail dt:not(:first-child){margin-top:12px}.mobile-nav{display:none}
 details summary{cursor:pointer;font-weight:700;padding:8px 0}footer{font-size:12px;color:var(--muted);padding-top:16px}
-@media(max-width:1100px){.shell{grid-template-columns:155px minmax(0,1fr);max-width:970px}.rail{display:none}.runner-mobile{display:block}}
+@media(max-width:1100px){.shell{grid-template-columns:155px minmax(0,1fr);max-width:970px}.rail{display:none}}
 @media(max-width:610px){.shell{display:block;padding:15px 15px calc(80px + env(safe-area-inset-bottom))}.sidebar{display:none}.mobile-nav{display:flex;position:fixed;z-index:2;bottom:0;left:0;right:0;justify-content:space-around;gap:4px;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:#171a15;border-top:1px solid var(--border)}.mobile-nav a{border-color:transparent;font-size:13px;padding:0 7px}.metrics{gap:6px}.metrics .card{padding:9px}.metrics dt{font-size:11px}.metrics dd{font-size:13px}.metrics time{white-space:normal}.top .links a{font-size:13px}}
 """
 
@@ -457,10 +457,9 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
 
     def metric(label, title, detail):
         return f'<div class="card"><dt>{esc(label)}</dt><dd>{esc(title)}</dd><p class="time-note">{detail}</p></div>'
-    runner = """<p class="muted">Runner status: not checked from Home Remote. The public Web Runner is separate from the home agent.</p>
-      <p class="time-note">Web app reference snapshot: v0.1.0 · updated Dec 17, 2026.</p>
-      <div class="links"><a href="https://fabjon-hp.tail681ec9.ts.net:10000/status" target="_blank" rel="noopener noreferrer">Backend status (public Café)</a>
-      <a href="https://github.com/fabjoncela/Cs-script/releases/latest/download/CafeLauncherWebRunner.exe" target="_blank" rel="noopener noreferrer">Download Web Runner (Windows)</a></div>"""
+    agent_card = f"""<h2 class="agent-title" id="agent-title">Café Home Agent</h2>
+      <dl><dt>Status</dt><dd>{esc(data["agent"])}</dd>
+      <dt>Last check-in</dt><dd>{preview_time(data["seen"])}</dd></dl>"""
     if view == "home":
         quick = '<div class="actions">' + "".join(
             control_form("action", "Check Steam" if action == "detect-pc" else label,
@@ -478,10 +477,9 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
           <p class="muted">A Tailscale reply, a Windows sign-in and Café readiness are separate.</p>{power}</div>
           <dl class="metrics">
           {metric("PC reachability", reach_label, esc(reach_info))}
-          {metric("Café agent", data["agent"], "Last check-in: " + preview_time(data["seen"]))}
+          {metric("Café Home Agent", data["agent"], "Last check-in: " + preview_time(data["seen"]))}
           {metric("Last power-on check", wake_label, "Request sent: " + wake_time if wake else wake_time)}</dl>
-          <section class="card section"><h2>Quick actions</h2><p class="muted">{esc(hint)}</p>{quick}</section>
-          <details class="card section runner-mobile"><summary>Public Café · Web Runner</summary>{runner}</details>"""
+          <section class="card section"><h2>Quick actions</h2><p class="muted">{esc(hint)}</p>{quick}</section>"""
     elif view == "activity":
         jobs = "".join(
             f'<li><strong>{esc(action)}</strong><span class="job-state">{esc(state)}</span><span class="muted">{preview_time(made)}</span></li>'
@@ -529,7 +527,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
     <main><div class="top"><span class="eyebrow">{mode}</span>
     <div class="links"><a href="/?view={view}">Refresh status</a></div></div>
     <h1>{heading}</h1>{notice_view}{main}<footer>Snapshot at {preview_time(data["now"])}. {footer}</footer></main>
-    <aside class="rail card" aria-labelledby="runner-title"><h2 class="runner-title" id="runner-title">Public Café · Web Runner</h2>{runner}</aside>
+    <aside class="rail card" aria-labelledby="agent-title">{agent_card}</aside>
     </div><nav class="mobile-nav" aria-label="Preview navigation">{nav}</nav></html>"""
 
 
