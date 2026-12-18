@@ -471,7 +471,7 @@ class HTTPTests(unittest.TestCase):
         owner = {"Tailscale-User-Login": self.server.owner, "Origin": self.server.origin,
                  "Content-Type": "application/x-www-form-urlencoded"}
         activity = self.http("GET", "/?view=activity", headers=owner)[1]
-        self.assertIn("Verifying FACEIT with logFc", activity)
+        self.assertIn("Verifying FACEIT session", activity)
         self.assertIn("Stop Do All", activity)
         form = urlencode({"action": "", "id": job_id})
         self.assertEqual(self.http("POST", "/do-all-stop", form, {**owner, "Origin": "https://outside.test"})[0], 403)
@@ -480,7 +480,7 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.play_form("apply-profile", "FabMode", "R" * 43)[0], 400)
         self.assertEqual(self.device("/device/v2/result", {"id": job_id, "result": "interrupted"}, token)[0], 200)
         activity = self.http("GET", "/?view=activity", headers=owner)[1]
-        self.assertIn("Last step: Verifying FACEIT with logFc", activity)
+        self.assertIn("Last step: Verifying FACEIT session", activity)
         self.assertNotIn("Stop Do All", activity)
         self.assertEqual(self.device(path, {"id": job_id, "stage": 2}, token)[0], 400)
         self.assertEqual(self.play_form("apply-profile", "FabMode", "R" * 43)[0], 303)

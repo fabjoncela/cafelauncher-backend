@@ -41,13 +41,13 @@ DO_ALL_REASONS = {
     "faceit_setup": "Set up the FACEIT account in Cafe on Windows, then retry.",
     "faceit_website_unverified": "Cafe could not verify the FACEIT website session. Finish signing in on Windows, then retry.",
     "faceit_wrong_account": "The FACEIT website is signed into a different account. Switch to the configured account on Windows, then retry.",
-    "faceit_ac_unverified": "Cafe could not verify FACEIT Anti-Cheat. Open it on Windows and finish setup, then retry.",
+    "faceit_ac_unverified": "Cafe could not verify FACEIT Anti-Cheat. Open the client on Windows and confirm it is using the FACEIT account configured for this profile, then retry.",
     "faceit_ac_not_connected": "FACEIT Anti-Cheat was not connected. Connect it on Windows, then retry.",
     "faceit_manual_timeout": "Cafe stopped waiting for manual FACEIT sign-in. Finish signing in on Windows, then retry.",
 }
 PLAY_ENABLED = PLAY_ACTIONS.keys()
 DO_ALL_REQUIRED = {"logfc", "apply-profile", "apply-graphics", "play-exec"}
-DO_ALL_STAGES = ("Checking Steam", "Verifying FACEIT with logFc", "Applying profile", "Applying game graphics", "Starting CS2")
+DO_ALL_STAGES = ("Checking Steam", "Verifying FACEIT session", "Applying profile", "Applying game graphics", "Starting CS2")
 V2_ACTIONS = ACTIONS.keys() | PLAY_ACTIONS.keys()
 PLAY_JOB_ID = re.compile(r"[A-Za-z0-9_-]{43}")
 PLAY_CLAIM_TTL = {"logfc": 240, "do-all": 390}
