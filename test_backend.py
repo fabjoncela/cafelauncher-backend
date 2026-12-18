@@ -332,6 +332,37 @@ class ApiTests(unittest.TestCase):
         self.environment.stop()
         self.temp.cleanup()
 
+    def test_error_report_http_boundary_fails_closed_and_forwards_only_fixed_fields(self) -> None:
+        import error_reports
+        from test_error_reports import example
+
+        calls = []
+        headers = {"Origin": "https://cafelauncher.example:10000", "Sec-Fetch-Site": "same-origin",
+                   "Cookie": "private-cookie", "Authorization": "private-token", "X-Forwarded-For": "192.168.1.9"}
+
+        def submit(payload, origin=headers, content_type="application/json"):
+            return self.request("/v1/error-reports", method="POST", body=json.dumps(payload).encode(),
+                                content_type=content_type, headers=origin)
+
+        with patch.object(error_reports, "relay", error_reports.ReportRelay(calls.append)):
+            with patch.dict(os.environ, {"CAFELAUNCHER_ERROR_REPORT_DSN": "https://not-allowed.example/"}):
+                self.assertEqual(submit(example())[0], 503)
+            with patch.dict(os.environ, {"CAFELAUNCHER_ERROR_REPORT_DSN": error_reports.CAFE_DSN}):
+                self.assertEqual(submit(example(), {**headers, "Origin": "https://elsewhere.example"})[0], 403)
+                self.assertEqual(submit(example(), {**headers, "Sec-Fetch-Site": "cross-site"})[0], 403)
+                self.assertEqual(submit(example(), content_type="text/plain")[0], 415)
+                self.assertEqual(submit(example(log="secret material"))[0], 400)
+                self.assertEqual(submit(example(log="x" * 1024))[0], 413)
+                self.assertEqual(calls, [])
+                status, response_headers, response = submit(example())
+                self.assertEqual(status, 200, response)
+                self.assertEqual(json.loads(response)["reportId"], "1" * 32)
+                self.assertEqual(response_headers["Cache-Control"], "no-store")
+                self.assertEqual(submit(example())[0], 200)
+                self.assertEqual(len(calls), 1)
+                for secret in (b"private-cookie", b"private-token", b"192.168.1.9"):
+                    self.assertNotIn(secret, calls[0])
+
     def test_action_request_migration_keeps_legacy_tickets_unpinned(self) -> None:
         with server._connect() as connection:
             connection.execute("ALTER TABLE action_requests DROP COLUMN profile_revision")

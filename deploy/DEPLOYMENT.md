@@ -128,3 +128,9 @@ The deploy script accepts exactly one commit SHA on standard input, fetches publ
 After setup, the GitHub Actions `production` environment and runner label must be available. On each successful `main` push, GitHub Actions tests first; the server runner receives only the tested commit SHA. A test failure prevents deployment. `workflow_dispatch` works only when run from `main` and also passes through the same tests.
 
 If this one-time setup has not been applied on a replacement host, pushes still run CI but the deploy job will remain queued waiting for its dedicated runner. On the active host, the runner is online and the database and published assets remain under `/var/lib/cafelauncher-backend`; source deployments do not replace them.
+
+### Public error reporting rollout
+
+The reviewed production dashboard origin on port 10000 enables this relay after CI deploys the tested revision. The trusted server-side action origin must match exactly, and the browser submission must still be same-origin. The private Home Remote service and other installations stay off by default. The existing project has had its IP scrubbing and notification rule verified; deploy does not create a project or modify Sentry settings.
+
+On other public API installations, an operator can opt in by setting `CAFELAUNCHER_ERROR_REPORT_DSN` to the exact existing send-only DSN pinned in the Windows launcher and error_reports.py. To disable for any installation, set `CAFELAUNCHER_ERROR_REPORT_DSN=off` in its API environment file and restart only the API. Unknown override values fail closed. Do not use a Sentry account token. Reports omit IP addresses and raw logs; the Sentry connection still uses the server network, so keep **Prevent Storing of IP Addresses** enabled.

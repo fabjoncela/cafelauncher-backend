@@ -29,6 +29,8 @@
     <section class="panel intro-panel">
       <p>Actions run on this Windows PC under its current user and Steam session. Keep this page open to see progress and results.</p>
       <p id="service-status" class="status-line" role="status" aria-live="polite">Connecting to CafeLauncher…</p>
+      <button id="error-report-button" type="button" class="secondary-button" hidden>Send error report</button>
+      <p id="error-report-status" class="status-line" role="status" aria-live="polite"></p>
     </section>
 
     <section class="panel profile-panel">
@@ -159,6 +161,18 @@
       <div class="dialog-actions">
         <button id="confirm-cancel" type="button" class="secondary-button">Cancel</button>
         <button id="confirm-accept" type="button">Continue</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="error-report-dialog" class="confirm-dialog" aria-labelledby="error-report-title">
+    <div>
+      <p class="eyebrow">OPTIONAL DIAGNOSTICS</p>
+      <h2 id="error-report-title">Review error report</h2>
+      <p>Only the fields shown below will be sent to Sentry. No logs, paths, account details or credentials are included.</p>
+      <pre id="error-report-preview" class="result-data"></pre>
+      <div class="dialog-actions">
+        <button id="error-report-cancel" type="button" class="secondary-button">Cancel</button>
+        <button id="error-report-submit" type="button">Send to Sentry</button>
       </div>
     </div>
   </dialog>

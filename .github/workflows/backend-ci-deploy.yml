@@ -32,7 +32,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Run backend tests
-        run: python -m unittest -v test_backend
+        run: python -m unittest -v test_backend test_error_reports
       - name: Run private Home Remote tests
         run: python -m unittest discover -s home-remote -v
       - name: Check viewer and launcher schema parity
