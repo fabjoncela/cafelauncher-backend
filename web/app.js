@@ -49,6 +49,110 @@ if (siteUpdatedTime?.dateTime) {
   }
 }
 
+const errorReportButton = document.querySelector("#error-report-button");
+const errorReportDialog = document.querySelector("#error-report-dialog");
+const errorReportStatus = document.querySelector("#error-report-status");
+let latestReport = null;
+let approvedPreview = null;
+let reportSending = false;
+
+const reportStepByLabel = new Map([
+  ["Steam discovery", "steam-discovery"], ["CS2 path discovery", "cs2-discovery"], ["PC detection", "pc-detection"],
+  ["Apply profile", "apply-profile"], ["Apply game graphics", "apply-graphics"], ["Play + Exec", "play-exec"],
+  ["Do All", "do-all"], ["logFc", "logfc"], ["rdyrepeek", "rdyrepeek"], ["Prepare launcher", "prepare-launcher"],
+  ["PowerShell host", "powershell-host"], ["Launcher verification", "prepare-launcher"], ["Local execution", "powershell-host"], ["Validate local result", "validate-local-result"], ["Publish result", "publish-result"],
+]);
+const reportVersionPattern = /^(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}$/;
+function rememberErrorReport(component, action, step, result, elapsedMs, version) {
+  // Deliberately use only allowlisted labels and bounded measurements. Don't
+  // read raw log/exception text, profile details or any request identifiers.
+  if (!errorReportButton || !errorReportDialog || !errorReportStatus || !reportVersionPattern.test(version)) return;
+  const next = {
+    component, action: Object.prototype.hasOwnProperty.call(actionLabels, action) ? action : "none",
+    step, result, version,
+    elapsedMs: Number.isFinite(elapsedMs) && elapsedMs >= 0 && elapsedMs <= 900000 ? Math.round(elapsedMs) : null,
+  };
+  if (latestReport && Object.keys(next).every((key) => next[key] === latestReport.fields[key])) return;
+  latestReport = { fields: Object.freeze(next), id: null, submitted: false };
+  errorReportButton.hidden = false;
+  errorReportButton.disabled = reportSending;
+}
+
+function rememberDashboardError(action, step, result = "unavailable", elapsedMs = null) {
+  rememberErrorReport("Dashboard", action, step, result, elapsedMs, document.querySelector("#site-version").textContent.trim());
+}
+
+function rememberRunnerError(state) {
+  const outcomes = { FAILED: "failed", PARTIAL: "partial", EXPIRED: "expired", INTERRUPTED: "interrupted" };
+  const result = state.runnerUpdateRequired ? "update-required" :
+    state.result?.data?.executionOutcomeKnown === false ? "unknown-outcome" : outcomes[state.state];
+  if (!result || typeof result !== "string") return;
+  const events = Array.isArray(state.events) ? state.events : [];
+  const created = parseDiagnosticTime(state.createdUtc);
+  const last = parseDiagnosticTime(events.at(-1)?.createdUtc);
+  const elapsed = (last !== null && created !== null) ? last - created : null;
+  if (!reportVersionPattern.test(state.runnerVersion || "")) {
+    // No verified runner version; do not attribute this to the runner.
+    rememberDashboardError(state.action, "read-result", result, elapsed);
+    return;
+  }
+  const failed = Array.isArray(state.result?.steps) ? state.result.steps.find((step) => ["FAILED", "PARTIAL"].includes(step?.status)) : null;
+  const fallback = events.slice().reverse().find((event) => ["FAILED", "PARTIAL"].includes(event?.step?.status));
+  const step = state.runnerUpdateRequired ? "runner-update" :
+    reportStepByLabel.get(fallback?.step?.name) || reportStepByLabel.get(failed?.name) || "action";
+  rememberErrorReport("Web Runner", state.action, step, result, elapsed, state.runnerVersion);
+}
+
+errorReportButton?.addEventListener("click", () => {
+  if (!latestReport || latestReport.submitted || reportSending) return;
+  if (!latestReport.id) latestReport.id = window.crypto.randomUUID().replace(/-/g, "");
+  approvedPreview = latestReport;
+  const r = approvedPreview.fields;
+  document.querySelector("#error-report-preview").textContent = [
+    "Component: " + r.component, "Version: " + r.version, "Action: " + r.action, "Step: " + r.step,
+    "Result: " + r.result, "Observed elapsed time: " + (r.elapsedMs === null ? "Unavailable" : r.elapsedMs + " ms"),
+    "Report ID: " + approvedPreview.id,
+  ].join("\n");
+  errorReportStatus.textContent = "";
+  errorReportDialog.showModal();
+});
+document.querySelector("#error-report-cancel")?.addEventListener("click", () => errorReportDialog.close());
+document.querySelector("#error-report-submit")?.addEventListener("click", async () => {
+  if (!errorReportDialog?.open || !approvedPreview || reportSending) return;
+  const report = approvedPreview;
+  approvedPreview = null;
+  reportSending = true;
+  errorReportButton.disabled = true;
+  errorReportDialog.close();
+  errorReportStatus.textContent = "Sending report to Sentry...";
+  try {
+    const response = await fetch("/v1/error-reports", {
+      method: "POST", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer",
+      redirect: "error", signal: AbortSignal.timeout(12000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...report.fields, reportId: report.id }),
+    });
+    const outcome = await response.json();
+    if (response.ok && outcome.reportId === report.id) {
+      report.submitted = true;
+      errorReportStatus.textContent = "Sentry accepted your report. Report ID: " + report.id;
+    } else if (response.status === 429) {
+      errorReportStatus.textContent = "Error reporting is busy or reached its limit. Try again later.";
+    } else if (response.status === 503) {
+      errorReportStatus.textContent = "Error reporting is not currently available on this dashboard.";
+    } else {
+      report.submitted = true;
+      errorReportStatus.textContent = "Could not confirm the report. It was not retried. Report ID: " + report.id;
+    }
+  } catch {
+    report.submitted = true;
+    errorReportStatus.textContent = "Could not confirm the report. It was not retried. Report ID: " + report.id;
+  } finally {
+    reportSending = false;
+    errorReportButton.disabled = !latestReport || latestReport.submitted;
+  }
+});
+
 function setServiceStatus(message, kind = "") {
   serviceStatus.textContent = message;
   serviceStatus.dataset.kind = kind;
@@ -274,12 +378,15 @@ async function readJson(response) {
 }
 
 async function initialize() {
+  let startupStep = 'dashboard';
+  const start = performance.now();
   try {
     const session = await readJson(await fetch("/v1/actions/session", {
       credentials: "same-origin",
       cache: "no-store",
     }));
     csrfToken = session.csrfToken;
+    startupStep = 'load-profiles';
     const schema = await readJson(await fetch("/v1/viewer-schema", { cache: "no-store" }));
     profileSelect.replaceChildren();
     for (const profile of schema.profiles || []) {
@@ -308,6 +415,7 @@ async function initialize() {
       }
     }
   } catch (error) {
+    rememberDashboardError("none", startupStep, "unavailable", performance.now() - start);
     setServiceStatus(error.message, "error");
   }
 }
@@ -541,7 +649,7 @@ function redactDiagnosticText(value) {
     .replace(/\b\d{17}\b/g, "[account id]");
 }
 
-async function watchRequest(requestId) {
+async function watchRequest(requestId, action = "none") {
   let delay = 700;
   while (true) {
     let state;
@@ -551,6 +659,7 @@ async function watchRequest(requestId) {
         cache: "no-store",
       }));
     } catch (error) {
+      rememberDashboardError(action, "read-result");
       if (error.status && error.status < 500) {
         resultPanel.hidden = false;
         document.querySelector("#result-heading").textContent = "Action status unavailable";
@@ -567,6 +676,7 @@ async function watchRequest(requestId) {
     }
     updateReadinessFromRunner(state);
     renderResult(state);
+    rememberRunnerError(state);
     if (["COMPLETED", "PARTIAL", "SKIPPED", "FAILED", "CANCELED", "EXPIRED", "INTERRUPTED"].includes(state.state)) {
       if (state.action === "detect-pc") updateReadinessFromPcCheck(state);
       if (state.action === "apply-profile") updateReadinessFromProfileApply(state);
@@ -613,6 +723,7 @@ async function requestActionCancellation() {
   } catch (error) {
     cancelActionButton.disabled = false;
     cancelActionButton.textContent = "Stop action";
+    rememberDashboardError(latestActionState?.action, "cancel-action");
     setServiceStatus(`Could not send the stop request: ${error.message}`, "error");
   }
 }
@@ -631,6 +742,7 @@ unlockButton.addEventListener("click", () => {
 
 async function startAction(action, profile = null) {
   if (activeRequest || !csrfToken) return;
+  const reportStarted = performance.now();
   activeRequest = true;
   setActionsDisabled(true);
   profileSelect.disabled = true;
@@ -649,6 +761,7 @@ async function startAction(action, profile = null) {
       activeRequest = false;
       setActionsDisabled(false);
       profileSelect.disabled = false;
+      rememberDashboardError(action, "request-approval", "failed", performance.now() - reportStarted);
       setServiceStatus(error.message, "error");
       return;
     }
@@ -686,6 +799,7 @@ async function startAction(action, profile = null) {
           requestResolved = true;
           throw error;
         }
+        rememberDashboardError(action, "queue-action", "unavailable", performance.now() - reportStarted);
         setServiceStatus(`Ticket response is uncertain. Retrying the same request safely: ${error.message}`, "notice");
         await new Promise((resolve) => setTimeout(resolve, retryDelay));
         retryDelay = Math.min(3000, retryDelay + 400);
@@ -696,8 +810,9 @@ async function startAction(action, profile = null) {
     const revisionMessage = Number.isInteger(ticket.profileRevision) ? ` using backend version ${ticket.profileRevision}` : "";
     setServiceStatus(`Opening CafeLauncher on this PC${revisionMessage}…`, "working");
     window.location.href = `cafelauncher://v1/run/${encodeURIComponent(ticket.requestId)}`;
-    finished = await watchRequest(ticket.requestId);
+    finished = await watchRequest(ticket.requestId, action);
   } catch (error) {
+    rememberDashboardError(action, ticket ? "read-result" : "queue-action", "failed", performance.now() - reportStarted);
     setServiceStatus(error.message, "error");
   } finally {
     if (requestResolved && (!ticket || finished)) {

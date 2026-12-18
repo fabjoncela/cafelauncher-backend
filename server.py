@@ -25,10 +25,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+import error_reports
+
 from validation import PROFILE_CFG_FILES, normalize_graphics, normalize_profile, validate_cfg, viewer_schema
 
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 MIN_WEB_ACTION_RUNNER_VERSION = "0.7.11"
 MIN_LOGFC_RUNNER_VERSION = "0.7.12"
 MIN_RDYREPEEK_RUNNER_VERSION = "0.7.13"
@@ -1698,6 +1700,9 @@ class ApiHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlsplit(self.path)
         parts = [unquote(part) for part in parsed.path.strip("/").split("/") if part]
+        if parsed.path == "/v1/error-reports" and not parsed.query:
+            self._post_error_report()
+            return
         if parts == ["v1", "actions"]:
             self._create_action_request()
             return
@@ -1711,6 +1716,27 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._post_action_event(parts[2])
             return
         self._error(404, "not_found", "Endpoint was not found.")
+
+    def _post_error_report(self) -> None:
+        if not self._check_action_origin():
+            return
+        if not error_reports.configured():
+            self._error(503, "error_report_unconfigured", "Error reporting is not available on this dashboard.")
+            return
+        payload = self._action_json_body(error_reports.MAX_REQUEST_BYTES)
+        if payload is None:
+            return
+        try:
+            report = error_reports.validate(payload)
+        except ValueError:
+            self._error(400, "invalid_error_report", "The report contains unsupported diagnostic fields.")
+            return
+        status, message = error_reports.relay.submit(report)
+        outcome = {"message": message}
+        if status == 200:
+            outcome["reportId"] = report["reportId"]
+        self._send_json(status, outcome, cache_control="no-store",
+                        headers={"Retry-After": ("86400" if "daily" in message else "60")} if status == 429 else None)
 
     def do_PUT(self) -> None:
         parsed = urlsplit(self.path)

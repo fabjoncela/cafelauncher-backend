@@ -46,3 +46,9 @@ Release the compatible private dashboard first; it remains usable with v1 agents
 ### Planned managed Windows launcher and updater
 
 See the [managed Home launcher and silent update plan](https://github.com/fabjoncela/Cs-script/blob/main/context.md#managed-home-launcher-and-silent-updates-planned). GitHub Releases will publish the matched Windows launcher and agent. The ProDesk will continue to provide the private dashboard and remote jobs, and may report the running version and update status. It will not serve executable updates or decide what Windows installs. No automatic Windows updates or migrations are active yet.
+
+## User-initiated Sentry error reports
+
+The public web dashboard's **Send error report** button previews a fixed set of diagnostics after a dashboard or Web Runner error. The browser submit targets the same-origin backend, not Sentry directly. It sends only the displayed component, build version, named action, allowlisted step, result, observed duration, and a randomly generated report ID. The relay creates a standalone Sentry issue; it does not send email itself. Any email depends on existing Sentry issue-alert rules and notification preferences.
+
+The relay is off until the public API is explicitly configured with the existing send-only Sentry DSN in its environment file (see [Deployment](deploy/DEPLOYMENT.md)). It forwards no browser credentials, request identifiers, user data, headers, raw logs, attachments, or network details. It limits requests to 1 KiB, two simultaneous submits, four attempts per minute and 24 attempts per rolling day per server process, and does not retry an unconfirmed send. Duplicate report IDs are retained in memory for ten minutes. The private dashboard and its action/pairing routes are unchanged.
