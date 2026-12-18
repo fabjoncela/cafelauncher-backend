@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from dashboard import (ACTIONS, Handler, Remote, WAKE_CHECKING, WAKE_REACHABLE,
                        WAKE_UNCONFIRMED, WakeConfirmation, parse_probe_peer,
-                       ping_tailscale, preview_snapshot, send_wake)
+                       ping_tailscale, preview_snapshot, published_profile_revision, send_wake)
 
 FIXTURE_PEER = "100.64.0.11"
 
@@ -293,13 +293,20 @@ class HTTPTests(unittest.TestCase):
     def setUp(self):
         self.now = 1000.0
         self.wakes = 0
+        self.play_lookups = []
+        self.play_revision = 17
         ready = threading.Event()
         def start():
             with HTTPServer(("127.0.0.1", 0), Handler) as server:
                 self.server = server
                 self.server.origin = "https://home.test.ts.net"
                 self.server.owner = "owner@example.test"
-                server.remote = Remote(":memory:", self.count_wake, lambda: self.now)
+                def fixture_revision(profile):
+                    self.play_lookups.append(profile)
+                    return self.play_revision
+
+                server.remote = Remote(":memory:", self.count_wake, lambda: self.now,
+                                       revision_source=fixture_revision)
                 try:
                     ready.set()
                     server.serve_forever()
@@ -397,10 +404,133 @@ class HTTPTests(unittest.TestCase):
         code, page = self.http("GET", "/", headers=owner)
         self.assertEqual(code, 200)
         self.assertTrue(all("disabled" in button for button in re.findall(r"<button[^>]*>", page)))
-        for view in ("play", "settings"):
-            body = self.http("GET", "/?view=" + view, headers=owner)[1]
-            self.assertNotIn("<form", body)
+        body = self.http("GET", "/?view=settings", headers=owner)[1]
+        self.assertNotIn("<form", body)
+        play = self.http("GET", "/?view=play", headers=owner)[1]
+        self.assertIn('id="play-profile-name" required disabled', play)
+        self.assertTrue(all("disabled" in button for button in re.findall(r"<button[^>]*>", play)))
         self.assertEqual(self.wakes, 0)
+
+    def play_form(self, action, profile=None, job_id="z" * 43, extras=None, valid_origin=True):
+        fields = {"id": job_id, "action": action}
+        if profile is not None:
+            fields["profile"] = profile
+        fields.update(extras or {})
+        return self.http("POST", "/play-action", urlencode(fields), {
+            "Tailscale-User-Login": self.server.owner,
+            "Origin": self.server.origin if valid_origin else "https://outside.test",
+            "Content-Type": "application/x-www-form-urlencoded",
+        })
+
+    def paired_token(self):
+        _, page = self.form("/pair")
+        secret = re.search(r"<code>([A-Za-z0-9_-]{43})</code>", page)[1]
+        return json.loads(self.device("/device/enroll", {}, secret)[1])["token"]
+
+    def test_play_requires_owner_local_option_and_v2_heartbeat(self):
+        token = self.paired_token()
+        allowed = {"ready": True, "allowed": ["open-steam", "apply-profile", "do-all"]}
+        self.assertEqual(self.device("/device/poll", allowed, token)[0], 400)
+        self.assertEqual(self.device("/device/v2/poll", allowed, "x" * 43)[0], 401)
+        invalid = {"ready": True, "allowed": ["apply-profile", "apply-profile"]}
+        self.assertEqual(self.device("/device/v2/poll", invalid, token)[0], 400)
+        self.assertEqual(self.play_form("apply-profile", "FabMode")[0], 400)
+        self.assertEqual(self.device("/device/v2/poll", allowed, token)[0], 200)
+        preview = self.http("GET", "/?view=play", headers={"Tailscale-User-Login": self.server.owner})[1]
+        self.assertIn('id="play-profile-name" required>', preview)
+        self.assertIn('value="apply-profile">Apply profile', preview)
+        self.assertIn('value="do-all" disabled>Do All', preview)
+        self.assertIn('value="logfc" disabled>logFc', preview)
+        self.assertEqual(self.play_form("apply-profile", "FabMode", valid_origin=False)[0], 403)
+        self.assertEqual(self.play_form("apply-profile", "UnknownMode")[0], 400)
+        self.assertEqual(self.play_form("apply-profile", "https://invalid.test/something")[0], 400)
+        self.assertEqual(self.play_form("apply-profile", "FabMode", extras={"revision": "999"})[0], 400)
+        self.assertEqual(self.play_form("apply-profile", "FabMode", job_id="z" * 32)[0], 400)
+        self.assertEqual(self.play_form("do-all", "FabMode")[0], 400)
+        self.assertEqual(self.play_form("apply-graphics", "FabMode")[0], 400)
+        self.assertEqual(self.play_lookups, [])
+        self.assertEqual(self.device("/device/poll", {"ready": True, "allowed": ["open-steam"]}, token)[0], 200)
+        self.assertEqual(self.play_form("apply-profile", "FabMode")[0], 400)
+        self.assertEqual(self.play_lookups, [])
+
+    def test_play_pins_revision_and_shares_global_lock_and_results(self):
+        token = self.paired_token()
+        allowed = {"ready": True, "allowed": ["open-steam", "apply-profile", "rdyrepeek"]}
+        self.assertEqual(self.device("/device/v2/poll", allowed, token)[0], 200)
+        self.assertEqual(self.play_form("apply-profile", "FabMode")[0], 303)
+        self.assertEqual(self.play_lookups, ["FabMode"])
+        self.play_revision = 999  # Transport always sends the pinned revision, not the next one.
+        self.assertEqual(self.play_form("apply-profile", "FabMode")[0], 303)
+        self.assertEqual(self.play_form("apply-profile", "ArliMode")[0], 400)
+        self.assertEqual(self.play_form("rdyrepeek", job_id="y" * 43)[0], 400)
+        self.assertEqual(self.form("/action", "open-steam", "d" * 32)[0], 400)
+        code, payload = self.device("/device/v2/poll", allowed, token)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(payload)["job"], {"id": "z" * 43, "action": "apply-profile",
+                                                     "profile": "FabMode", "revision": 17})
+        self.assertEqual(self.play_lookups, ["FabMode"])
+        self.now += 16
+        self.assertEqual(self.form("/wake", id="c" * 32)[0], 400)
+        self.assertEqual(self.wakes, 0)
+        self.assertIsNone(json.loads(self.device("/device/v2/poll", allowed, token)[1])["job"])
+        self.assertEqual(self.device("/device/result", {"id": "z" * 43, "result": "failed"}, token)[0], 400)
+        body = {"id": "z" * 43, "result": "arbitrary logs"}
+        self.assertEqual(self.device("/device/v2/result", body, token)[0], 400)
+        body["result"] = "completed"
+        self.assertEqual(self.device("/device/v2/result", body, token)[0], 200)
+        self.assertEqual(self.device("/device/v2/result", body, token)[0], 400)
+        activity = self.http("GET", "/?view=activity", headers={"Tailscale-User-Login": self.server.owner})[1]
+        self.assertIn("FabMode, revision 17", activity)
+        self.assertIn("Completed", activity)
+        self.assertNotIn(token, activity)
+        self.assertNotIn("arbitrary logs", activity)
+
+    def test_play_timeout_and_legacy_agent_never_claims_play(self):
+        token = self.paired_token()
+        v2 = {"ready": True, "allowed": ["detect-pc", "logfc", "rdyrepeek"]}
+        v1 = {"ready": True, "allowed": ["detect-pc"]}
+        self.assertEqual(self.device("/device/v2/poll", v2, token)[0], 200)
+        self.assertEqual(self.play_form("logfc", "FabMode")[0], 303)
+        self.assertIsNone(json.loads(self.device("/device/poll", v1, token)[1])["job"])
+        self.assertEqual(self.play_form("logfc", "FabMode", job_id="y" * 43)[0], 400)
+        self.assertEqual(self.device("/device/v2/poll", v2, token)[0], 200)
+        self.assertEqual(self.play_form("logfc", "FabMode", job_id="x" * 43)[0], 303)
+        self.assertEqual(json.loads(self.device("/device/v2/poll", v2, token)[1])["job"]["id"], "x" * 43)
+        self.now += 240
+        self.assertEqual(self.device("/device/v2/result", {"id": "x" * 43, "result": "completed"}, token)[0], 400)
+        self.assertIsNone(json.loads(self.device("/device/v2/poll", v2, token)[1])["job"])
+        activity = self.http("GET", "/?view=activity", headers={"Tailscale-User-Login": self.server.owner})[1]
+        self.assertIn("Outcome unknown", activity)
+        self.assertEqual(self.play_form("rdyrepeek", "FabMode", job_id="u" * 43)[0], 400)
+        self.assertEqual(self.play_form("rdyrepeek", job_id="u" * 43)[0], 303)
+        self.assertEqual(json.loads(self.device("/device/v2/poll", v2, token)[1])["job"],
+                         {"id": "u" * 43, "action": "rdyrepeek", "profile": None, "revision": None})
+        self.assertEqual(self.device("/device/v2/result", {"id": "u" * 43, "result": "skipped"}, token)[0], 200)
+        self.assertEqual(self.form("/action", "detect-pc", "d" * 32)[0], 303)
+        self.assertEqual(json.loads(self.device("/device/v2/poll", v2, token)[1])["job"],
+                         {"id": "d" * 32, "action": "detect-pc", "profile": None, "revision": None})
+        self.assertEqual(self.device("/device/v2/result", {"id": "d" * 32, "result": "detected_steam"}, token)[0], 200)
+
+    def test_profile_revision_uses_only_fixed_loopback_and_typed_header(self):
+        with patch("dashboard.http.client.HTTPConnection") as connect:
+            response = connect.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.headers.get_all.return_value = ["17"]
+            self.assertEqual(published_profile_revision("FabMode"), 17)
+            connect.assert_called_once_with("127.0.0.1", 8090, timeout=1.5)
+            connect.return_value.request.assert_called_once_with("GET", "/v1/profiles/FabMode/bundle")
+            connect.reset_mock()
+            with self.assertRaises(ValueError):
+                published_profile_revision("../../unexpected")
+            connect.assert_not_called()
+            for invalid in ("+1", "0", "abc", " 17", "0.1"):
+                response.headers.get_all.return_value = [invalid]
+                with self.assertRaises(ValueError):
+                    published_profile_revision("FabMode")
+            response.headers.get_all.return_value = ["17"]
+            response.status = 302
+            with self.assertRaises(ValueError):
+                published_profile_revision("FabMode")
 
     def test_controls_uses_same_agent_queue_and_shares_results(self):
         owner = {"Tailscale-User-Login": self.server.owner}

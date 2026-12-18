@@ -38,3 +38,11 @@ Read-only audit of [backend main e03fd87](https://github.com/fabjoncela/cafelaun
 **Fixtures:** owner boundary, stale check-in and misordered wake events, pairing pending/expired, missing probe, no repeated POSTs or job replay, withheld outcomes, concurrent taps, both mixed-version directions, rollback, partial/cancel and stale profile revisions, mobile/desktop no overflow and all preview commands disabled.
 
 **Physical acceptance (later, with approval):** full shutdown on cellular with wired Ethernet, wake/peer evidence before sign-in, fresh readiness after sign-in, pause/resume and quit/start, missing launcher, CS2-safe Steam/NVIDIA guard, absence of side effects across an update/rollback, and replacement/unpair on a disposable pairing. Test each Play action against real Steam/CS2, and verify FACEIT loss prevents launch. Keep the existing dashboard available until this passes.
+
+## Follow-up: staged private Play/FACEIT protocol
+
+The v2 dashboard advertises no Play actions until the paired Home Agent supplies a fresh heartbeat with locally enabled names. Existing v1 polls, result posts, pairing, wake, and quick actions keep their prior wire format and shared one-job queue. The owner-only Play form sends the action, a unique request ID, and a selected known profile when applicable. The ProDesk reads the profile revision from its fixed loopback CafeLauncher API, pins that revision, and shows it in Activity. rdyrepeek carries no profile. The Home Agent does the Windows work; this does not start or install a public Web Runner.
+
+Only the named per-profile actions Apply profile, Apply game graphics, Play + Exec, and logFc and the profile-free action rdyrepeek can be opted in through the paired Windows PC. Do All stays disabled. Public-facing HTML and API routes do not acquire access to the private queue. Activity reports allowlisted outcomes and does not accept arbitrary logs, paths, URLs, or credentials. An unreported action is shown as an unknown outcome, not run again automatically.
+
+Compatibility checks cover old/current agents and the shared queue, plus profile revision validation, expired results, and replay behavior. Real launch, FACEIT login and Repeek checks on the paired PC are not part of backend CI or a substitute for rollout acceptance.

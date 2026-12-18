@@ -1,6 +1,7 @@
 """Private, single-owner CafeLauncher Home Remote dashboard for Tailscale Serve."""
 import hashlib
 import hmac
+import http.client
 import html
 import ipaddress
 import json
@@ -22,6 +23,45 @@ ACTIONS = {
 }
 RESULTS = {"launch_requested", "detected", "not_found", "failed", "not_ready",
            "detected_steam", "detected_no_steam", "blocked_cs2"}
+
+
+# These names mirror validation.PROFILE_CFG_FILES. This dashboard is
+# deployed as a standalone module without the public API's imports.
+PLAY_PROFILES = ("FabMode", "ArliMode", "BrileMode", "ArmlMode", "OliMode", "Provmode")
+PLAY_ACTIONS = {
+    "apply-profile": "Apply profile",
+    "apply-graphics": "Apply game graphics",
+    "play-exec": "Play + Exec",
+    "do-all": "Do All",
+    "logfc": "logFc",
+    "rdyrepeek": "rdyrepeek",
+}
+PLAY_RESULTS = {"completed", "partial", "skipped", "interrupted", "blocked_cs2", "not_ready", "failed"}
+# Do All is reserved until local progress and interruption handling are proven.
+PLAY_ENABLED = PLAY_ACTIONS.keys() - {"do-all"}
+V2_ACTIONS = ACTIONS.keys() | PLAY_ACTIONS.keys()
+PLAY_JOB_ID = re.compile(r"[A-Za-z0-9_-]{43}")
+PLAY_CLAIM_TTL = {"logfc": 240, "do-all": 840}
+
+
+def published_profile_revision(profile):
+    if not isinstance(profile, str) or profile not in PLAY_PROFILES:
+        raise ValueError("Choose an available CafeLauncher profile.")
+    # Fixed, same-host public API endpoint. No caller-supplied host/path,
+    # environment proxy, redirects, or user's credentials.
+    con = http.client.HTTPConnection("127.0.0.1", 8090, timeout=1.5)
+    try:
+        con.request("GET", f"/v1/profiles/{profile}/bundle")
+        with con.getresponse() as response:
+            headers = response.headers.get_all("X-Profile-Revision", [])
+            if (response.status != 200 or len(headers) != 1
+                    or not re.fullmatch(r"[1-9][0-9]{0,18}", headers[0])):
+                raise ValueError("Published profile revision is unavailable.")
+            return int(headers[0])
+    except (OSError, http.client.HTTPException):
+        raise ValueError("Published profile revision is unavailable.") from None
+    finally:
+        con.close()
 
 
 WAITING_FOR_CHECKIN = "Waiting for PC check-in"
@@ -127,11 +167,12 @@ def send_wake(mac, broadcast):
 
 
 class Remote:
-    def __init__(self, db, wake, clock=time.time, confirmation=None):
+    def __init__(self, db, wake, clock=time.time, confirmation=None, revision_source=published_profile_revision):
         self.db = sqlite3.connect(db)
         self.wake = wake
         self.clock = clock
         self.confirmation = confirmation
+        self.revision_source = revision_source
         self.db.executescript("""
           CREATE TABLE IF NOT EXISTS device (
             id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL,
@@ -140,6 +181,10 @@ class Remote:
           CREATE TABLE IF NOT EXISTS job (
             id TEXT PRIMARY KEY, action TEXT NOT NULL, made REAL NOT NULL,
             state TEXT NOT NULL, expires REAL NOT NULL);
+          CREATE TABLE IF NOT EXISTS job_play (
+            id TEXT PRIMARY KEY, profile TEXT, revision INTEGER);
+          CREATE TABLE IF NOT EXISTS device_play (
+            id INTEGER PRIMARY KEY CHECK(id=1), allowed TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS event (key TEXT PRIMARY KEY, value REAL NOT NULL);
           CREATE TABLE IF NOT EXISTS used_form (id TEXT PRIMARY KEY, used REAL NOT NULL);
           CREATE TABLE IF NOT EXISTS wake_check (
@@ -151,6 +196,7 @@ class Remote:
         with self.db:
             self.db.execute("UPDATE job SET state='interrupted' WHERE state IN ('queued','claimed')")
             self.db.execute("UPDATE device SET ready=0")
+            self.db.execute("DELETE FROM device_play")
             # A process restart cannot resume an in-memory probe.
             self.db.execute("UPDATE wake_check SET status='unconfirmed' WHERE status='checking'")
 
@@ -160,6 +206,7 @@ class Remote:
             self.db.execute("UPDATE job SET state='expired' WHERE state='queued' AND expires<=?", (now,))
             self.db.execute("UPDATE job SET state='unknown_result' WHERE state='claimed' AND expires<=?", (now,))
             self.db.execute("DELETE FROM job WHERE id NOT IN (SELECT id FROM job ORDER BY made DESC LIMIT 30)")
+            self.db.execute("DELETE FROM job_play WHERE id NOT IN (SELECT id FROM job)")
 
     def once(self, key):
         if not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", key):
@@ -183,6 +230,7 @@ class Remote:
             self.confirmation.cancel()
         with self.db:
             self.db.execute("DELETE FROM device")
+            self.db.execute("DELETE FROM device_play")
             self.db.execute("DELETE FROM event WHERE key='wake'")
             self.db.execute("DELETE FROM wake_check")
             self.db.execute("UPDATE job SET state='canceled' WHERE state='queued'")
@@ -207,6 +255,14 @@ class Remote:
     def allowed_actions(self):
         device = self.device()
         return json.loads(device[5]) if device else []
+
+    def allowed_play(self):
+        row = self.db.execute("SELECT allowed FROM device_play WHERE id=1").fetchone()
+        return json.loads(row[0]) if row else None
+
+    def busy(self):
+        return bool(self.db.execute("SELECT 1 FROM job WHERE state IN ('queued','claimed') AND expires>?",
+                                    (self.clock(),)).fetchone())
 
     def _record_wake_probe(self, state, ended=False):
         if state == "reachable":
@@ -257,6 +313,8 @@ class Remote:
         status = self.status()
         if status == "Cafe ready":
             raise ValueError("The PC is already ready.")
+        if self.busy():
+            raise ValueError("Wait for the pending action.")
         if status in (WAKE_CHECKING, WAKE_REACHABLE):
             raise ValueError("Power-on already requested; waiting for the Windows agent.")
         previous = self.db.execute("SELECT value FROM event WHERE key='wake'").fetchone()
@@ -292,35 +350,91 @@ class Remote:
             self.db.execute("INSERT INTO job VALUES(?,?,?,'queued',?)",
                             (job_id, action, self.clock(), self.clock() + 12))
 
-    def poll(self, ready, allowed):
+    def queue_play(self, action, job_id, profile=None):
+        self.cleanup()
+        if action not in PLAY_ENABLED or not PLAY_JOB_ID.fullmatch(job_id):
+            raise ValueError("Invalid or unavailable Play action.")
+        if action == "rdyrepeek":
+            if profile is not None:
+                raise ValueError("rdyrepeek does not use a profile.")
+        elif profile not in PLAY_PROFILES:
+            raise ValueError("Choose an available CafeLauncher profile.")
+        existing = self.db.execute(
+            "SELECT j.action,p.id,p.profile FROM job j LEFT JOIN job_play p ON p.id=j.id WHERE j.id=?",
+            (job_id,),
+        ).fetchone()
+        if existing is not None:
+            if existing != (action, job_id, profile):
+                raise ValueError("Request already used.")
+            return
+        if self.status() != "Cafe ready":
+            raise ValueError("The Windows agent is not ready. Nothing was queued.")
+        device = self.device()
+        if device is None or device[2] is None or not 0 <= self.clock() - device[2] <= 15:
+            raise ValueError("Wait for a fresh Home Agent check-in.")
+        if action not in (self.allowed_play() or ()):
+            raise ValueError("Update the Home Agent and enable this action in its Windows settings.")
+        if self.busy():
+            raise ValueError("Wait for the pending action.")
+        revision = self.revision_source(profile) if profile is not None else None
+        if profile is not None and (type(revision) is not int or not 0 < revision <= (1 << 63) - 1):
+            raise ValueError("Published profile revision is unavailable.")
+        now = self.clock()
+        with self.db:
+            self.db.execute("DELETE FROM used_form WHERE used<?", (now - 86400,))
+            if not self.db.execute("INSERT OR IGNORE INTO used_form VALUES(?,?)", (job_id, now)).rowcount:
+                raise ValueError("This form has already been used. Refresh the dashboard.")
+            self.db.execute("INSERT INTO job VALUES(?,?,?,'queued',?)", (job_id, action, now, now + 12))
+            self.db.execute("INSERT INTO job_play VALUES(?,?,?)", (job_id, profile, revision))
+
+    def poll(self, ready, allowed, *, v2=False):
         self.cleanup()
         with self.db:
             if self.confirmation:
                 # Snapshot a completed peer reply before cancellation makes it unavailable.
                 self.confirmation.cancel(lambda state: self._record_wake_probe(state, ended=True))
+            basic = [action for action in allowed if action in ACTIONS]
             self.db.execute("UPDATE device SET seen=?,ready=?,deadline=?,allowed=? WHERE id=1",
-                            (self.clock(), ready, self.clock() + 90 * 86400, json.dumps(allowed)))
+                            (self.clock(), ready, self.clock() + 90 * 86400, json.dumps(basic)))
+            if v2:
+                play = [action for action in allowed if action in PLAY_ENABLED]
+                self.db.execute("INSERT OR REPLACE INTO device_play VALUES(1,?)", (json.dumps(play),))
+            else:
+                self.db.execute("DELETE FROM device_play")
             if not ready:
                 self.db.execute("UPDATE job SET state='canceled' WHERE state='queued'")
                 return None
-            job = self.db.execute("SELECT id,action FROM job WHERE state='queued' LIMIT 1").fetchone()
+            job = self.db.execute(
+                "SELECT j.id,j.action,p.id,p.profile,p.revision FROM job j LEFT JOIN job_play p ON p.id=j.id "
+                "WHERE j.state='queued' LIMIT 1"
+            ).fetchone()
             if not job:
                 return None
-            if job[1] not in allowed:
-                self.db.execute("UPDATE job SET state='canceled' WHERE id=?", (job[0],))
+            job_id, action, context_id, profile, revision = job
+            advanced = action in PLAY_ACTIONS
+            if (action not in allowed
+                    or (advanced and (not v2 or context_id is None or action not in PLAY_ENABLED))
+                    or (not advanced and action not in ACTIONS)):
+                self.db.execute("UPDATE job SET state='canceled' WHERE id=?", (job_id,))
                 return None
+            lease = PLAY_CLAIM_TTL.get(action, 180) if advanced else 60
             self.db.execute("UPDATE job SET state='claimed',expires=? WHERE id=?",
-                            (self.clock() + 60, job[0]))
-            return {"id": job[0], "action": job[1]}
+                            (self.clock() + lease, job_id))
+            payload = {"id": job_id, "action": action}
+            if v2:
+                payload.update(profile=profile, revision=revision)
+            return payload
 
-    def result(self, job_id, result):
+    def result(self, job_id, result, *, v2=False):
         self.cleanup()
-        if result not in RESULTS:
+        row = self.db.execute("SELECT action FROM job WHERE id=? AND state='claimed'", (job_id,)).fetchone()
+        if row is None:
+            raise ValueError("Request is no longer active.")
+        advanced = row[0] in PLAY_ACTIONS
+        if ((advanced and not v2) or result not in (PLAY_RESULTS if advanced else RESULTS)):
             raise ValueError("Invalid result.")
         with self.db:
-            if not self.db.execute("UPDATE job SET state=? WHERE id=? AND state='claimed'",
-                                   (result, job_id)).rowcount:
-                raise ValueError("Request is no longer active.")
+            self.db.execute("UPDATE job SET state=? WHERE id=? AND state='claimed'", (result, job_id))
 
 
 
@@ -341,7 +455,7 @@ a[aria-current="page"]{background:#283223}.hero,.card{padding:17px;border:1px so
 dd{margin:7px 0 4px;font-weight:680;overflow-wrap:anywhere}.time-note{color:var(--muted);font-size:12px;margin-top:6px}
 .section+.section{margin-top:16px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 button{font:inherit;min-height:44px;border:1px solid #465140;border-radius:10px;padding:8px 11px}button:disabled{color:#a4ad9e;background:#232820}
-.actions form{margin:0}.actions button:not(:disabled){border-color:#718858;color:var(--ink);background:#293921;cursor:pointer}
+.actions form{margin:0}select{font:inherit;max-width:100%;margin-left:.6rem;padding:.45rem;background:var(--panel);color:var(--ink);border:1px solid var(--border);border-radius:8px}.actions button:not(:disabled){border-color:#718858;color:var(--ink);background:#293921;cursor:pointer}
 .actions button:not(:disabled):hover{background:#3b502c}.actions .power-button:not(:disabled){background:var(--accent);color:#1d2912}
 .notice{padding:12px;border:1px solid #a0784e;border-radius:12px;background:#30271b;margin:12px 0}
 .jobs{list-style:none;margin:10px 0 0;padding:0}.jobs li{padding:10px 0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
@@ -365,7 +479,8 @@ PREVIEW_JOB_STATES = {
     "detected": "Detected", "detected_steam": "Steam found",
     "detected_no_steam": "Steam not found", "not_found": "Not found",
     "not_ready": "Agent not ready", "blocked_cs2": "Blocked while CS2 is running",
-    "failed": "Failed",
+    "failed": "Failed", "completed": "Completed", "partial": "Partially completed",
+    "skipped": "Skipped on Windows",
 }
 
 
@@ -391,12 +506,16 @@ def preview_snapshot(remote):
         if state in ("reachable", "unconfirmed"):
             wake["status"] = state
     jobs = []
-    for action, state, made, expires in remote.db.execute(
-        "SELECT action,state,made,expires FROM job ORDER BY made DESC, rowid DESC LIMIT 8"
+    for action, state, made, expires, profile, revision in remote.db.execute(
+        "SELECT j.action,j.state,j.made,j.expires,p.profile,p.revision FROM job j LEFT JOIN job_play p ON p.id=j.id "
+        "ORDER BY j.made DESC, j.rowid DESC LIMIT 8"
     ):
         if expires <= now and state in ("queued", "claimed"):
             state = "expired" if state == "queued" else "unknown_result"
-        jobs.append((ACTIONS.get(action, "Desktop action"), PREVIEW_JOB_STATES.get(state, "Status unavailable"), made))
+        label = ACTIONS.get(action, PLAY_ACTIONS.get(action, "Desktop action"))
+        if action in PLAY_ACTIONS and profile in PLAY_PROFILES and type(revision) is int:
+            label = f"{label} - {profile}, revision {revision}"
+        jobs.append((label, PREVIEW_JOB_STATES.get(state, "Status unavailable"), made))
     return {"paired": paired, "enrolled": enrolled, "agent": agent, "seen": seen, "wake": wake, "jobs": jobs, "now": now}
 
 
@@ -417,13 +536,13 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
     )
     wake = data["wake"]
     ready = data["agent"] == "Ready"
-    busy = any(state in ("Queued", "Claimed") for _, state, _ in data["jobs"])
+    busy = remote.busy()
     allowed = remote.allowed_actions() if ready else ()
     now = data["now"]
     wake_age = now - wake["at"] if wake else None
     waiting_wake = wake_age is not None and 0 <= wake_age < 120 and not ready
     wake_disabled = (
-        not data["enrolled"] or data["seen"] is None or ready
+        not data["enrolled"] or data["seen"] is None or ready or busy
         or (wake_age is not None and wake_age < 20)
         or (waiting_wake and data["seen"] < wake["at"] and wake["status"] in ("checking", "reachable"))
     )
@@ -488,9 +607,43 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
         main = f"""<section class="card section"><h2>Recent jobs</h2><p class="muted">Live outcomes from this private dashboard. Times are when jobs were queued.</p>
           {('<ol class="jobs">' + jobs + '</ol>') if jobs else '<p class="time-note">No recent jobs recorded.</p>'}</section>"""
     elif view == "play":
-        main = f"""<section class="card section"><h2>Profile actions</h2><p class="muted">No profile is selected or applied from this preview.</p>
-          {disabled("Do All", "Apply profile", "Apply game graphics", "Play + Exec")}</section>
-          <details class="card section"><summary>FACEIT tools</summary>{disabled("logFc", "rdyrepeek")}</details>"""
+        play_advert = remote.allowed_play() if ready else None
+        playable = (set(play_advert or ()) & PLAY_ENABLED) if ready and not busy else set()
+        options = '<option value="">Choose a profile</option>' + "".join(
+            f'<option value="{esc(name)}">{esc(name)}</option>' for name in PLAY_PROFILES
+        )
+        profile_ready = bool(playable - {"rdyrepeek"})
+
+        def play_button(action):
+            return (f'<button type="submit" form="play-profile" name="action" value="{esc(action)}"'
+                    f'{" disabled" if action not in playable else ""}>{esc(PLAY_ACTIONS[action])}</button>')
+
+        hint = "Actions run on the paired Windows PC using its published profile revision."
+        if busy:
+            hint = "One job is pending. See Activity for its outcome."
+        elif not ready:
+            hint = "Sign in on Windows, start or resume Cafe Home Agent, and wait for a fresh check-in."
+        elif play_advert is None:
+            hint = ("Update the Cafe launcher and Home Agent on Windows. Then open Home PC Remote Control "
+                    "on the Windows PC and opt in to individual Play or FACEIT actions.")
+        elif not playable:
+            hint = "Open Home PC Remote Control on Windows and opt in to individual Play or FACEIT actions."
+        buttons = "".join(play_button(action) for action in ("apply-profile", "apply-graphics", "play-exec", "do-all"))
+        main = f"""<section class="card section"><h2>Profile actions</h2><p class="muted">{hint}</p>
+          <form method="post" action="/play-action" id="play-profile" class="section">
+            <input type="hidden" name="id" value="{secrets.token_urlsafe(32)}">
+            <label for="play-profile-name">Profile</label>
+            <select name="profile" id="play-profile-name" required{" disabled" if not profile_ready else ""}>{options}</select>
+            <div class="actions">{buttons}</div>
+          </form><p class="time-note">Do All is not yet available from Home Remote.</p></section>
+          <details class="card section"><summary>FACEIT tools</summary>
+            <p class="muted">logFc uses the selected profile. Readiness checks run only on the PC.</p>
+            <div class="actions">{play_button("logfc")}
+              <form method="post" action="/play-action">
+                <input type="hidden" name="id" value="{secrets.token_urlsafe(32)}">
+                <button type="submit" name="action" value="rdyrepeek"{" disabled" if "rdyrepeek" not in playable else ""}>rdyrepeek</button>
+              </form>
+            </div></details>"""
     else:
         label = ("Paired PC" if data["enrolled"] else "Pairing pending") if data["paired"] else "No active pairing"
         pairing = ""
@@ -518,7 +671,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
           <p class="muted">Last check-in: {preview_time(data["seen"])}</p>{pairing}</section>"""
     heading = "Gaming PC" if view == "home" else PREVIEW_VIEWS[view]
     mode = "Private · Home Remote controls"
-    footer = "Play and FACEIT actions are not enabled."
+    footer = "Play and FACEIT actions need a current Home Agent and permission on the Windows PC."
     notice_view = f'<p class="notice" role="status">{esc(notice)}</p>' if notice else ""
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -606,16 +759,22 @@ class Handler(BaseHTTPRequestHandler):
         remote = self.server.remote
         if enrollment and not data:
             payload = {"token": remote.enroll()}
-        elif (self.path == "/device/poll" and set(data) == {"ready", "allowed"}
-              and type(data["ready"]) is bool and isinstance(data["allowed"], list)
-              and len(data["allowed"]) <= len(ACTIONS)
-              and all(isinstance(a, str) and a in ACTIONS for a in data["allowed"])):
-            payload = {"job": remote.poll(data["ready"], data["allowed"])}
+        elif self.path in ("/device/poll", "/device/v2/poll"):
+            v2 = self.path == "/device/v2/poll"
+            names = V2_ACTIONS if v2 else ACTIONS
+            if (set(data) != {"ready", "allowed"} or type(data["ready"]) is not bool
+                    or not isinstance(data["allowed"], list) or len(data["allowed"]) > len(names)
+                    or not all(isinstance(a, str) and a in names for a in data["allowed"])):
+                raise ValueError("Invalid device poll.")
+            if v2 and len(set(data["allowed"])) != len(data["allowed"]):
+                raise ValueError("Duplicate capabilities.")
+            payload = {"job": remote.poll(data["ready"], data["allowed"], v2=v2)}
             last_wake = remote.last_wake()
             if last_wake is not None:
                 payload["last_wake"] = last_wake
-        elif self.path == "/device/result" and set(data) == {"id", "result"} and all(isinstance(v, str) for v in data.values()):
-            remote.result(data["id"], data["result"])
+        elif (self.path in ("/device/result", "/device/v2/result")
+              and set(data) == {"id", "result"} and all(isinstance(v, str) for v in data.values())):
+            remote.result(data["id"], data["result"], v2=self.path == "/device/v2/result")
             payload = {"ok": True}
         elif self.path == "/device/revoke" and not data:
             remote.revoke()
@@ -635,17 +794,24 @@ class Handler(BaseHTTPRequestHandler):
             self.send(403, "Owner access and same-origin request required.")
             return
         route = self.path
-        if route not in ("/pair", "/revoke", "/wake", "/action"):
+        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action"):
             return self.send(404, "Not found.")
-        view = "settings" if route in ("/pair", "/revoke") else "home"
+        view = "settings" if route in ("/pair", "/revoke") else "play" if route == "/play-action" else "home"
         try:
             if self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 raise ValueError("Invalid form.")
-            data = parse_qs(self.read_body(), keep_blank_values=True, max_num_fields=2, strict_parsing=True)
-            if set(data) != {"action", "id"} or any(len(v) != 1 for v in data.values()):
+            max_fields = 3 if route == "/play-action" else 2
+            data = parse_qs(self.read_body(), keep_blank_values=True, max_num_fields=max_fields, strict_parsing=True)
+            expected = {"action", "id"}
+            if route == "/play-action" and data.get("action") != ["rdyrepeek"]:
+                expected.add("profile")
+            if set(data) != expected or any(len(v) != 1 for v in data.values()):
                 raise ValueError("Invalid form.")
             remote = self.server.remote
             action, request_id = data["action"][0], data["id"][0]
+            if route == "/play-action":
+                remote.queue_play(action, request_id, data["profile"][0] if "profile" in data else None)
+                return self.redirect("/?view=activity")
             if route != "/action":
                 if action:
                     raise ValueError("Invalid form action.")
