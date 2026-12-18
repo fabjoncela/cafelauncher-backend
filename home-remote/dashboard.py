@@ -407,8 +407,8 @@ def preview_time(value):
     return f'<time datetime="{time.strftime("%Y-%m-%dT%H:%M:%SZ", stamp)}">{time.strftime("%b %d · %H:%M UTC", stamp)}</time>'
 
 
-def render_preview(remote, view, *, controls=False, notice=""):
-    route = "/controls" if controls else "/preview"
+def render_dashboard(remote, view, *, notice="", token="", confirm=""):
+    route = "/"
     data = preview_snapshot(remote)
     esc = html.escape
     nav = "".join(
@@ -418,7 +418,7 @@ def render_preview(remote, view, *, controls=False, notice=""):
     wake = data["wake"]
     ready = data["agent"] == "Ready"
     busy = any(state in ("Queued", "Claimed") for _, state, _ in data["jobs"])
-    allowed = remote.allowed_actions() if controls and ready else ()
+    allowed = remote.allowed_actions() if ready else ()
     now = data["now"]
     wake_age = now - wake["at"] if wake else None
     waiting_wake = wake_age is not None and 0 <= wake_age < 120 and not ready
@@ -430,7 +430,7 @@ def render_preview(remote, view, *, controls=False, notice=""):
     refresh_seconds = 2 if view == "activity" and busy else 4 if view == "home" and waiting_wake else 0
     refresh = (
         f'<meta http-equiv="refresh" content="{refresh_seconds};url={route}?view={view}">'
-        if controls and refresh_seconds else ""
+        if refresh_seconds and not notice and not token and not confirm else ""
     )
     reach_label = "Not recently verified"
     reach_info = "Reachability is checked after a wake request, not continuously."
@@ -448,10 +448,8 @@ def render_preview(remote, view, *, controls=False, notice=""):
     def disabled(*labels):
         return '<div class="actions">' + ''.join(f'<button type="button" disabled>{esc(label)}</button>' for label in labels) + '</div>'
     def control_form(kind, label, value="", inactive=False):
-        if not controls:
-            return disabled(label)
         return (
-            f'<form method="post" action="/controls/{kind}">'
+            f'<form method="post" action="/{kind}">'
             f'<input type="hidden" name="action" value="{esc(value)}">'
             f'<input type="hidden" name="id" value="{secrets.token_urlsafe(24)}">'
             f'<button class="{kind}-button" {"disabled" if inactive else ""}>{esc(label)}</button></form>'
@@ -464,22 +462,18 @@ def render_preview(remote, view, *, controls=False, notice=""):
       <div class="links"><a href="https://fabjon-hp.tail681ec9.ts.net:10000/status" target="_blank" rel="noopener noreferrer">Backend status (public Café)</a>
       <a href="https://github.com/fabjoncela/Cs-script/releases/latest/download/CafeLauncherWebRunner.exe" target="_blank" rel="noopener noreferrer">Download Web Runner (Windows)</a></div>"""
     if view == "home":
-        quick = disabled("Open Steam", "NVIDIA Control Panel", "Open Café", "Check Steam")
-        hint = "Not wired in this preview."
-        if controls:
-            quick = '<div class="actions">' + "".join(
-                control_form("action", "Check Steam" if action == "detect-pc" else label,
-                             value=action, inactive=busy or action not in allowed)
-                for action, label in ACTIONS.items()
-            ) + "</div>"
-            if busy:
-                hint = "One job is pending. See Activity for its outcome."
-            elif not ready:
-                hint = "Sign in on Windows and start or resume Café Home Agent to use desktop controls."
-            else:
-                hint = "Only actions allowed on the gaming PC are enabled. Check Steam does not open it."
-        power = ('<div class="actions">' + control_form("wake", "Power on", inactive=wake_disabled) + '</div>'
-                 if controls else disabled("Power on"))
+        quick = '<div class="actions">' + "".join(
+            control_form("action", "Check Steam" if action == "detect-pc" else label,
+                         value=action, inactive=busy or action not in allowed)
+            for action, label in ACTIONS.items()
+        ) + "</div>"
+        if busy:
+            hint = "One job is pending. See Activity for its outcome."
+        elif not ready:
+            hint = "Sign in on Windows and start or resume Café Home Agent to use desktop controls."
+        else:
+            hint = "Only actions allowed on the gaming PC are enabled. Check Steam does not open it."
+        power = '<div class="actions">' + control_form("wake", "Power on", inactive=wake_disabled) + '</div>'
         main = f"""<div class="hero"><p class="eyebrow">Gaming PC · live status</p><h2>{esc(data["agent"])}</h2>
           <p class="muted">A Tailscale reply, a Windows sign-in and Café readiness are separate.</p>{power}</div>
           <dl class="metrics">
@@ -501,21 +495,39 @@ def render_preview(remote, view, *, controls=False, notice=""):
           <details class="card section"><summary>FACEIT tools</summary>{disabled("logFc", "rdyrepeek")}</details>"""
     else:
         label = ("Paired PC" if data["enrolled"] else "Pairing pending") if data["paired"] else "No active pairing"
+        pairing = ""
+        if token:
+            pairing = f"""<p class="time-note">On the Windows PC, open Home PC Remote Control in Café and enter this secret within ten minutes.</p>
+                <p class="notice"><code>{esc(token)}</code></p><div class="links"><a href="/?view=settings">Done</a></div>"""
+        elif confirm == "pair":
+            replacing = data["paired"]
+            label = "Replace pairing?" if replacing else "Pair a PC"
+            info = ("This revokes the existing pairing immediately. The PC must be paired again."
+                    if replacing else "Generate a one-time secret to enter in Café on the Windows PC.")
+            pairing = f'<p class="time-note">{info}</p><div class="actions">'
+            pairing += control_form("pair", "Confirm replacement" if replacing else "Generate pairing secret")
+            pairing += '</div><div class="links"><a href="/?view=settings">Cancel</a></div>'
+        elif confirm == "revoke" and data["paired"]:
+            label = "Unpair this PC?"
+            pairing = '<p class="time-note">This removes remote access. It does not undo an action already started.</p>'
+            pairing += '<div class="actions">' + control_form("revoke", "Confirm unpair") + '</div>'
+            pairing += '<div class="links"><a href="/?view=settings">Cancel</a></div>'
+        else:
+            pairing = ('<div class="links"><a href="/?view=settings&amp;confirm=pair">Replace pairing</a>'
+                       '<a href="/?view=settings&amp;confirm=revoke">Unpair PC</a></div>'
+                       if data["paired"] else '<div class="links"><a href="/?view=settings&amp;confirm=pair">Pair a PC</a></div>')
         main = f"""<section class="card section"><h2>{label}</h2><p>{esc(data["agent"])}</p>
-          <p class="muted">Last check-in: {preview_time(data["seen"])}</p>
-          {disabled("Replace pairing", "Unpair PC") if data["paired"] else disabled("Pair a PC")}
-          <p class="time-note">Pairing remains available only on the existing dashboard.</p></section>"""
+          <p class="muted">Last check-in: {preview_time(data["seen"])}</p>{pairing}</section>"""
     heading = "Gaming PC" if view == "home" else PREVIEW_VIEWS[view]
-    mode = "Private · Home Remote controls" if controls else "Private · read-only preview"
-    footer = "Play and pairing controls are not enabled here." if controls else "No PC controls are enabled here."
+    mode = "Private · Home Remote controls"
+    footer = "Play and FACEIT actions are not enabled."
     notice_view = f'<p class="notice" role="status">{esc(notice)}</p>' if notice else ""
-    preview_link = '<a href="/preview">Read-only preview</a>' if controls else ""
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-    <title>Café Home Remote · {"Controls" if controls else "Read-only preview"}</title>{refresh}<style>{PREVIEW_STYLE}</style>
+    <title>Café Home Remote · Controls</title>{refresh}<style>{PREVIEW_STYLE}</style>
     <div class="shell"><nav class="sidebar" aria-label="Preview navigation"><strong>Café Home Remote</strong>{nav}</nav>
     <main><div class="top"><span class="eyebrow">{mode}</span>
-    <div class="links"><a href="{route}?view={view}">Refresh status</a><a href="/">Existing dashboard</a>{preview_link}</div></div>
+    <div class="links"><a href="/?view={view}">Refresh status</a></div></div>
     <h1>{heading}</h1>{notice_view}{main}<footer>Snapshot at {preview_time(data["now"])}. {footer}</footer></main>
     <aside class="rail card" aria-labelledby="runner-title"><h2 class="runner-title" id="runner-title">Public Café · Web Runner</h2>{runner}</aside>
     </div><nav class="mobile-nav" aria-label="Preview navigation">{nav}</nav></html>"""
@@ -533,11 +545,10 @@ class Handler(BaseHTTPRequestHandler):
     def owner(self):
         return self.headers.get_all("Tailscale-User-Login", []) == [self.server.owner]
 
-    def send(self, status, body, content_type="text/plain; charset=utf-8", *, read_only=False):
+    def send(self, status, body, content_type="text/plain; charset=utf-8"):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        form_rule = "'none'" if read_only else "'self'"
-        self.send_header("Content-Security-Policy", f"default-src 'none'; style-src 'unsafe-inline'; form-action {form_rule}; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.send_header("Cache-Control", "no-store")
         # no-referrer can send Origin: null on same-origin HTML form POSTs.
         self.send_header("Referrer-Policy", "same-origin")
@@ -554,72 +565,32 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def page(self, notice="", token="", status=200):
+    def page(self, notice="", token="", status=200, *, view="home", confirm=""):
         remote = self.server.remote
         remote.cleanup()
-        label = remote.status()
-        device = remote.device()
-        def form(route, title, action="", disabled=False):
-            return (f'<form method="post" action="{route}"><input type="hidden" name="action" value="{action}">'
-                    f'<input type="hidden" name="id" value="{secrets.token_urlsafe(24)}">'
-                    f'<button {"disabled" if disabled else ""}>{title}</button></form>')
-        def title_for(action):
-            return ACTIONS.get(action, action)
-        def result_for(state):
-            if state == "blocked_cs2":
-                return "blocked while CS2 is running"
-            return state.replace("_", " ")
-        jobs = "".join(f'<li>{html.escape(title_for(a))}: {html.escape(result_for(s))}</li>'
-                       for a, s in remote.db.execute("SELECT action,state FROM job ORDER BY made DESC LIMIT 8"))
-        token_view = f'<p>Paste this one-time pairing secret at the PC within ten minutes: <code>{html.escape(token)}</code></p>' if token else ""
-        actions = "".join(form("/action", title, action, label != "Café ready" or action not in remote.allowed_actions())
-                          for action, title in ACTIONS.items())
-        desktop_hint = ('<p>Sign in to Windows to use the desktop controls.</p>'
-                        if label != "Café ready" else "")
-        controls = (form("/pair", "Pair PC" if not device else "Replace pairing") +
-                    (form("/revoke", "Unpair PC") if device else ""))
-        active = remote.db.execute("SELECT 1 FROM job WHERE state IN ('queued','claimed')").fetchone()
-        # Refresh action results promptly, but use a slower rate while the PC boots.
-        refresh_seconds = (1 if active else (4 if label in WAKE_STATUSES else 0)) if self.command == "GET" else 0
-        power_hint = ""
-        if label == WAKE_REACHABLE:
-            power_hint = "<p>The peer replied. This does not confirm Windows is signed in.</p>"
-        elif label == WAKE_UNCONFIRMED:
-            power_hint = "<p>No peer reply yet. Windows may still be starting or Tailscale may not be connected.</p>"
-        refresh = f'<meta http-equiv="refresh" content="{refresh_seconds};url=/">' if refresh_seconds else ""
-        text = f"""<!doctype html><html lang="en"><meta charset="utf-8">{refresh}
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Café Home Remote</title><style>
-:root{{color-scheme:dark;font:16px system-ui;background:#111825;color:#f6f8fb}}
-main{{max-width:34rem;margin:auto;padding:1.25rem}}section{{padding:1rem;background:#1b2839;margin:1rem 0;border-radius:1rem}}
-button,a{{font:inherit}}button{{width:100%;height:3rem;margin:.3rem 0;background:#28476a;color:inherit;border:1px solid #6785a7;border-radius:.6rem}}
-button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2{{font-size:1.15rem}}
-</style><main><h1>Café Home Remote</h1><p role="status"><strong>{label}</strong></p>
-<p>{html.escape(notice)}</p>{token_view}<p><a href="/">Refresh status</a></p>
-<section><h2>Power</h2>{power_hint}{form("/wake", "Power on", disabled=not device or device[2] is None or label in ("Café ready", "Not paired", WAKE_CHECKING, WAKE_REACHABLE))}</section>
-<section><h2>Desktop actions</h2>{desktop_hint}{actions}</section>
-<section><h2>Recent actions</h2><ul>{jobs}</ul></section>
-<section><h2>Device pairing</h2>{controls}</section></main></html>"""
-        self.send(status, text, "text/html; charset=utf-8")
+        remote.status()  # Persist a completed wake check as the original owner page did.
+        self.send(status, render_dashboard(remote, view, notice=notice, token=token, confirm=confirm),
+                  "text/html; charset=utf-8")
 
     def do_GET(self):
         if not self.owner():
-            self.send(403, "Owner access required.")
-        elif self.path == "/healthz":
+            return self.send(403, "Owner access required.")
+        if self.path == "/healthz":
             self.server.remote.db.execute("SELECT 1").fetchone()
-            self.send(200, '{"status":"ok"}', "application/json")
-        elif self.path.partition("?")[0] in ("/preview", "/controls"):
-            controls = self.path.partition("?")[0] == "/controls"
-            query = urlsplit(self.path).query
-            view = next((key for key in PREVIEW_VIEWS if query == "view=" + key), None)
-            if query and view is None:
-                return self.send(404, "Not found.", read_only=True)
-            self.send(200, render_preview(self.server.remote, view or "home", controls=controls),
-                      "text/html; charset=utf-8", read_only=not controls)
-        elif self.path != "/":
-            self.send(404, "Not found.")
-        else:
-            self.page()
+            return self.send(200, '{"status":"ok"}', "application/json")
+        path, _, query = self.path.partition("?")
+        if path not in ("/", "/controls"):
+            return self.send(404, "Not found.")
+        view = "home" if not query else next((key for key in PREVIEW_VIEWS if query == "view=" + key), None)
+        if path == "/controls":
+            if view is None:
+                return self.send(404, "Not found.")
+            return self.redirect("/" if not query else "/?view=" + view)
+        if query in ("view=settings&confirm=pair", "view=settings&confirm=revoke"):
+            return self.page(view="settings", confirm=query.split("=")[-1])
+        if view is None:
+            return self.send(404, "Not found.")
+        return self.page(view=view)
 
     def read_body(self):
         length = int(self.headers.get("Content-Length", "0"))
@@ -660,10 +631,6 @@ button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2
         self.send(200, json.dumps(payload), "application/json")
 
     def do_POST(self):
-        if self.path == "/preview" or self.path.startswith("/preview?"):
-            if not self.owner():
-                return self.send(403, "Owner access required.", read_only=True)
-            return self.send(405, "The preview is read-only.", read_only=True)
         if self.path.startswith("/device/"):
             try:
                 self.device_request()
@@ -673,7 +640,10 @@ button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2
         if not self.owner() or self.headers.get_all("Origin", []) != [self.server.origin]:
             self.send(403, "Owner access and same-origin request required.")
             return
-        controls = self.path in ("/controls/wake", "/controls/action")
+        route = {"/controls/wake": "/wake", "/controls/action": "/action"}.get(self.path, self.path)
+        if route not in ("/pair", "/revoke", "/wake", "/action"):
+            return self.send(404, "Not found.")
+        view = "settings" if route in ("/pair", "/revoke") else "home"
         try:
             if self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 raise ValueError("Invalid form.")
@@ -681,43 +651,27 @@ button:disabled{{opacity:.45}}a{{color:#a8d5ff}}code{{overflow-wrap:anywhere}}h2
             if set(data) != {"action", "id"} or any(len(v) != 1 for v in data.values()):
                 raise ValueError("Invalid form.")
             remote = self.server.remote
-            if self.path == "/controls/action":
-                remote.queue(data["action"][0], data["id"][0])
-                return self.redirect("/controls?view=activity")
-            if self.path == "/controls/wake":
-                if data["action"][0]:
-                    raise ValueError("Invalid power-on request.")
-                remote.once(data["id"][0])
-                remote.mark_wake()
-                return self.redirect("/controls")
-            if self.path in ("/pair", "/revoke", "/wake"):
-                remote.once(data["id"][0])
-            if self.path == "/pair":
-                self.page("Copy this pairing secret now. Any old pairing has been revoked.", remote.pair())
-            elif self.path == "/revoke":
+            action, request_id = data["action"][0], data["id"][0]
+            if route != "/action":
+                if action:
+                    raise ValueError("Invalid form action.")
+                remote.once(request_id)
+            if route == "/pair":
+                self.page("Copy this one-time pairing secret now. Any old pairing has been revoked.",
+                          remote.pair(), view="settings")
+            elif route == "/revoke":
                 remote.revoke()
-                self.redirect()
-            elif self.path == "/wake":
+                self.redirect("/?view=settings")
+            elif route == "/wake":
                 remote.mark_wake()
-                self.redirect()
-            elif self.path == "/action":
-                remote.queue(data["action"][0], data["id"][0])
-                self.redirect()
-            else:
-                self.send(404, "Not found.")
+                self.redirect("/")
+            elif route == "/action":
+                remote.queue(action, request_id)
+                self.redirect("/?view=activity")
         except ValueError as exc:
-            if controls:
-                self.send(400, render_preview(self.server.remote, "home", controls=True, notice=str(exc)),
-                          "text/html; charset=utf-8")
-            else:
-                self.page(str(exc), status=400)
+            self.page(str(exc), status=400, view=view)
         except OSError:
-            notice = "Power-on could not be sent. Check the ProDesk network configuration."
-            if controls:
-                self.send(502, render_preview(self.server.remote, "home", controls=True, notice=notice),
-                          "text/html; charset=utf-8")
-            else:
-                self.page(notice, status=502)
+            self.page("Power-on could not be sent. Check the ProDesk network configuration.", status=502, view=view)
 
 
 def main():
