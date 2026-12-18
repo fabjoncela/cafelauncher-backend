@@ -691,7 +691,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
             <label for="play-profile-name">Profile</label>
             <select name="profile" id="play-profile-name" required{" disabled" if not profile_ready else ""}>{options}</select>
             <div class="actions">{buttons}</div>
-          </form><p class="time-note">Do All checks Steam, runs logFc for the selected account, then applies the profile and graphics and starts CS2. Enable Do All, logFc, and all three Play actions on Windows.</p></section>
+          </form><p class="time-note">Do All opens Steam if closed and allowed, waits for its signed-in session, then runs logFc, applies the profile and graphics, and starts CS2. Enable Do All, logFc, and all three Play actions on Windows.</p></section>
           <details class="card section"><summary>FACEIT tools</summary>
             <p class="muted">logFc uses the selected profile. Readiness checks run only on the PC.</p>
             <div class="actions">{play_button("logfc")}
