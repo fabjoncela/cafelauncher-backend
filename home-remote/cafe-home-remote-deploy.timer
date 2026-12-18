@@ -1,5 +1,5 @@
 [Unit]
-Description=Check for Café Home Remote dashboard updates
+Description=Check for Cafe Home Remote dashboard updates
 
 [Timer]
 OnStartupSec=1min

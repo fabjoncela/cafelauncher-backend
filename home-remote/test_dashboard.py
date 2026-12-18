@@ -112,7 +112,7 @@ class StateTests(unittest.TestCase):
             self.service.queue("detect-pc", "x" * 32)
         self.now += 1
         self.assertIsNone(self.service.poll(True, list(ACTIONS)))
-        self.assertEqual(self.service.status(), "Café ready")
+        self.assertEqual(self.service.status(), "Cafe ready")
         self.assertEqual(confirmation.state, "idle")
         self.now += 16
         self.assertEqual(self.service.status(), "Offline or signed out")
@@ -347,7 +347,7 @@ class HTTPTests(unittest.TestCase):
             code, page = self.http("GET", "/?view=" + view, headers=owner)
             self.assertEqual(code, 200)
             self.assertIn("Private · Home Remote controls", page)
-            self.assertIn('<h2 class="agent-title" id="agent-title">Café Home Agent</h2>', page)
+            self.assertIn('<h2 class="agent-title" id="agent-title">Cafe Home Agent</h2>', page)
             self.assertIn("<dt>Last check-in</dt>", page)
             self.assertNotIn("CafeLauncherWebRunner.exe", page)
             self.assertNotIn("Runner status", page)

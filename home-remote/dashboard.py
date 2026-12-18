@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ACTIONS = {
     "open-steam": "Open Steam", "open-nvidia": "Open NVIDIA Control Panel",
-    "open-cafe": "Open Café", "detect-pc": "Detect PC",
+    "open-cafe": "Open Cafe", "detect-pc": "Detect PC",
 }
 RESULTS = {"launch_requested", "detected", "not_found", "failed", "not_ready",
            "detected_steam", "detected_no_steam", "blocked_cs2"}
@@ -26,7 +26,7 @@ RESULTS = {"launch_requested", "detected", "not_found", "failed", "not_ready",
 
 WAITING_FOR_CHECKIN = "Waiting for PC check-in"
 WAKE_CHECKING = "Power-on sent; checking Tailscale reachability"
-WAKE_REACHABLE = "PC reachable over Tailscale; Café not ready"
+WAKE_REACHABLE = "PC reachable over Tailscale; Cafe not ready"
 WAKE_UNCONFIRMED = "Power-on sent; PC reachability not confirmed"
 WAKE_STATUSES = {WAITING_FOR_CHECKIN, WAKE_CHECKING, WAKE_REACHABLE, WAKE_UNCONFIRMED}
 
@@ -234,7 +234,7 @@ class Remote:
         if d[2] is None:
             return "Waiting for first pairing"
         if now - d[2] <= 15:
-            return "Café ready" if d[3] else "Agent not ready"
+            return "Cafe ready" if d[3] else "Agent not ready"
         wake = self.db.execute("SELECT value FROM event WHERE key='wake'").fetchone()
         if not wake or now - wake[0] >= 120 or d[2] >= wake[0]:
             return "Offline or signed out"
@@ -255,7 +255,7 @@ class Remote:
         if not d or d[2] is None or d[1] <= self.clock():
             raise ValueError("Pair the Windows PC before using power-on.")
         status = self.status()
-        if status == "Café ready":
+        if status == "Cafe ready":
             raise ValueError("The PC is already ready.")
         if status in (WAKE_CHECKING, WAKE_REACHABLE):
             raise ValueError("Power-on already requested; waiting for the Windows agent.")
@@ -282,7 +282,7 @@ class Remote:
             if existing[0] != action:
                 raise ValueError("Request already used.")
             return
-        if self.status() != "Café ready":
+        if self.status() != "Cafe ready":
             raise ValueError("The Windows agent is not ready. Nothing was queued.")
         if action not in self.allowed_actions():
             raise ValueError("This action is not enabled on the Windows PC.")
@@ -457,7 +457,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
 
     def metric(label, title, detail):
         return f'<div class="card"><dt>{esc(label)}</dt><dd>{esc(title)}</dd><p class="time-note">{detail}</p></div>'
-    agent_card = f"""<h2 class="agent-title" id="agent-title">Café Home Agent</h2>
+    agent_card = f"""<h2 class="agent-title" id="agent-title">Cafe Home Agent</h2>
       <dl><dt>Status</dt><dd>{esc(data["agent"])}</dd>
       <dt>Last check-in</dt><dd>{preview_time(data["seen"])}</dd></dl>"""
     if view == "home":
@@ -469,15 +469,15 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
         if busy:
             hint = "One job is pending. See Activity for its outcome."
         elif not ready:
-            hint = "Sign in on Windows and start or resume Café Home Agent to use desktop controls."
+            hint = "Sign in on Windows and start or resume Cafe Home Agent to use desktop controls."
         else:
             hint = "Only actions allowed on the gaming PC are enabled. Check Steam does not open it."
         power = '<div class="actions">' + control_form("wake", "Power on", inactive=wake_disabled) + '</div>'
         main = f"""<div class="hero"><p class="eyebrow">Gaming PC · live status</p><h2>{esc(data["agent"])}</h2>
-          <p class="muted">A Tailscale reply, a Windows sign-in and Café readiness are separate.</p>{power}</div>
+          <p class="muted">A Tailscale reply, a Windows sign-in and Cafe readiness are separate.</p>{power}</div>
           <dl class="metrics">
           {metric("PC reachability", reach_label, esc(reach_info))}
-          {metric("Café Home Agent", data["agent"], "Last check-in: " + preview_time(data["seen"]))}
+          {metric("Cafe Home Agent", data["agent"], "Last check-in: " + preview_time(data["seen"]))}
           {metric("Last power-on check", wake_label, "Request sent: " + wake_time if wake else wake_time)}</dl>
           <section class="card section"><h2>Quick actions</h2><p class="muted">{esc(hint)}</p>{quick}</section>"""
     elif view == "activity":
@@ -495,13 +495,13 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
         label = ("Paired PC" if data["enrolled"] else "Pairing pending") if data["paired"] else "No active pairing"
         pairing = ""
         if token:
-            pairing = f"""<p class="time-note">On the Windows PC, open Home PC Remote Control in Café and enter this secret within ten minutes.</p>
+            pairing = f"""<p class="time-note">On the Windows PC, open Home PC Remote Control in Cafe and enter this secret within ten minutes.</p>
                 <p class="notice"><code>{esc(token)}</code></p><div class="links"><a href="/?view=settings">Done</a></div>"""
         elif confirm == "pair":
             replacing = data["paired"]
             label = "Replace pairing?" if replacing else "Pair a PC"
             info = ("This revokes the existing pairing immediately. The PC must be paired again."
-                    if replacing else "Generate a one-time secret to enter in Café on the Windows PC.")
+                    if replacing else "Generate a one-time secret to enter in Cafe on the Windows PC.")
             pairing = f'<p class="time-note">{info}</p><div class="actions">'
             pairing += control_form("pair", "Confirm replacement" if replacing else "Generate pairing secret")
             pairing += '</div><div class="links"><a href="/?view=settings">Cancel</a></div>'
@@ -522,8 +522,8 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
     notice_view = f'<p class="notice" role="status">{esc(notice)}</p>' if notice else ""
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-    <title>Café Home Remote · Controls</title>{refresh}<style>{PREVIEW_STYLE}</style>
-    <div class="shell"><nav class="sidebar" aria-label="Preview navigation"><strong>Café Home Remote</strong>{nav}</nav>
+    <title>Cafe Home Remote · Controls</title>{refresh}<style>{PREVIEW_STYLE}</style>
+    <div class="shell"><nav class="sidebar" aria-label="Preview navigation"><strong>Cafe Home Remote</strong>{nav}</nav>
     <main><div class="top"><span class="eyebrow">{mode}</span>
     <div class="links"><a href="/?view={view}">Refresh status</a></div></div>
     <h1>{heading}</h1>{notice_view}{main}<footer>Snapshot at {preview_time(data["now"])}. {footer}</footer></main>

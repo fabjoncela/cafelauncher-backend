@@ -1,6 +1,6 @@
-# Private Café Home Remote dashboard
+# Private Cafe Home Remote dashboard
 
-This is the ProDesk/Linux half of Home Remote. The Windows agent and launcher are in [Cs-script](https://github.com/fabjoncela/Cs-script/tree/main/home-remote). This is not part of the public Café web app.
+This is the ProDesk/Linux half of Home Remote. The Windows agent and launcher are in [Cs-script](https://github.com/fabjoncela/Cs-script/tree/main/home-remote). This is not part of the public Cafe web app.
 
 Run the tests with `python3 -m unittest discover -s home-remote -v`.
 
@@ -8,7 +8,7 @@ Run the tests with `python3 -m unittest discover -s home-remote -v`.
 
 Open the private Serve address at / for the Home Remote dashboard. The temporary /controls and /preview routes are no longer served.
 
-Use **Settings → Pair a PC** to generate the one-time secret, then enter it in **Home PC Remote Control** in Café on the Windows PC. **Replace pairing** and **Unpair PC** have a separate confirmation screen. Updating the dashboard does not require re-pairing.
+Use **Settings → Pair a PC** to generate the one-time secret, then enter it in **Home PC Remote Control** in Cafe on the Windows PC. **Replace pairing** and **Unpair PC** have a separate confirmation screen. Updating the dashboard does not require re-pairing.
 
 ## First installation
 
@@ -18,11 +18,11 @@ Use **Settings → Pair a PC** to generate the one-time secret, then enter it in
 
 ## Wake and reachability
 
-Wake-on-LAN sends a local wired magic packet; that by itself does not prove the PC booted. Optionally set `CAFE_HOME_WINDOWS_TAILSCALE_IP` in the ProDesk user's private `~/.config/cafe-home-remote/dashboard.env` to the paired Windows PC's exact Tailscale IPv4 address. Use only a literal address in `100.64.0.0/10`, not its LAN address or a hostname. Do not put the actual address in Git. Omitting it preserves the normal wait for the Café agent. No firewall opening is required.
+Wake-on-LAN sends a local wired magic packet; that by itself does not prove the PC booted. Optionally set `CAFE_HOME_WINDOWS_TAILSCALE_IP` in the ProDesk user's private `~/.config/cafe-home-remote/dashboard.env` to the paired Windows PC's exact Tailscale IPv4 address. Use only a literal address in `100.64.0.0/10`, not its LAN address or a hostname. Do not put the actual address in Git. Omitting it preserves the normal wait for the Cafe agent. No firewall opening is required.
 
-With the option set, an authorized dashboard wake starts one nonblocking check for up to about 90 seconds. A matched peer response displays **Peer replied at last check** under PC reachability; this is independent of the separate Café status. An unanswered check is inconclusive: Windows could still be starting or Tailscale may not have connected. The page keeps refreshing within the two-minute wake window until the user agent checks in. An active check or already-reachable peer prevents duplicate wake requests during that window.
+With the option set, an authorized dashboard wake starts one nonblocking check for up to about 90 seconds. A matched peer response displays **Peer replied at last check** under PC reachability; this is independent of the separate Cafe status. An unanswered check is inconclusive: Windows could still be starting or Tailscale may not have connected. The page keeps refreshing within the two-minute wake window until the user agent checks in. An active check or already-reachable peer prevents duplicate wake requests during that window.
 
-For pre-sign-in reachability, Windows Tailscale must be running when no one is signed in; see [Tailscale's unattended mode documentation](https://tailscale.com/docs/how-to/run-unattended). A [TSMP response](https://tailscale.com/docs/reference/ping-types) verifies the peer path only, not the Windows login screen, sign-in, or Café desktop readiness. Desktop commands still require the separate signed-in user agent.
+For pre-sign-in reachability, Windows Tailscale must be running when no one is signed in; see [Tailscale's unattended mode documentation](https://tailscale.com/docs/how-to/run-unattended). A [TSMP response](https://tailscale.com/docs/reference/ping-types) verifies the peer path only, not the Windows login screen, sign-in, or Cafe desktop readiness. Desktop commands still require the separate signed-in user agent.
 
 The dashboard keeps just the latest successful wake request's time and probe outcome. The authenticated agent can receive that optional summary in its normal poll, without a separate endpoint. A successful TSMP reply is preserved when the agent checks in; an incomplete check is reported as unconfirmed. Unpairing clears the summary. No peer address, identity, credential or probe output is stored in this history.
 

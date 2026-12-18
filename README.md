@@ -192,7 +192,7 @@ sudo -u cafelauncher env CAFELAUNCHER_DATA_DIR=/var/lib/cafelauncher-backend /us
 
 ## Tailscale Funnel deployment shape
 
-The Ubuntu service is bound to loopback and exposed through Funnel. CaféLauncher clients can use the HTTPS `*.ts.net` URL without joining the tailnet. Do not bind the application to `0.0.0.0` when relying on Funnel as the public entry point.
+The Ubuntu service is bound to loopback and exposed through Funnel. CafeLauncher clients can use the HTTPS `*.ts.net` URL without joining the tailnet. Do not bind the application to `0.0.0.0` when relying on Funnel as the public entry point.
 
 The API and mirror worker use separate `systemd` services, with secrets in root-readable environment files outside the project folder. The step-by-step Ubuntu checklist and pending automated-deployment bootstrap are in [`deploy/DEPLOYMENT.md`](deploy/DEPLOYMENT.md). Back up the SQLite database plus `data/releases/` and `data/tools/` together with `backup.py`.
 
@@ -228,7 +228,7 @@ Keep mirrored validation rules synchronized with CafeLauncher's profile and grap
 
 - Public read URLs expose the published profile, graphics, CFG, and release data to anyone who knows or discovers the URL.
 - A bearer token entered on a shared PC may be recoverable from that PC. Do not embed the sync or publish token in the launcher.
-- The GitHub mirror token belongs only on the server. The café client needs no GitHub credential for anonymous fallback reads.
+- The GitHub mirror token belongs only on the server. The cafe client needs no GitHub credential for anonymous fallback reads.
 - The app logs request method/path/status but not authorization headers or request bodies.
 - The API binds to loopback locally and in deployment; Tailscale Funnel provides the public HTTPS entry point. Do not expose the API listener directly to the internet.
 - Keep backups private. Do not commit `data/`, `.env`, or any real token.
