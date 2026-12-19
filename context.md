@@ -22,14 +22,15 @@ The private dashboard and its independent, non-root ProDesk updater are deployed
 
 The optional server-local `CAFE_HOME_WINDOWS_TAILSCALE_IP` must be the fixed literal IPv4 for the paired Windows PC; never commit it. After an authorized wake, the dashboard can check that one peer through Tailscale for a bounded interval. Reachability is independent of the signed-in Cafe agent and is not proof of boot or sign-in. No reply is inconclusive. The dashboard retains the latest power-on check and shares only its timestamp and outcome with the authenticated Windows agent for the Settings view. See the [operating notes](home-remote/README.md#wake-and-reachability).
 
-A pre-sign-in Windows service is a future Home PC-only option, not installed or implemented here. It would require separate approval, a least-privileged service account, separate authentication, and a local allowlist of fixed noninteractive tasks. Desktop actions remain sign-in-only; no Windows login bypass, automatic sign-in, or PIN/password handling.
+A pre-sign-in Windows service is a future Home PC-only option, not installed or implemented here. It would require separate approval, a least-privileged service account, separate authentication, and a local allowlist of fixed noninteractive tasks. Desktop actions remain sign-in-only. Cafe does not sign in to Windows or handle a Windows PIN/password; a local Windows sign-in setting is separate from the dashboard and still requires an end-to-end readiness test.
 
 ### Updates after setup
 
 The deployed dashboard-only [systemd pull timer](home-remote/README.md#automatic-updates) fetches `main`, validates and tests changed dashboard bytes, waits for pending jobs, and updates only the private dashboard. It verifies the owner-only loopback health check and restores the previous healthy program if the replacement fails. Pairing, environment, and state remain outside Git and are never replaced.
 
-The optional stable `run_dashboard_deploy.py` wrapper verifies the exact `deploy_dashboard.py` blob fetched from the fixed GitHub repository, then stages it for the next timer run. It does not replace a helper that it is currently running. If the first candidate run fails or is interrupted, it restores the previous verified helper and quarantines the failed bytes. The wrapper and revised user systemd service need one deliberate bootstrap; merging them does not change the already installed ProDesk unit. The wrapper itself is not self-updating. This changes only helper maintenance, not the public API, Tailscale, or Windows agent.
+**December 19 deployment check:** The private dashboard reported deploy-gate support, and the owner verified the restart-gate-aware `deploy_dashboard.py` on the ProDesk. The server can update the dashboard today. Automatic updates to the deploy helper itself still require confirmation of the separate one-time service setup below.
 
+The optional stable `run_dashboard_deploy.py` wrapper verifies the exact `deploy_dashboard.py` blob fetched from the fixed GitHub repository, then stages it for the next timer run. It does not replace a helper that it is currently running. If the first candidate run fails or is interrupted, it restores the previous verified helper and quarantines the failed bytes. The wrapper and revised user systemd service need one deliberate bootstrap; merging them does not change the already installed ProDesk unit. The wrapper itself is not self-updating. This changes only helper maintenance, not the public API, Tailscale, or Windows agent.
 
 The GitHub deployment workflow continues to handle the API and mirror. Home Remote-only pushes (including their root documentation and CI-only changes) still run CI but do not restart either existing service. Manual backend workflow dispatch retains its existing behavior. No runner privileges, Funnel, Cloudflare, Docker, or router settings are added or changed.
 
@@ -84,7 +85,7 @@ This section describes the behavior of the checked-out code. A GitHub merge is n
 
 #### Sign out of FACEIT Anti-Cheat
 
-Prototype the real **Sign out** control locally with AutoHotkey v2 before adding the phone button. The installed client's button location and a reliable signed-out indicator are unverified.
+Prototype the real **Sign out** control locally with AutoHotkey v2 before adding the phone button. A read-only observation found the installed client exposes the visible account name, Logout, and Connected as accessibility controls. That does not prove clicking Logout reaches a reliably detected signed-out state; no live sign-out was exercised.
 
 1. Require Windows to be unlocked and CS2 to be closed. Find the verified Anti-Cheat window in the current session. If minimized, restore that specific window; never act on whichever window happens to be active.
 2. Prefer a named [Windows UI Automation Invoke control](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-implementinginvoke) or an exposed native control with [AutoHotkey ControlClick](https://github.com/AutoHotkey/AutoHotkeyDocs/blob/v2/docs/lib/ControlClick.htm). If neither works, use [ImageSearch](https://github.com/AutoHotkey/AutoHotkeyDocs/blob/v2/docs/lib/ImageSearch.htm) only inside the verified window. Require a single clear match and recheck the window immediately before clicking. No fixed coordinates or guessing after themes, scaling, language, or a client update changes the view.
@@ -98,6 +99,8 @@ Prototype the real **Sign out** control locally with AutoHotkey v2 before adding
 - Prototype **Sign out of FACEIT Anti-Cheat** locally. Test a normal and minimized client, locked Windows, active CS2, changed scaling, an already signed-out account, and a decoy window with the same label. Leave the phone action disabled unless the helper consistently verifies both the target and the result.
 
 ### Planned managed Windows launcher and updater
+
+Windows releases and managed-install verification are tracked in [Cs-script](https://github.com/fabjoncela/Cs-script/blob/main/context.md#managed-updater-integration-status-not-activated). The [GitHub verification pilot](https://github.com/fabjoncela/Cs-script/pull/130) validates build provenance only. It does not enable managed setup, tray auto-update, or change how the ProDesk distributes Windows code. GitHub remains the intended Windows release source; the ProDesk handles dashboard and jobs.
 
 See the [managed Home launcher and silent update plan](https://github.com/fabjoncela/Cs-script/blob/main/context.md#managed-home-launcher-and-silent-updates-planned). GitHub Releases will publish the matched Windows launcher and agent. The ProDesk will continue to provide the private dashboard and remote jobs, and may report the running version and update status. It will not serve executable updates or decide what Windows installs. No automatic Windows updates or migrations are active yet.
 
