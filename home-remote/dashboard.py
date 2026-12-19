@@ -11,6 +11,7 @@ import re
 import secrets
 import socket
 import sqlite3
+import stat
 import subprocess
 import threading
 import time
@@ -395,6 +396,76 @@ WAKE_UNCONFIRMED = "Power-on sent; PC reachability not confirmed"
 WAKE_STATUSES = {WAITING_FOR_CHECKIN, WAKE_CHECKING, WAKE_REACHABLE, WAKE_UNCONFIRMED}
 
 
+class DeploymentInfo:
+    """Read the existing health-verified deployment marker, only for owner Settings."""
+
+    def __init__(self, source, state):
+        self.state = Path(state)
+        self.cached_marker = None
+        self.cached_info = None
+        try:
+            with Path(source).open("rb") as stream:
+                contents = stream.read(512 * 1024 + 1)
+            if len(contents) > 512 * 1024:
+                raise ValueError("Unknown dashboard build.")
+            # Compare the local Git blob identifier; this is a display check,
+            # not a signing or trust decision.
+            self.running_blob = hashlib.sha1(b"blob %d\0" % len(contents) + contents,
+                                             usedforsecurity=False).hexdigest()
+        except (OSError, ValueError):
+            self.running_blob = None
+
+    def read(self):
+        if not self.running_blob:
+            return None
+        try:
+            path = self.state / "verified-revision"
+            if path.is_symlink():
+                return None
+            with path.open("rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or not 40 <= info.st_size <= 41:
+                    return None
+                marker = stream.read(42).decode("ascii")
+            revision = marker.removesuffix("\n")
+            if not re.fullmatch(r"[a-f0-9]{40}", revision):
+                return None
+            key = (revision, info.st_mtime_ns)
+            if key != self.cached_marker:
+                self.cached_marker, self.cached_info = key, None
+                # The updater's local bare cache contains the verified revision.
+                # Query the fixed path without a network request or repository checkout.
+                env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                       "GIT_TERMINAL_PROMPT": "0"}
+                blob = subprocess.run(
+                    ["git", "--no-replace-objects", "--git-dir=" + str(self.state / "source.git"),
+                     "rev-parse", "--verify", revision + ":home-remote/dashboard.py"],
+                    capture_output=True, check=True, timeout=0.75, env=env,
+                ).stdout.strip()
+                self.cached_info = {"revision": revision[:12], "at": info.st_mtime} if (
+                    blob == self.running_blob.encode("ascii") and info.st_mtime > 0
+                ) else None
+            return self.cached_info
+        except (OSError, UnicodeError, ValueError, subprocess.SubprocessError):
+            return None
+
+
+def agent_about_headers(headers):
+    build = headers.get_all("X-Cafe-Agent-Build", [])
+    release = headers.get_all("X-Cafe-Agent-Release", [])
+    readiness = headers.get_all("X-Cafe-Agent-Readiness", [])
+    build = build[0] if len(build) == 1 and re.fullmatch(r"[a-f0-9]{12}", build[0]) else None
+    release = release[0] if build and len(release) == 1 and re.fullmatch(
+        r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[1-9][0-9]{0,8}", release[0]) else None
+    if release:
+        try:
+            time.strptime(release[:10], "%Y.%m.%d")
+        except ValueError:
+            release = None
+    pause = readiness == ["paused"]
+    return build, release, pause
+
+
 def parse_probe_peer(value):
     if not value:
         return None
@@ -516,6 +587,8 @@ class Remote:
             id TEXT PRIMARY KEY, detail TEXT, steam TEXT);
           CREATE TABLE IF NOT EXISTS owner_preferences (
             id INTEGER PRIMARY KEY CHECK(id=1), profile TEXT, pinned TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS device_about (
+            id INTEGER PRIMARY KEY CHECK(id=1), build TEXT, release TEXT, paused INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS device_play (
             id INTEGER PRIMARY KEY CHECK(id=1), allowed TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS event (key TEXT PRIMARY KEY, value REAL NOT NULL);
@@ -567,6 +640,7 @@ class Remote:
         with self.db:
             self.db.execute("DELETE FROM device")
             self.db.execute("DELETE FROM device_play")
+            self.db.execute("DELETE FROM device_about")
             self.db.execute("DELETE FROM event WHERE key='wake'")
             self.db.execute("DELETE FROM wake_check")
             self.db.execute("UPDATE job SET state='canceled' WHERE state='queued'")
@@ -591,6 +665,10 @@ class Remote:
     def allowed_actions(self):
         device = self.device()
         return json.loads(device[5]) if device else []
+
+    def agent_about(self):
+        row = self.db.execute("SELECT build,release,paused FROM device_about WHERE id=1").fetchone()
+        return row if row else (None, None, False)
 
     def allowed_play(self):
         row = self.db.execute("SELECT allowed FROM device_play WHERE id=1").fetchone()
@@ -738,7 +816,7 @@ class Remote:
             if action == "do-all":
                 self.db.execute("INSERT INTO job_do_all(id) VALUES(?)", (job_id,))
 
-    def poll(self, ready, allowed, *, v2=False):
+    def poll(self, ready, allowed, *, v2=False, about=(None, None, False)):
         self.cleanup()
         with self.db:
             if self.confirmation:
@@ -747,6 +825,12 @@ class Remote:
             basic = [action for action in allowed if action in ACTIONS]
             self.db.execute("UPDATE device SET seen=?,ready=?,deadline=?,allowed=? WHERE id=1",
                             (self.clock(), ready, self.clock() + 90 * 86400, json.dumps(basic)))
+            build, release, paused = about
+            if build or (paused and not ready):
+                self.db.execute("INSERT OR REPLACE INTO device_about VALUES(1,?,?,?)",
+                                (build, release, paused and not ready))
+            else:
+                self.db.execute("DELETE FROM device_about")
             if v2:
                 play = [action for action in allowed if action in PLAY_ENABLED]
                 if "do-all" in play and not DO_ALL_REQUIRED <= set(play):
@@ -1066,7 +1150,7 @@ def render_recent_jobs(rows):
             else '<div id="recent-jobs" data-live><p class="time-note">No recent jobs recorded.</p></div>')
 
 
-def render_dashboard(remote, view, *, notice="", token="", confirm=""):
+def render_dashboard(remote, view, *, notice="", token="", confirm="", deployment=None):
     route = "/"
     data = preview_snapshot(remote)
     esc = html.escape
@@ -1091,6 +1175,9 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
     refresh_seconds = 2 if busy else 4 if waiting_wake else 12
     refresh = '<script src="/home-remote.js" defer></script>' if not token and not confirm else ""
     fresh = data["agent"] in ("Ready", "Connected · not ready")
+    build, agent_release, paused = remote.agent_about() if data["enrolled"] else (None, None, False)
+    paused = paused and fresh and not ready
+    agent_status = "Paused" if paused else data["agent"]
     checked = elapsed_checkin(data["seen"], now)
     play_advert = remote.allowed_play() if ready else None
     capabilities = set(play_advert or ()) & PLAY_ENABLED
@@ -1104,6 +1191,8 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
             return "Waiting for the first Home Agent check-in."
         if not fresh:
             return "No recent Home Agent check-in. " + checked + ". Check that the PC is signed in and the agent is running."
+        if paused:
+            return "Cafe Home Agent is paused. Resume it from the Windows tray."
         if not ready:
             return "The agent checked in but is not ready. Check its tray status on Windows; resume it if paused."
         if action in PLAY_ACTIONS:
@@ -1177,13 +1266,13 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
     def metric(label, title, detail):
         return f'<div class="card"><dt>{esc(label)}</dt><dd>{esc(title)}</dd><p class="time-note">{detail}</p></div>'
     agent_card = f"""<h2 class="agent-title" id="agent-title">Cafe Home Agent</h2>
-      <dl><dt>Status</dt><dd>{esc(data["agent"])}</dd>
+      <dl><dt>Status</dt><dd>{esc(agent_status)}</dd>
       <dt>Last check-in</dt><dd>{esc(checked)}</dd></dl>"""
     if view == "home":
         quick = "".join(quick_button(action) for action in pins)
         remainder = "".join(quick_button(action) for action in PINNABLE if action not in pins)
         main = f"""<div id="home-status" data-live>
-          <div class="hero"><p class="eyebrow">Gaming PC · live status</p><h2>{esc(data["agent"])}</h2>
+          <div class="hero"><p class="eyebrow">Gaming PC · live status</p><h2>{esc(agent_status)}</h2>
           <p class="muted">{esc(checked)}. A Tailscale reply does not confirm Windows sign-in.</p></div></div>
           <section class="card section" id="home-controls" data-live><div class="top"><h2>Pinned controls</h2>
           <a href="/?view=settings#quick-controls">Edit shortcuts</a></div>
@@ -1191,7 +1280,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
           <details class="more-controls"><summary>Other controls</summary><div class="actions quick-grid">{remainder}</div></details></section>
           <dl id="home-metrics" data-live class="metrics">
           {metric("PC reachability", reach_label, esc(reach_info))}
-          {metric("Cafe Home Agent", data["agent"], esc(checked))}
+          {metric("Cafe Home Agent", agent_status, esc(checked))}
           {metric("Last power-on check", wake_label, "Request sent: " + wake_time if wake else wake_time)}</dl>"""
     elif view == "activity":
         main = f"""<section class="card section"><h2>Recent jobs</h2><p class="muted">What Windows reported. Times are when jobs were queued.</p>
@@ -1269,8 +1358,24 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
                 <label for="default-profile">Default profile</label>
                 <select name="profile" id="default-profile">{profile_options(preferred, "Ask each time")}</select>
                 {fields}<button type="submit">Save shortcuts</button></form></section>"""
-        main = f"""{preference_card}<section class="card section"><h2>{label}</h2><div id="settings-status" data-live><p>{esc(data["agent"])}</p>
-          <p class="muted">{esc(checked)}</p></div>{pairing}</section>"""
+        about_card = ""
+        if not token and not confirm:
+            if build:
+                agent_build = "Build " + esc(build)
+                if agent_release:
+                    agent_build += " · Cafe " + esc(agent_release)
+            else:
+                agent_build = "Not reported" if data["enrolled"] else "No paired PC"
+            build_hint = esc(checked) if build else "Older agents may not report a build."
+            dashboard_build = esc(deployment["revision"]) if deployment else "Not verified"
+            deployed_at = preview_time(deployment["at"]) if deployment else "Not recorded"
+            about_card = f"""<section id="settings-about" class="card section" data-live aria-labelledby="about-title">
+              <h2 id="about-title">About</h2><dl>
+              <dt>Windows agent version</dt><dd>{agent_build}</dd><p class="time-note">{build_hint}</p>
+              <dt>Dashboard version</dt><dd>{dashboard_build}</dd>
+              <dt>Last verified deployment</dt><dd>{deployed_at}</dd></dl></section>"""
+        main = f"""{preference_card}<section class="card section"><h2>{label}</h2><div id="settings-status" data-live><p>{esc(agent_status)}</p>
+          <p class="muted">{esc(checked)}</p></div>{pairing}</section>{about_card}"""
     heading = "Gaming PC" if view == "home" else PREVIEW_VIEWS[view]
     mode = "Private · Home Remote controls"
     footer = "Play and FACEIT actions need a current Home Agent and permission on the Windows PC."
@@ -1325,8 +1430,10 @@ class Handler(BaseHTTPRequestHandler):
         remote = self.server.remote
         remote.cleanup()
         remote.status()  # Persist a completed wake check as the original owner page did.
-        self.send(status, render_dashboard(remote, view, notice=notice, token=token, confirm=confirm),
-                  "text/html; charset=utf-8")
+        deployment_source = getattr(self.server, "deployment_info", None)
+        deployment = deployment_source.read() if deployment_source and view == "settings" and not token and not confirm else None
+        self.send(status, render_dashboard(remote, view, notice=notice, token=token, confirm=confirm,
+                                           deployment=deployment), "text/html; charset=utf-8")
 
     def do_GET(self):
         if not self.owner():
@@ -1378,7 +1485,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Invalid device poll.")
             if v2 and len(set(data["allowed"])) != len(data["allowed"]):
                 raise ValueError("Duplicate capabilities.")
-            payload = {"job": remote.poll(data["ready"], data["allowed"], v2=v2)}
+            payload = {"job": remote.poll(data["ready"], data["allowed"], v2=v2,
+                                         about=agent_about_headers(self.headers))}
             last_wake = remote.last_wake()
             if last_wake is not None:
                 payload["last_wake"] = last_wake
@@ -1492,6 +1600,8 @@ def main():
     confirmation = WakeConfirmation(peer) if peer is not None else None
     with HTTPServer(("127.0.0.1", port), Handler) as server:
         server.owner, server.origin = owner, origin
+        state = Path.home() / ".local/state/cafe-home-remote/deploy"
+        server.deployment_info = DeploymentInfo(__file__, state)
         server.remote = Remote(db, lambda: send_wake(mac, broadcast), confirmation=confirmation)
         server.serve_forever()
 
