@@ -1,6 +1,9 @@
 import http.client
 import json
 import re
+import hashlib
+import os
+from tempfile import TemporaryDirectory
 import secrets
 import subprocess
 import tempfile
@@ -26,6 +29,36 @@ def wait_for_confirmation(confirmation, expected):
             return True
         time.sleep(0.005)
     return False
+
+class DeploymentInfoTests(unittest.TestCase):
+    def test_shows_only_health_marker_matching_running_source(self):
+        from dashboard import DeploymentInfo
+
+        with TemporaryDirectory() as folder:
+            state = Path(folder)
+            content = b"print('fixture')\n"
+            source = state / "dashboard.py"
+            source.write_bytes(content)
+            deployment = DeploymentInfo(source, state)
+            marker = state / "verified-revision"
+            self.assertIsNone(deployment.read())
+            marker.write_bytes(b"a" * 40 + b"\n")
+            os.utime(marker, (1000, 1000))
+            expected = hashlib.sha1(b"blob %d\0" % len(content) + content, usedforsecurity=False).hexdigest()
+            with patch("dashboard.subprocess.run") as git:
+                git.return_value.stdout = expected.encode("ascii") + b"\n"
+                self.assertEqual(deployment.read(), {"revision": "a" * 12, "at": 1000})
+                os.utime(source, (1200, 1200))
+                self.assertEqual(deployment.read(), {"revision": "a" * 12, "at": 1000})
+                git.assert_called_once()
+                self.assertEqual(git.call_args.args[0][-1], "a" * 40 + ":home-remote/dashboard.py")
+                marker.write_bytes(b"b" * 40 + b"\n")
+                git.return_value.stdout = b"c" * 40
+                self.assertIsNone(deployment.read())
+                marker.write_bytes(b"/tmp/not-a-revision")
+                self.assertIsNone(deployment.read())
+                self.assertEqual(git.call_count, 2)
+
 
 class StateTests(unittest.TestCase):
     def setUp(self):
@@ -607,6 +640,42 @@ class HTTPTests(unittest.TestCase):
         self.assertIn("Last seen 2 min ago", page)
         self.assertIn("No recent Home Agent check-in", page)
         self.assertNotIn("Windows is signed out", page)
+
+    def test_about_uses_only_authenticated_bounded_poll_metadata(self):
+        token = self.paired_token()
+        owner = {"Tailscale-User-Login": self.server.owner}
+        state = json.dumps({"ready": False, "allowed": ["open-steam"]})
+        route = "/device/v2/poll"
+        headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                   "X-Cafe-Agent-Build": "abc012def345", "X-Cafe-Agent-Release": "2026.12.18.10",
+                   "X-Cafe-Agent-Readiness": "paused"}
+        self.assertEqual(self.http("POST", route, state, {**headers, "Authorization": "Bearer " + ("x" * 43)})[0], 401)
+        _, before = self.http("GET", "/?view=settings", headers=owner)
+        self.assertIn("Not reported", before)
+        self.assertNotIn("abc012def345", before)
+        self.assertEqual(self.http("POST", route, state, headers)[0], 200)
+        self.assertEqual(self.http("GET", "/?view=settings")[0], 403)
+        _, after = self.http("GET", "/?view=settings", headers=owner)
+        self.assertIn("Build abc012def345 · Cafe 2026.12.18.10", after)
+        self.assertIn("Last verified deployment", after)
+        self.assertIn("Not verified", after)
+        self.assertIn("Paused", after)
+        _, play = self.http("GET", "/?view=play", headers=owner)
+        self.assertIn("Resume it from the Windows tray.", play)
+        self.assertNotIn("abc012def345", play)
+        self.now += 62
+        _, stale = self.http("GET", "/?view=settings", headers=owner)
+        self.assertIn("Last seen 1 min ago", stale)
+        self.assertNotIn(">Paused<", stale)
+        malformed = {**headers, "X-Cafe-Agent-Build": "../private", "X-Cafe-Agent-Release": "2026.13.80.1"}
+        self.assertEqual(self.http("POST", route, state, malformed)[0], 200)
+        _, legacy = self.http("GET", "/?view=settings", headers=owner)
+        self.assertNotIn("../private", legacy)
+        self.assertNotIn("abc012def345", legacy)
+        self.assertEqual(self.device(route, {"ready": True, "allowed": []}, token)[0], 200)
+        _, legacy = self.http("GET", "/?view=settings", headers=owner)
+        self.assertIn("Not reported", legacy)
+        self.assertNotIn(">Paused<", legacy)
 
     def test_icon_manifest_and_script_stay_same_origin_and_owner_only(self):
         owner = {"Tailscale-User-Login": self.server.owner}
