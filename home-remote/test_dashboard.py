@@ -565,6 +565,104 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.play_form("apply-profile", "FabMode")[0], 400)
         self.assertEqual(self.play_lookups, [])
 
+    def session_form(self, action, job_id, close_id=None, *, owner=True, same_origin=True, extra=None):
+        fields = {"id": job_id, "action": action}
+        if close_id is not None:
+            fields["close_id"] = close_id
+        fields.update(extra or {})
+        return self.http("POST", "/session-action", urlencode(fields), {
+            "Tailscale-User-Login": self.server.owner if owner else "other@example.test",
+            "Origin": self.server.origin if same_origin else "https://outside.test",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+        })
+
+    def test_session_controls_stay_opt_in_and_separate_from_launchers(self):
+        token = self.paired_token()
+        v2 = "/device/v2/poll"
+        owner = {"Tailscale-User-Login": self.server.owner}
+        allowed = {"ready": True, "allowed": ["close-cs2", "end-cs2"]}
+        self.assertEqual(self.device("/device/poll", allowed, token)[0], 400)
+        legacy = json.loads(self.device(v2, {"ready": True, "allowed": ["open-steam"]}, token)[1])
+        self.assertIs(legacy["session_controls_v1"], True)
+        self.assertEqual(self.session_form("close-cs2", "a" * 43)[0], 400)
+        page = self.http("GET", "/?view=play", headers=owner)[1]
+        self.assertRegex(page, r'value="close-cs2"[^>]+disabled')
+        self.assertIn('disabled>Sign out of FACEIT Anti-Cheat', page)
+        self.assertNotIn('value="end-cs2"', page)
+        self.assertNotIn('value="close-cs2"', self.http("GET", "/", headers=owner)[1])
+        self.assertNotIn('value="close-cs2"', self.http("GET", "/?view=settings", headers=owner)[1])
+        self.assertEqual(self.device(v2, allowed, token)[0], 200)
+        self.assertEqual(self.session_form("close-cs2", "a" * 43, owner=False)[0], 403)
+        self.assertEqual(self.session_form("close-cs2", "a" * 43, same_origin=False)[0], 403)
+        self.assertEqual(self.form("/action", "close-cs2")[0], 400)
+        self.assertEqual(self.play_form("close-cs2", "FabMode")[0], 400)
+        self.assertEqual(self.session_form("close-cs2", "a" * 43, extra={"pid": "123"})[0], 400)
+        self.assertEqual(self.session_form("faceit-ac-sign-out", "a" * 43)[0], 400)
+        self.assertEqual(self.session_form("close-cs2", "a" * 43)[0], 200)
+        self.assertEqual(self.session_form("close-cs2", "a" * 43)[0], 200)
+        self.assertEqual(self.session_form("close-cs2", "b" * 43)[0], 400)
+        self.assertEqual(json.loads(self.device(v2, allowed, token)[1])["job"],
+                         {"id": "a" * 43, "action": "close-cs2", "profile": None, "revision": None})
+        self.assertEqual(self.device("/device/result", {"id": "a" * 43, "result": "cs2_closed"}, token)[0], 400)
+        self.assertEqual(self.device("/device/v2/result", {"id": "a" * 43, "result": "cs2_ended"}, token)[0], 400)
+        self.assertEqual(self.device("/device/v2/result", {"id": "a" * 43, "result": "cs2_closed"}, token)[0], 200)
+        page = self.http("GET", "/?view=activity", headers=owner)[1]
+        self.assertIn("CS2 closed", page)
+        self.assertIn("Cafe did not act on Steam or FACEIT", page)
+        self.assertEqual(self.session_form("close-cs2", "b" * 43)[0], 400)
+        self.assertIsNone(json.loads(self.device(v2, allowed, token)[1])["job"])
+
+    def test_confirmed_force_is_bound_to_one_recent_close(self):
+        token = self.paired_token()
+        v2, receipt = "/device/v2/poll", "/device/v2/result"
+        allowed = {"ready": True, "allowed": ["close-cs2", "end-cs2"]}
+        no_force = {"ready": True, "allowed": ["close-cs2"]}
+        close, force = "a" * 43, "f" * 43
+        self.device(v2, allowed, token)
+        self.assertEqual(self.session_form("end-cs2", force)[0], 400)
+        self.assertEqual(self.session_form("end-cs2", force, close)[0], 400)
+        self.assertEqual(self.session_form("close-cs2", close)[0], 200)
+        self.device(v2, allowed, token)
+        self.assertEqual(self.device(receipt, {"id": close, "result": "cs2_close_unconfirmed"}, token)[0], 200)
+        self.device(v2, no_force, token)
+        self.assertEqual(self.session_form("end-cs2", force, close)[0], 400)
+        self.device(v2, allowed, token)
+        owner = {"Tailscale-User-Login": self.server.owner}
+        page = self.http("GET", "/?view=play", headers=owner)[1]
+        self.assertIn("can disconnect you from a match", page)
+        self.assertIn('name="close_id" value="' + close + '"', page)
+        self.assertEqual(self.session_form("end-cs2", force, "x" * 43)[0], 400)
+        self.assertEqual(self.session_form("end-cs2", force, close)[0], 200)
+        self.assertEqual(self.session_form("end-cs2", "b" * 43, close)[0], 400)
+        self.assertEqual(json.loads(self.device(v2, allowed, token)[1])["job"],
+                         {"id": force, "action": "end-cs2", "profile": None, "revision": None, "close_id": close})
+        result = {"id": force, "result": "cs2_target_changed"}
+        self.assertEqual(self.device(receipt, result, token)[0], 200)
+        self.assertEqual(self.device(receipt, result, token)[0], 200)
+        self.assertEqual(self.session_form("end-cs2", "b" * 43, close)[0], 400)
+        self.assertIsNone(json.loads(self.device(v2, allowed, token)[1])["job"])
+        self.assertNotIn('value="end-cs2"', self.http("GET", "/?view=play", headers=owner)[1])
+
+    def test_force_expires_even_while_queued_and_never_carries_to_new_pairing(self):
+        token = self.paired_token()
+        v2, receipt = "/device/v2/poll", "/device/v2/result"
+        allowed = {"ready": True, "allowed": ["close-cs2", "end-cs2"]}
+        close, force = "a" * 43, "f" * 43
+        self.device(v2, allowed, token)
+        self.assertEqual(self.session_form("close-cs2", close)[0], 200)
+        self.device(v2, allowed, token)
+        self.assertEqual(self.device(receipt, {"id": close, "result": "cs2_close_unconfirmed"}, token)[0], 200)
+        self.now += 59
+        self.device(v2, allowed, token)
+        self.assertEqual(self.session_form("end-cs2", force, close)[0], 200)
+        self.now += 1
+        self.assertIsNone(json.loads(self.device(v2, allowed, token)[1])["job"])
+        self.assertEqual(self.session_form("end-cs2", "d" * 43, close)[0], 400)
+        token = self.paired_token("b" * 32)
+        self.device(v2, allowed, token)
+        self.assertEqual(self.session_form("end-cs2", "c" * 43, close)[0], 400)
+
     def test_do_all_keeps_one_claim_and_uses_authenticated_progress_and_stop(self):
         token = self.paired_token()
         allowed = {"ready": True, "allowed": ["do-all", "logfc", "apply-profile", "apply-graphics", "play-exec"]}
@@ -825,7 +923,7 @@ class HTTPTests(unittest.TestCase):
     def test_job_timings_are_private_separate_and_negotiated(self):
         token = self.paired_token()
         ready = {"ready": True, "allowed": ["detect-pc"]}
-        self.assertEqual(json.loads(self.device("/device/v2/poll", ready, token)[1]), {"job": None})
+        self.assertEqual(json.loads(self.device("/device/v2/poll", ready, token)[1]), {"job": None, "session_controls_v1": True})
         self.assertEqual(self.form("/action", "detect-pc")[0], 303)
         self.now += 1.25
         _, picked = self.device("/device/v2/poll", ready, token)
