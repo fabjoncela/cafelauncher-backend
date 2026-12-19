@@ -28,6 +28,9 @@ A pre-sign-in Windows service is a future Home PC-only option, not installed or 
 
 The deployed dashboard-only [systemd pull timer](home-remote/README.md#automatic-updates) fetches `main`, validates and tests changed dashboard bytes, waits for pending jobs, and updates only the private dashboard. It verifies the owner-only loopback health check and restores the previous healthy program if the replacement fails. Pairing, environment, and state remain outside Git and are never replaced.
 
+The optional stable `run_dashboard_deploy.py` wrapper verifies the exact `deploy_dashboard.py` blob fetched from the fixed GitHub repository, then stages it for the next timer run. It does not replace a helper that it is currently running. If the first candidate run fails or is interrupted, it restores the previous verified helper and quarantines the failed bytes. The wrapper and revised user systemd service need one deliberate bootstrap; merging them does not change the already installed ProDesk unit. The wrapper itself is not self-updating. This changes only helper maintenance, not the public API, Tailscale, or Windows agent.
+
+
 The GitHub deployment workflow continues to handle the API and mirror. Home Remote-only pushes (including their root documentation and CI-only changes) still run CI but do not restart either existing service. Manual backend workflow dispatch retains its existing behavior. No runner privileges, Funnel, Cloudflare, Docker, or router settings are added or changed.
 
 ### Live Home Remote: phone to Windows

@@ -5,8 +5,8 @@ After=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile=%h/.config/cafe-home-remote/dashboard.env
-ExecStart=/usr/bin/python3 -I %h/.local/lib/cafe-home-remote/deploy_dashboard.py
-TimeoutStartSec=150
+ExecStart=/usr/bin/python3 -I %h/.local/lib/cafe-home-remote/run_dashboard_deploy.py
+TimeoutStartSec=260
 TimeoutStopSec=35
 NoNewPrivileges=yes
 UMask=0077
