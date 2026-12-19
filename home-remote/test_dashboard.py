@@ -30,6 +30,20 @@ def wait_for_confirmation(confirmation, expected):
         time.sleep(0.005)
     return False
 
+class OutcomeRenderingTests(unittest.TestCase):
+    def test_confirmed_steps_survive_skipped_and_blocked_results(self):
+        from dashboard import describe_job
+
+        for state in ("skipped", "blocked_cs2"):
+            with self.subTest(state=state):
+                summary, _ = describe_job("do-all", state, 3, None, None, None, "1")
+                self.assertIn("Profile applied.", summary)
+                self.assertNotIn("Game graphics applied.", summary)
+        summary, _ = describe_job("do-all", "failed", 3, "faceit_ac_not_connected", None, None, "1")
+        self.assertIn("Profile applied.", summary)
+        self.assertNotIn("Profile and graphics were not changed", summary)
+
+
 class DeploymentInfoTests(unittest.TestCase):
     def test_shows_only_health_marker_matching_running_source(self):
         from dashboard import DeploymentInfo
@@ -104,7 +118,7 @@ class StateTests(unittest.TestCase):
         before = repo.db.total_changes
         snap = preview_snapshot(repo)
         self.assertEqual(snap["agent"], "No recent check-in")
-        self.assertEqual(snap["jobs"][0][1], "Outcome unknown")
+        self.assertEqual(snap["jobs"][0][2], "Outcome unknown")
         self.assertEqual(repo.db.total_changes, before)
         self.assertEqual(repo.db.execute("SELECT state FROM job").fetchone()[0], "claimed")
         repo.mark_wake()
@@ -339,9 +353,26 @@ class HTTPTests(unittest.TestCase):
         self.wakes = 0
         self.play_lookups = []
         self.play_revision = 17
+        self.result_fault = None
+        fixture = self
+
+        class FaultHandler(Handler):
+            def device_request(self):
+                if self.path.endswith("/result") and fixture.result_fault == "before-save":
+                    fixture.result_fault = None
+                    return self.send(503, "Fixture unavailable.")
+                return super().device_request()
+
+            def send(self, status, *args, **kwargs):
+                if self.path.endswith("/result") and status == 200 and fixture.result_fault == "after-save":
+                    fixture.result_fault = None
+                    self.close_connection = True  # committed, but the HTTP reply was lost
+                    return
+                return super().send(status, *args, **kwargs)
+
         ready = threading.Event()
         def start():
-            with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            with HTTPServer(("127.0.0.1", 0), FaultHandler) as server:
                 self.server = server
                 self.server.origin = "https://home.test.ts.net"
                 self.server.owner = "owner@example.test"
@@ -361,6 +392,39 @@ class HTTPTests(unittest.TestCase):
         self.assertTrue(ready.wait(3))
         self.addCleanup(worker.join, 3)
         self.addCleanup(self.server.shutdown)
+
+    def test_combined_fields_are_exact_and_saved_only_once(self):
+        token = self.paired_token()
+        v2 = "/device/v2/poll"
+        result_path = "/device/v2/result"
+        job_id = "Y" * 43
+        owner = {"Tailscale-User-Login": self.server.owner}
+        allow = {"ready": True, "allowed": ["do-all", "logfc", "apply-profile", "apply-graphics", "play-exec"]}
+        self.assertEqual(self.device(v2, allow, token)[0], 200)
+        self.assertEqual(self.play_form("do-all", "FabMode", job_id)[0], 303)
+        received = json.loads(self.device(v2, allow, token)[1])
+        self.assertEqual(received["job"]["id"], job_id)
+        self.assertIs(received["timing_v1"], True)
+        result = {
+            "id": job_id, "result": "partial", "reason": "faceit_ac_not_connected",
+            "steps": "3", "timing": {"preflight_ms": 111, "worker_ms": 222},
+        }
+        self.assertEqual(self.device(result_path, result, token)[0], 200)
+        activity_before = self.http("GET", "/?view=activity", headers=owner)[1]
+        self.assertIn("222 ms", activity_before)
+        result["timing"] = {"worker_ms": 222, "preflight_ms": 111}
+        self.now += 3
+        self.assertEqual(self.device(result_path, result, token)[0], 200)
+        for altered in [
+            {"steps": "1"}, {"reason": "faceit_manual_timeout"},
+            {"timing": {"preflight_ms": 111, "worker_ms": 223}},
+        ]:
+            self.assertEqual(self.device(result_path, {**result, **altered}, token)[0], 400)
+        activity_after = self.http("GET", "/?view=activity", headers=owner)[1]
+        self.assertIn("222 ms", activity_after)
+        self.assertNotIn("223 ms", activity_after)
+        self.assertIsNone(json.loads(self.device(v2, allow, token)[1])["job"])
+
 
     def count_wake(self):
         self.wakes += 1
@@ -470,8 +534,8 @@ class HTTPTests(unittest.TestCase):
             "Content-Type": "application/x-www-form-urlencoded",
         })
 
-    def paired_token(self):
-        _, page = self.form("/pair")
+    def paired_token(self, form_id="a" * 32):
+        _, page = self.form("/pair", id=form_id)
         secret = re.search(r"<code>([A-Za-z0-9_-]{43})</code>", page)[1]
         return json.loads(self.device("/device/enroll", {}, secret)[1])["token"]
 
@@ -515,7 +579,7 @@ class HTTPTests(unittest.TestCase):
         self.assertIsNone(json.loads(self.device("/device/v2/poll", allowed, token)[1])["job"])
         self.assertEqual(self.device(path, {"id": job_id, "stage": 1}, "x" * 43)[0], 401)
         self.assertEqual(self.device(path, {"id": job_id, "stage": 5}, token)[0], 400)
-        self.assertEqual(json.loads(self.device(path, {"id": job_id, "stage": 1}, token)[1]), {"stop": False, "do_all_reason_v1": True, "do_all_detail_v1": True})
+        self.assertEqual(json.loads(self.device(path, {"id": job_id, "stage": 1}, token)[1]), {"stop": False, "do_all_reason_v1": True, "do_all_detail_v1": True, "do_all_outcomes_v1": True})
         owner = {"Tailscale-User-Login": self.server.owner, "Origin": self.server.origin,
                  "Content-Type": "application/x-www-form-urlencoded"}
         activity = self.http("GET", "/?view=activity", headers=owner)[1]
@@ -524,7 +588,7 @@ class HTTPTests(unittest.TestCase):
         form = urlencode({"action": "", "id": job_id})
         self.assertEqual(self.http("POST", "/do-all-stop", form, {**owner, "Origin": "https://outside.test"})[0], 403)
         self.assertEqual(self.http("POST", "/do-all-stop", form, owner)[0], 303)
-        self.assertEqual(json.loads(self.device(path, {"id": job_id, "stage": 0}, token)[1]), {"stop": True, "do_all_reason_v1": True, "do_all_detail_v1": True})
+        self.assertEqual(json.loads(self.device(path, {"id": job_id, "stage": 0}, token)[1]), {"stop": True, "do_all_reason_v1": True, "do_all_detail_v1": True, "do_all_outcomes_v1": True})
         self.assertEqual(self.play_form("apply-profile", "FabMode", "R" * 43)[0], 400)
         self.assertEqual(self.device("/device/v2/result", {"id": job_id, "result": "interrupted"}, token)[0], 200)
         activity = self.http("GET", "/?view=activity", headers=owner)[1]
@@ -547,12 +611,12 @@ class HTTPTests(unittest.TestCase):
         self.now += 16
         self.assertEqual(self.device(progress, detail, "x" * 43)[0], 401)
         _, page = self.http("GET", "/", headers=owner)
-        self.assertNotIn("<h2>Working</h2>", page)
+        self.assertNotIn("<h2 data-home-headline>Cafe working</h2>", page)
         self.assertIn("The Home Agent has not checked in recently.", page)
         self.assertEqual(self.device(progress, detail, token)[0], 200)
         self.now += 7
         _, page = self.http("GET", "/", headers=owner)
-        self.assertIn("<h2>Working</h2>", page)
+        self.assertIn("<h2 data-home-headline>Cafe working</h2>", page)
         self.assertIn("Last progress 7 sec ago.", page)
         self.assertIn("Last seen 23 sec ago", page)
         self.assertNotIn("The Home Agent has not checked in recently.", page)
@@ -563,18 +627,84 @@ class HTTPTests(unittest.TestCase):
 
         self.now += 9
         _, page = self.http("GET", "/", headers=owner)
-        self.assertNotIn("<h2>Working</h2>", page)
+        self.assertNotIn("<h2 data-home-headline>Cafe working</h2>", page)
         self.assertIn("No recent job progress. Windows may still be working.", page)
         # A stage-only legacy tick still shows that Windows is in contact.
         self.assertEqual(self.device(progress, {"id": job_id, "stage": 1}, token)[0], 200)
         _, page = self.http("GET", "/", headers=owner)
-        self.assertIn("<h2>Working</h2>", page)
+        self.assertIn("<h2 data-home-headline>Cafe working</h2>", page)
         self.assertIn("Waiting for FACEIT Anti-Cheat", page)
         self.now = 1390
         self.assertEqual(self.device(progress, detail, token)[0], 400)
         _, page = self.http("GET", "/?view=activity", headers=owner)
         self.assertIn("Outcome unknown", page)
         self.assertNotIn("Last progress", page)
+
+    def test_play_hints_are_fixed_authenticated_display_only_and_cleared(self):
+        token = self.paired_token()
+        owner = {"Tailscale-User-Login": self.server.owner}
+        path = "/device/v2/poll"
+
+        def poll(reason, *, ready=True, auth=token, route=path, allowed=()):
+            return self.http("POST", route, json.dumps({"ready": ready, "allowed": list(allowed)}),
+                             {"Content-Type": "application/json", "Authorization": "Bearer " + auth,
+                              "X-Cafe-Play-Blocker": reason})[0]
+
+        self.assertEqual(poll("desktop_locked", auth="x" * 43), 401)
+        self.assertEqual(poll("desktop_locked"), 200)
+        page = self.http("GET", "/?view=play", headers=owner)[1]
+        self.assertIn("Unlock the Windows desktop", page)
+        self.assertIn('aria-describedby="play-apply-profile-why"', page)
+        self.assertNotIn("Enable this action", page)
+        self.assertEqual(self.play_form("apply-profile", "FabMode", "x" * 43)[0], 400)
+        self.assertEqual(poll("Config: C:/Private"), 200)
+        page = self.http("GET", "/?view=play", headers=owner)[1]
+        self.assertIn("Play availability was not reported", page)
+        self.assertNotIn("C:/Private", page)
+        self.assertEqual(poll("launcher_missing", ready=False), 200)
+        self.assertIn("cannot find the paired launcher", self.http("GET", "/?view=play", headers=owner)[1])
+        self.assertEqual(poll("do_all_incompatible", allowed=("apply-profile",)), 200)
+        page = self.http("GET", "/?view=play", headers=owner)[1]
+        self.assertIn("Update the paired Cafe launcher on Windows to use Do All.", page)
+        self.assertIn("Enable this action in Home PC Remote Control on Windows.", page)
+        self.assertEqual(self.play_form("apply-profile", "FabMode", "y" * 43)[0], 303)
+        self.assertEqual(poll("desktop_locked", route="/device/poll"), 200)
+        self.assertNotIn("Unlock the Windows desktop", self.http("GET", "/?view=play", headers=owner)[1])
+
+    def test_do_all_confirmed_step_evidence_and_steam_blockers(self):
+        token = self.paired_token()
+        owner = {"Tailscale-User-Login": self.server.owner}
+        available = {"ready": True, "allowed": ["do-all", "logfc", "apply-profile", "apply-graphics", "play-exec"]}
+        poll, result = "/device/v2/poll", "/device/v2/result"
+        ids = ["f" * 43, "g" * 43, "h" * 43, "i" * 43]
+        self.assertEqual(self.device(poll, available, token)[0], 200)
+        self.assertEqual(self.play_form("do-all", "FabMode", ids[0])[0], 303)
+        self.assertEqual(self.device(poll, available, token)[0], 200)
+        for bad in ("X", "8", "01", 1, None, "raw path"):
+            self.assertEqual(self.device(result, {"id": ids[0], "result": "partial", "steps": bad}, token)[0], 400)
+        self.assertEqual(self.device(result, {"id": ids[0], "result": "partial", "steps": "1"}, token)[0], 200)
+        activity = "/?view=activity"
+        page = self.http("GET", activity, headers=owner)[1]
+        self.assertIn("Profile applied. Do All only partially completed.", page)
+        self.assertNotIn("Game graphics applied.", page)
+        self.assertNotIn(ids[0], page)
+
+        for job_id, reason, state in ((ids[1], "steam_sign_in", "skipped"),
+                                      (ids[2], "steam_launch_unconfirmed", "interrupted")):
+            self.assertEqual(self.play_form("do-all", "FabMode", job_id)[0], 303)
+            self.assertEqual(self.device(poll, available, token)[0], 200)
+            self.assertEqual(self.device(result, {"id": job_id, "result": state, "reason": reason, "steps": "1"}, token)[0], 400)
+            self.assertEqual(self.device(result, {"id": job_id, "result": state, "reason": reason, "steps": "0"}, token)[0], 200)
+        page = self.http("GET", activity, headers=owner)[1]
+        self.assertIn("Steam is open but no signed-in session was found.", page)
+        self.assertIn("Cafe could not confirm that Steam opened.", page)
+        self.assertIn("No FACEIT, profile, graphics, or CS2 launch steps ran.", page)
+        self.assertNotIn("steam_launch_unconfirmed", page)
+
+        self.assertEqual(self.play_form("apply-profile", "FabMode", ids[3])[0], 303)
+        self.assertEqual(self.device(poll, available, token)[0], 200)
+        self.assertEqual(self.device(result, {"id": ids[3], "result": "completed", "steps": "1"}, token)[0], 400)
+        self.assertEqual(self.device(result, {"id": ids[3], "result": "completed"}, token)[0], 200)
 
     def test_do_all_terminal_reason_is_fixed_private_and_requires_a_v2_claim(self):
         token = self.paired_token()
@@ -594,7 +724,9 @@ class HTTPTests(unittest.TestCase):
                 self.assertEqual(self.device(path, {**valid, "reason": invalid}, token)[0], 400)
         self.assertEqual(self.device("/device/result", valid, token)[0], 400)
         self.assertEqual(self.device(path, valid, token)[0], 200)
-        self.assertEqual(self.device(path, valid, token)[0], 400)
+        self.assertEqual(self.device(path, valid, token)[0], 200)
+        self.assertEqual(self.device(path, {**valid, "reason": "faceit_wrong_account"}, token)[0], 400)
+        self.assertEqual(self.device(path, {"id": job_id, "result": "skipped"}, token)[0], 400)
         activity_path = "/?view=activity"
         self.assertEqual(self.http("GET", activity_path)[0], 403)
         private = self.http("GET", activity_path, headers={"Tailscale-User-Login": self.server.owner})[1]
@@ -689,6 +821,61 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.http("GET", "/", headers={"X-Cafe-Receipts": job_id})[0], 403)
         code, idle = self.device("/device/v2/poll", {"ready": True, "allowed": caps}, token)
         self.assertIsNone(json.loads(idle)["job"])
+
+    def test_job_timings_are_private_separate_and_negotiated(self):
+        token = self.paired_token()
+        ready = {"ready": True, "allowed": ["detect-pc"]}
+        self.assertEqual(json.loads(self.device("/device/v2/poll", ready, token)[1]), {"job": None})
+        self.assertEqual(self.form("/action", "detect-pc")[0], 303)
+        self.now += 1.25
+        _, picked = self.device("/device/v2/poll", ready, token)
+        job_id = json.loads(picked)["job"]["id"]
+        self.assertIs(json.loads(picked)["timing_v1"], True)
+        owner = {"Tailscale-User-Login": self.server.owner}
+        _, live = self.http("GET", "/?view=activity", headers={**owner, "X-Cafe-Receipts": job_id})
+        self.assertIn("ProDesk queue to pickup: 1250 ms", live)
+        self.assertNotIn("result recorded", live)
+        self.assertIn('data-done="false" data-claimed=true', live)
+        payload = {"id": job_id, "result": "detected_steam"}
+        timing = {"preflight_ms": 7, "worker_ms": 125}
+        for bad in (None, {"worker_ms": True, "preflight_ms": 7}, {"worker_ms": 600001, "preflight_ms": 7},
+                    {"worker_ms": -1, "preflight_ms": 7}, {"worker_ms": 125, "preflight_ms": "7"},
+                    {**timing, "windows_clock": 912345678}):
+            self.assertEqual(self.device("/device/v2/result", {**payload, "timing": bad}, token)[0], 400)
+        self.assertEqual(self.device("/device/result", {**payload, "timing": timing}, token)[0], 400)
+        self.assertEqual(self.device("/device/v2/result", {**payload, "timing": timing}, "x"*43)[0], 401)
+        self.now += 0.5
+        self.assertEqual(self.device("/device/v2/result", {**payload, "timing": timing}, token)[0], 200)
+        _, done = self.http("GET", "/?view=activity", headers=owner)
+        self.assertIn("ProDesk pickup to result recorded: 500 ms", done)
+        self.assertIn("Windows preflight before action worker: 7 ms", done)
+        self.assertIn("Windows action worker (not app ready): 125 ms", done)
+        self.assertNotIn(job_id, done)
+        self.assertEqual(self.http("GET", "/?view=activity")[0], 403)
+
+    def test_job_timing_does_not_infer_action_start_or_result(self):
+        token = self.paired_token()
+        ready = {"ready": True, "allowed": ["detect-pc"]}
+        self.device("/device/poll", ready, token)
+        self.assertEqual(self.form("/action", "detect-pc")[0], 303)
+        self.now += 1
+        _, picked = self.device("/device/poll", ready, token)
+        self.assertNotIn("timing_v1", json.loads(picked))
+        job_id = json.loads(picked)["job"]["id"]
+        self.now -= 2  # ProDesk clock moved backward.
+        code, _ = self.device("/device/result", {"id": job_id, "result": "detected_steam"}, token)
+        self.assertEqual(code, 200)
+        owner = {"Tailscale-User-Login": self.server.owner}
+        _, done = self.http("GET", "/?view=activity", headers=owner)
+        self.assertIn("ProDesk queue to pickup: 1000 ms", done)
+        self.assertNotIn("result recorded", done)
+        self.assertIn("Windows action timing not reported.", done)
+        self.assertNotIn("Windows action worker", done)
+        self.assertEqual(self.form("/action", "detect-pc", id="e"*32)[0], 303)
+        self.now += 13
+        _, expired = self.http("GET", "/?view=activity", headers=owner)
+        self.assertIn("Expired before start", expired)
+        self.assertEqual(expired.count("ProDesk queue to pickup:"), 1)
 
     def test_inline_power_receipt_matches_the_latest_wake_without_hiding_controls(self):
         token = self.paired_token()
@@ -823,6 +1010,56 @@ class HTTPTests(unittest.TestCase):
             finally:
                 con.close()
 
+    def test_result_retry_before_save_and_lost_reply_never_redispatch(self):
+        token = self.paired_token()
+        allowed = {"ready": True, "allowed": ["detect-pc"]}
+        poll = "/device/poll"  # verify older agent request envelopes remain valid
+        path = "/device/result"
+        owner = {"Tailscale-User-Login": self.server.owner}
+        self.assertEqual(self.device(poll, allowed, token)[0], 200)
+        for index, fault in enumerate(("before-save", "after-save")):
+            with self.subTest(fault=fault):
+                job_id = str(index) * 32
+                self.assertEqual(self.form("/action", "detect-pc", job_id)[0], 303)
+                self.assertEqual(json.loads(self.device(poll, allowed, token)[1])["job"]["id"], job_id)
+                self.result_fault = fault
+                result = {"id": job_id, "result": "detected_steam"}
+                if fault == "before-save":
+                    self.assertEqual(self.device(path, result, token)[0], 503)
+                    self.assertIn("Claimed", self.http("GET", "/?view=activity", headers=owner)[1])
+                else:
+                    with self.assertRaises(http.client.RemoteDisconnected):
+                        self.device(path, result, token)
+                    self.assertIn("Steam found", self.http("GET", "/?view=activity", headers=owner)[1])
+                self.assertEqual(self.device(path, result, token), (200, '{"ok": true}'))
+                self.assertIsNone(json.loads(self.device(poll, allowed, token)[1])["job"])
+                self.assertEqual(self.device(path, {**result, "result": "not_found"}, token)[0], 400)
+                self.assertEqual(self.device("/device/v2/result", result, token)[0], 400)
+        self.now += 60
+        self.assertEqual(self.device(path, result, token)[0], 400)
+        self.device(poll, allowed, token)
+        pending_id = "Q" * 32
+        self.assertEqual(self.form("/action", "detect-pc", pending_id)[0], 303)
+        self.assertEqual(json.loads(self.device(poll, allowed, token)[1])["job"]["id"], pending_id)
+        self.now += 60
+        self.assertEqual(self.device(path, {**result, "id": pending_id}, token)[0], 400)
+        self.assertIn("Outcome unknown", self.http("GET", "/?view=activity", headers=owner)[1])
+
+    def test_result_receipt_is_invalidated_on_repairing(self):
+        token = self.paired_token()
+        poll = "/device/v2/poll"
+        path = "/device/v2/result"
+        allowed = {"ready": True, "allowed": ["detect-pc"]}
+        job_id = "R" * 32
+        result = {"id": job_id, "result": "detected_steam"}
+        self.device(poll, allowed, token)
+        self.assertEqual(self.form("/action", "detect-pc", job_id)[0], 303)
+        self.assertEqual(json.loads(self.device(poll, allowed, token)[1])["job"]["id"], job_id)
+        self.assertEqual(self.device(path, result, token)[0], 200)
+        replacement = self.paired_token(form_id="P" * 32)
+        self.assertEqual(self.device(path, result, token)[0], 401)
+        self.assertEqual(self.device(path, result, replacement)[0], 400)
+
     def test_play_pins_revision_and_shares_global_lock_and_results(self):
         token = self.paired_token()
         allowed = {"ready": True, "allowed": ["open-steam", "apply-profile", "rdyrepeek"]}
@@ -848,7 +1085,8 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.device("/device/v2/result", body, token)[0], 400)
         body["result"] = "completed"
         self.assertEqual(self.device("/device/v2/result", body, token)[0], 200)
-        self.assertEqual(self.device("/device/v2/result", body, token)[0], 400)
+        self.assertEqual(self.device("/device/v2/result", body, token)[0], 200)
+        self.assertEqual(self.device("/device/v2/result", {**body, "result": "failed"}, token)[0], 400)
         activity = self.http("GET", "/?view=activity", headers={"Tailscale-User-Login": self.server.owner})[1]
         self.assertIn("FabMode, revision 17", activity)
         self.assertIn("Completed", activity)
@@ -995,6 +1233,8 @@ class HTTPTests(unittest.TestCase):
         headers = {"Tailscale-User-Login": self.server.owner}
         _, page = self.http("GET", "/", headers=headers)
         self.assertIn("Peer replied at last check", page)
+        self.assertIn("<h2 data-home-headline>PC replied; waiting for Cafe</h2>", page)
+        self.assertIn("does not confirm Windows sign-in", page)
         self.assertIn('data-refresh="4"', page)
         self.assertNotIn(FIXTURE_PEER, page)
         self.assertEqual(self.form("/action", "detect-pc", id="c" * 32)[0], 400)
@@ -1008,7 +1248,7 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertNotIn("last_wake", body)
         _, page = self.http("GET", "/", headers=headers)
-        self.assertIn("<h2>Ready</h2>", page)
+        self.assertIn("<h2 data-home-headline>Cafe ready</h2>", page)
         self.assertIn("Peer replied at last check", page)
         self.assertNotIn("http-equiv=\"refresh\"", page)
         self.assertEqual(self.device("/device/revoke", {}, token)[0], 200)

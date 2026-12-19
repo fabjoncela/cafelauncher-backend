@@ -1,5 +1,7 @@
 """Private, single-owner CafeLauncher Home Remote dashboard for Tailscale Serve."""
 import base64
+import fcntl
+from functools import wraps
 import hashlib
 import hmac
 import http.client
@@ -256,10 +258,31 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
   const inlineRoutes = new Set(["/action", "/play-action", "/wake", "/do-all-stop"]);
   const feedback = new Map();
   let submitting = false;
+  // Page-local observations use only the browser's monotonic clock.
+  // "Pickup visible" is not the time that the Windows action started.
   function paintFeedback() {
     for (const out of document.querySelectorAll("[data-control-status]")) {
       const note = feedback.get(out.dataset.controlStatus)?.text || "";
       if (out.textContent !== note) out.textContent = note;
+    }
+    for (const timing of document.querySelectorAll("[data-control-timing]")) {
+      const item = feedback.get(timing.dataset.controlTiming);
+      const show = item?.resultMs !== undefined;
+      timing.toggleAttribute("hidden", !show);
+      if (!show) timing.removeAttribute("open");
+      const lines = timing.querySelector("ul");
+      const parts = !show ? [] : [
+        ...(item.ackMs === undefined ? [] : [`Request accepted: ${item.ackMs} ms`]),
+        ...(item.pickupMs === undefined ? [] : [`Pickup visible: ${item.pickupMs} ms`]),
+        `Final status visible: ${item.resultMs} ms`
+      ];
+      if (Array.from(lines.children, row => row.textContent).join("|") !== parts.join("|")) {
+        lines.replaceChildren(...parts.map(part => {
+          const line = document.createElement("li");
+          line.textContent = part;
+          return line;
+        }));
+      }
     }
   }
   function readFeedback(next) {
@@ -271,6 +294,13 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
       if (row && !item.done) {
         item.text = row.textContent;
         item.done = row.dataset.done === "true";
+        if (item.started !== undefined) {
+          const elapsed = Math.round(performance.now() - item.started);
+          if (elapsed >= 0 && elapsed <= 900000) {
+            if (row.dataset.claimed === "true") item.pickupMs ??= elapsed;
+            if (item.done) item.resultMs = elapsed;
+          }
+        }
       }
     }
     paintFeedback();
@@ -294,7 +324,8 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
     const id = payload.get("id");
     const stop = target.pathname === "/do-all-stop";
     const wake = target.pathname === "/wake";
-    const item = {id: wake ? "" : id, text: "Sending…", done: false};
+    const item = {id: wake ? "" : id, text: "Sending…", done: false,
+      started: wake || stop ? undefined : performance.now()};
     feedback.set(key, item);
     submitting = true;
     paintFeedback();
@@ -316,6 +347,7 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
         } else {
           item.text = stop ? "Stop requested." : wake ? "Wake sent." : "Queued.";
           if (wake) item.id = ack.receipt;
+          if (item.started !== undefined) item.ackMs = Math.round(performance.now() - item.started);
         }
       }
     } catch {
@@ -342,8 +374,61 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
     const clone = el.cloneNode(true);
     for (const field of clone.querySelectorAll('input[name="id"]')) field.removeAttribute("value");
     for (const slot of clone.querySelectorAll("[data-control-status]")) slot.textContent = "";
+    for (const timing of clone.querySelectorAll("[data-control-timing]")) {
+      timing.setAttribute("hidden", "");
+      timing.removeAttribute("open");
+      timing.querySelector("ul").textContent = "";
+    }
     return clone.outerHTML;
   };
+  function refreshRecentJobs(panel, incoming) {
+    const list = panel.querySelector(".jobs"), replacement = incoming.querySelector(".jobs");
+    const announced = panel.querySelector("[data-jobs-announcement]");
+    const note = panel.querySelector("[data-no-jobs]");
+    const existing = new Map([...list.children].map(row => [row.dataset.activityRow, row]));
+    const nextKeys = new Set();
+    let cursor = list.firstElementChild, latest = "";
+    for (const next of replacement.children) {
+      const key = next.dataset.activityRow;
+      nextKeys.add(key);
+      let row = existing.get(key);
+      let changed = !row;
+      if (!row) {
+        row = document.importNode(next, true);
+      } else {
+        const previousSummary = row.querySelector(".job-summary")?.textContent;
+        const previousState = row.querySelector(".job-state").textContent;
+        const previousHeader = row.querySelector(".job-row");
+        const nextHeader = next.querySelector(".job-row");
+        if (previousHeader.outerHTML !== nextHeader.outerHTML) previousHeader.replaceWith(document.importNode(nextHeader, true));
+        const prior = row.querySelector(".job-summary"), updated = next.querySelector(".job-summary");
+        if (prior && !updated) prior.remove();
+        else if (prior && updated && prior.textContent !== updated.textContent) prior.textContent = updated.textContent;
+        else if (!prior && updated) row.insertBefore(document.importNode(updated, true), row.querySelector("details"));
+        changed = previousState !== row.querySelector(".job-state").textContent || previousSummary !== updated?.textContent;
+        const details = row.querySelector("details"), nextDetails = next.querySelector("details");
+        if (details && nextDetails) {
+          // Keep the original toggle and its accessibility focus, even as evidence updates.
+          const oldNotes = details.querySelector("ul"), newNotes = nextDetails.querySelector("ul");
+          if (oldNotes.outerHTML !== newNotes.outerHTML) oldNotes.replaceWith(document.importNode(newNotes, true));
+        } else if (details) {
+          if (!details.open && !details.contains(document.activeElement)) details.remove();
+        } else if (nextDetails) row.append(document.importNode(nextDetails, true));
+      }
+      // New rows normally prepend. Retain the focused row even if it would
+      // otherwise move, then reconcile other rows around it.
+      if (row === cursor) cursor = row.nextElementSibling;
+      else if (!row.contains(document.activeElement)) list.insertBefore(row, cursor);
+      if (changed && !latest) latest = row.querySelector("strong").textContent + ": " +
+        row.querySelector(".job-state").textContent +
+        (row.querySelector(".job-summary") ? ". " + row.querySelector(".job-summary").textContent : "");
+    }
+    for (const [key, row] of existing) {
+      if (!nextKeys.has(key) && !row.querySelector("details[open]") && !row.contains(document.activeElement)) row.remove();
+    }
+    note.hidden = list.children.length > 0;
+    if (latest) announced.textContent = latest;
+  }
   async function refresh() {
     if (document.hidden || controller) return;
     controller = new AbortController();
@@ -367,8 +452,21 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
       document.getElementById("refresh-offline")?.setAttribute("hidden", "");
       for (const panel of document.querySelectorAll("[data-live][id]")) {
         const incoming = next.getElementById(panel.id);
-        if (!incoming || normalized(panel) === normalized(incoming) || panel.contains(document.activeElement)) continue;
-        if (panel.id === "recent-jobs" && panel.querySelector("details[open]")) continue;
+        if (!incoming) continue;
+        if (panel.id === "recent-jobs") {
+          refreshRecentJobs(panel, incoming);
+          continue;
+        }
+        if (panel.id === "home-status") {
+          const currentStatus = panel.querySelector("[data-home-headline]");
+          const nextStatus = incoming.querySelector("[data-home-headline]");
+          if (currentStatus.textContent !== nextStatus.textContent) currentStatus.textContent = nextStatus.textContent;
+          const currentHint = panel.querySelector("[data-home-hint]");
+          const nextHint = incoming.querySelector("[data-home-hint]");
+          if (currentHint.textContent !== nextHint.textContent) currentHint.textContent = nextHint.textContent;
+          continue;
+        }
+        if (normalized(panel) === normalized(incoming) || panel.contains(document.activeElement)) continue;
         const current = panel.querySelector("select")?.value;
         const select = incoming.querySelector("select");
         if (select && current && [...select.options].some(option => option.value === current)) {
@@ -402,7 +500,7 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
 
 ACTIONS = {
     "open-steam": "Open Steam", "open-nvidia": "Open NVIDIA Control Panel",
-    "open-cafe": "Open Cafe", "detect-pc": "Detect PC",
+    "open-cafe": "Open Cafe", "detect-pc": "Check Steam",
 }
 RESULTS = {"launch_requested", "detected", "not_found", "failed", "not_ready",
            "detected_steam", "detected_no_steam", "blocked_cs2"}
@@ -420,7 +518,27 @@ PLAY_ACTIONS = {
     "rdyrepeek": "rdyrepeek",
 }
 PLAY_RESULTS = {"completed", "partial", "skipped", "interrupted", "blocked_cs2", "not_ready", "failed"}
+STEAM_BLOCKERS = {
+    "steam_sign_in": "Steam is open but no signed-in session was found. Finish signing in on Windows.",
+    "steam_not_found": "Cafe could not find Steam. Open it locally on Windows.",
+    "steam_open_not_allowed": "Steam is closed. Open it on Windows or allow Open Steam in Home PC Remote Control.",
+    "steam_other_session": "Steam is open in another Windows session. Open it in the session running Cafe.",
+    "steam_desktop_locked": "Unlock Windows before asking Cafe to open Steam.",
+    "steam_launch_unconfirmed": "Cafe could not confirm that Steam opened. Check Steam on Windows before retrying.",
+    "steam_not_ready_in_time": "Steam did not become ready in time. Check whether it is still opening, updating, or waiting for a prompt.",
+    "steam_closed": "Steam is closed. Open it on Windows and let it finish loading.",
+    "steam_cs2_target_unverified": "Cafe could not verify the Steam session and a single CS2 config target. Check Steam and the CS2 installation on Windows.",
+    "steam_cs2_running": "CS2 is already running. Close it on Windows before using Do All.",
+}
+PLAY_BLOCKERS = {
+    "desktop_locked": "Unlock the Windows desktop, then wait for Cafe to check in.",
+    "launcher_missing": "Cafe cannot find the paired launcher. Open Home PC Remote Control on Windows and check the active launcher.",
+    "launcher_incompatible": "Update the paired Cafe launcher on Windows to use Play and FACEIT controls.",
+    "do_all_incompatible": "Update the paired Cafe launcher on Windows to use Do All.",
+}
+PLAY_HINTS = PLAY_BLOCKERS.keys() | {"permissions"}
 DO_ALL_REASONS = {
+    **STEAM_BLOCKERS,
     "faceit_setup": "Set up the FACEIT account in Cafe on Windows, then retry.",
     "faceit_website_unverified": "Cafe could not verify the FACEIT website session. Finish signing in on Windows, then retry.",
     "faceit_wrong_account": "The FACEIT website is signed into a different account. Switch to the configured account on Windows, then retry.",
@@ -430,6 +548,16 @@ DO_ALL_REASONS = {
 }
 PLAY_ENABLED = PLAY_ACTIONS.keys()
 DO_ALL_REQUIRED = {"logfc", "apply-profile", "apply-graphics", "play-exec"}
+
+
+def play_blocker_text(action, code):
+    if code in PLAY_BLOCKERS and (code != "do_all_incompatible" or action == "do-all"):
+        return PLAY_BLOCKERS[code]
+    if code in {"permissions", "do_all_incompatible"}:
+        return ("Enable Do All, logFc, and all three Play actions in Home PC Remote Control on Windows."
+                if action == "do-all" else "Enable this action in Home PC Remote Control on Windows.")
+    return "Play availability was not reported. Check the Windows desktop, launcher version, and permissions."
+
 DO_ALL_STAGES = ("Checking Steam", "Verifying FACEIT session", "Applying profile", "Applying game graphics", "Starting CS2")
 V2_ACTIONS = ACTIONS.keys() | PLAY_ACTIONS.keys()
 DO_ALL_DETAILS = {
@@ -646,9 +774,40 @@ def send_wake(mac, broadcast):
         sock.sendto(b"\xff" * 6 + mac * 16, (broadcast, 9))
 
 
+DEPLOY_GATE_VERSION = "1"
+
+
+class UpdatingDashboard(RuntimeError):
+    pass
+
+
+def admitted(method):
+    """Serialize new work with the updater; agent progress/results stay open."""
+    @wraps(method)
+    def run(remote, *args, **kwargs):
+        if remote.admission_lock is None:  # In-memory fixtures have no updater.
+            return method(remote, *args, **kwargs)
+        try:
+            file = remote.admission_lock.open("ab")
+        except OSError as exc:
+            raise UpdatingDashboard("Dashboard could not confirm availability. Nothing was started.") from exc
+        with file:
+            try:
+                fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise UpdatingDashboard("Dashboard update in progress. Nothing was started. Try again shortly.") from exc
+            except OSError as exc:
+                raise UpdatingDashboard("Dashboard could not confirm availability. Nothing was started.") from exc
+            # Keep the lock until the job/wake is committed. Never unlink the lock file.
+            return method(remote, *args, **kwargs)
+    return run
+
+
 class Remote:
     def __init__(self, db, wake, clock=time.time, confirmation=None, revision_source=published_profile_revision):
         self.db = sqlite3.connect(db)
+        db_path = None if db == ":memory:" else Path(db).resolve()
+        self.admission_lock = None if db_path is None else db_path.with_name(db_path.name + ".deploy-gate")
         self.wake = wake
         self.clock = clock
         self.confirmation = confirmation
@@ -661,6 +820,11 @@ class Remote:
           CREATE TABLE IF NOT EXISTS job (
             id TEXT PRIMARY KEY, action TEXT NOT NULL, made REAL NOT NULL,
             state TEXT NOT NULL, expires REAL NOT NULL);
+          CREATE TABLE IF NOT EXISTS job_result_receipt (
+            id TEXT PRIMARY KEY, pairing TEXT NOT NULL, envelope TEXT NOT NULL,
+            retry_until REAL NOT NULL);
+          CREATE TRIGGER IF NOT EXISTS job_result_receipt_deleted AFTER DELETE ON job
+            BEGIN DELETE FROM job_result_receipt WHERE id=OLD.id; END;
           CREATE TABLE IF NOT EXISTS job_play (
             id TEXT PRIMARY KEY, profile TEXT, revision INTEGER);
           CREATE TABLE IF NOT EXISTS job_do_all (
@@ -670,6 +834,15 @@ class Remote:
             id TEXT PRIMARY KEY, reason TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS job_do_all_detail (
             id TEXT PRIMARY KEY, detail TEXT, steam TEXT);
+          CREATE TABLE IF NOT EXISTS job_timing (
+            id TEXT PRIMARY KEY, claimed REAL NOT NULL, recorded REAL,
+            preflight_ms INTEGER, worker_ms INTEGER);
+          CREATE TRIGGER IF NOT EXISTS prune_job_timing AFTER DELETE ON job
+          FOR EACH ROW BEGIN DELETE FROM job_timing WHERE id=OLD.id; END;
+          CREATE TABLE IF NOT EXISTS job_do_all_outcomes (
+            id TEXT PRIMARY KEY, steps TEXT NOT NULL CHECK(steps IN ('0','1','2','3','4','5','6','7')));
+          CREATE TRIGGER IF NOT EXISTS prune_job_do_all_outcomes AFTER DELETE ON job
+            BEGIN DELETE FROM job_do_all_outcomes WHERE id=OLD.id; END;
           CREATE TABLE IF NOT EXISTS job_do_all_contact (
             id TEXT PRIMARY KEY, seen REAL NOT NULL);
           CREATE TABLE IF NOT EXISTS owner_preferences (
@@ -678,6 +851,8 @@ class Remote:
             id INTEGER PRIMARY KEY CHECK(id=1), build TEXT, release TEXT, paused INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS device_play (
             id INTEGER PRIMARY KEY CHECK(id=1), allowed TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS device_play_hint (
+            id INTEGER PRIMARY KEY CHECK(id=1), blocker TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS event (key TEXT PRIMARY KEY, value REAL NOT NULL);
           CREATE TABLE IF NOT EXISTS used_form (id TEXT PRIMARY KEY, used REAL NOT NULL);
           CREATE TABLE IF NOT EXISTS wake_check (
@@ -690,6 +865,7 @@ class Remote:
             self.db.execute("UPDATE job SET state='interrupted' WHERE state IN ('queued','claimed')")
             self.db.execute("UPDATE device SET ready=0")
             self.db.execute("DELETE FROM device_play")
+            self.db.execute("DELETE FROM device_play_hint")
             # A process restart cannot resume an in-memory probe.
             self.db.execute("UPDATE wake_check SET status='unconfirmed' WHERE status='checking'")
 
@@ -727,7 +903,9 @@ class Remote:
             self.confirmation.cancel()
         with self.db:
             self.db.execute("DELETE FROM device")
+            self.db.execute("DELETE FROM job_result_receipt")
             self.db.execute("DELETE FROM device_play")
+            self.db.execute("DELETE FROM device_play_hint")
             self.db.execute("DELETE FROM device_about")
             self.db.execute("DELETE FROM event WHERE key='wake'")
             self.db.execute("DELETE FROM wake_check")
@@ -761,6 +939,10 @@ class Remote:
     def allowed_play(self):
         row = self.db.execute("SELECT allowed FROM device_play WHERE id=1").fetchone()
         return json.loads(row[0]) if row else None
+
+    def play_hint(self):
+        row = self.db.execute("SELECT blocker FROM device_play_hint WHERE id=1").fetchone()
+        return row[0] if row else None
 
     def preferences(self):
         row = self.db.execute("SELECT profile,pinned FROM owner_preferences WHERE id=1").fetchone()
@@ -821,7 +1003,10 @@ class Remote:
             }.get(state, WAITING_FOR_CHECKIN)
         return WAITING_FOR_CHECKIN
 
-    def mark_wake(self):
+    @admitted
+    def mark_wake(self, request_id=None):
+        if request_id is not None:
+            self.once(request_id)
         d = self.device()
         if not d or d[2] is None or d[1] <= self.clock():
             raise ValueError("Pair the Windows PC before using power-on.")
@@ -846,6 +1031,7 @@ class Remote:
         if self.confirmation:
             self.confirmation.start()
 
+    @admitted
     def queue(self, action, job_id):
         self.cleanup()
         if action not in ACTIONS or not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", job_id):
@@ -865,6 +1051,7 @@ class Remote:
             self.db.execute("INSERT INTO job VALUES(?,?,?,'queued',?)",
                             (job_id, action, self.clock(), self.clock() + 12))
 
+    @admitted
     def queue_play(self, action, job_id, profile=None):
         self.cleanup()
         if action not in PLAY_ENABLED or not PLAY_JOB_ID.fullmatch(job_id):
@@ -889,7 +1076,7 @@ class Remote:
             raise ValueError("Wait for a fresh Home Agent check-in.")
         allowed = set(self.allowed_play() or ())
         if action not in allowed or (action == "do-all" and not DO_ALL_REQUIRED <= allowed):
-            raise ValueError("Update the Home Agent and enable this action in its Windows settings.")
+            raise ValueError(play_blocker_text(action, self.play_hint()))
         if self.busy():
             raise ValueError("Wait for the pending action.")
         revision = self.revision_source(profile) if profile is not None else None
@@ -905,7 +1092,7 @@ class Remote:
             if action == "do-all":
                 self.db.execute("INSERT INTO job_do_all(id) VALUES(?)", (job_id,))
 
-    def poll(self, ready, allowed, *, v2=False, about=(None, None, False)):
+    def poll(self, ready, allowed, *, v2=False, about=(None, None, False), play_hint=None):
         self.cleanup()
         with self.db:
             if self.confirmation:
@@ -927,6 +1114,12 @@ class Remote:
                 self.db.execute("INSERT OR REPLACE INTO device_play VALUES(1,?)", (json.dumps(play),))
             else:
                 self.db.execute("DELETE FROM device_play")
+            if v2 and play_hint in PLAY_HINTS:
+                self.db.execute("INSERT INTO device_play_hint VALUES(1,?) "
+                                "ON CONFLICT(id) DO UPDATE SET blocker=excluded.blocker "
+                                "WHERE blocker<>excluded.blocker", (play_hint,))
+            else:
+                self.db.execute("DELETE FROM device_play_hint")
             if not ready:
                 self.db.execute("UPDATE job SET state='canceled' WHERE state='queued'")
                 return None
@@ -944,8 +1137,10 @@ class Remote:
                 self.db.execute("UPDATE job SET state='canceled' WHERE id=?", (job_id,))
                 return None
             lease = PLAY_CLAIM_TTL.get(action, 180) if advanced else 60
+            claimed = self.clock()
             self.db.execute("UPDATE job SET state='claimed',expires=? WHERE id=?",
-                            (self.clock() + lease, job_id))
+                            (claimed + lease, job_id))
+            self.db.execute("INSERT INTO job_timing(id,claimed) VALUES(?,?)", (job_id, claimed))
             payload = {"id": job_id, "action": action}
             if v2:
                 payload.update(profile=profile, revision=revision)
@@ -1013,10 +1208,18 @@ class Remote:
         ).fetchone()
         return row
 
-    def result(self, job_id, result, *, v2=False, reason=None):
+    def record_result_timing(self, job_id, timing):
+        # Called only on first commit, in the same transaction as the result.
+        details = timing or {}
+        self.db.execute("UPDATE job_timing SET recorded=?,preflight_ms=?,worker_ms=? WHERE id=?",
+                        (self.clock(), details.get("preflight_ms"), details.get("worker_ms"), job_id))
+
+    def result(self, job_id, result, *, v2=False, reason=None, steps=None, timing=None):
         self.cleanup()
-        row = self.db.execute("SELECT action FROM job WHERE id=? AND state='claimed'", (job_id,)).fetchone()
-        if row is None:
+        now = self.clock()
+        row = self.db.execute("SELECT action,state,expires FROM job WHERE id=?", (job_id,)).fetchone()
+        device = self.device()
+        if row is None or device is None or not device[4] or device[1] <= now:
             raise ValueError("Request is no longer active.")
         advanced = row[0] in PLAY_ACTIONS
         if ((advanced and not v2) or result not in (PLAY_RESULTS if advanced else RESULTS)):
@@ -1024,10 +1227,39 @@ class Remote:
         if reason is not None and (not v2 or row[0] != "do-all" or
                                    not isinstance(reason, str) or reason not in DO_ALL_REASONS):
             raise ValueError("Invalid Do All result reason.")
+        if steps is not None and (not v2 or row[0] != "do-all" or
+                                  not isinstance(steps, str) or not re.fullmatch(r"[0-7]", steps)):
+            raise ValueError("Invalid Do All step evidence.")
+        if reason in STEAM_BLOCKERS:
+            expected = {"steam_launch_unconfirmed": "interrupted", "steam_cs2_running": "blocked_cs2"}
+            if steps not in (None, "0") or result != expected.get(reason, "skipped"):
+                raise ValueError("Invalid Steam blocker evidence.")
+
+        # The route and all accepted outcome fields must match. A replay only
+        # acknowledges an existing receipt; it never updates a job, lease, or
+        # diagnostic. A new pairing cannot acknowledge an earlier result.
+        envelope = json.dumps([v2, result, reason, steps, timing], separators=(",", ":"), sort_keys=True)
         with self.db:
-            self.db.execute("UPDATE job SET state=? WHERE id=? AND state='claimed'", (result, job_id))
+            receipt = self.db.execute(
+                "SELECT pairing,envelope,retry_until FROM job_result_receipt WHERE id=?", (job_id,)
+            ).fetchone()
+            if receipt is not None:
+                if (receipt[2] > now and hmac.compare_digest(receipt[0], device[0]) and
+                        receipt[1] == envelope):
+                    return
+                raise ValueError("Request is no longer active.")
+            if row[1] != "claimed" or row[2] <= now:
+                raise ValueError("Request is no longer active.")
+            if not self.db.execute("UPDATE job SET state=? WHERE id=? AND state='claimed' AND expires>?",
+                                   (result, job_id, now)).rowcount:
+                raise ValueError("Request is no longer active.")
+            self.record_result_timing(job_id, timing)
             if reason is not None:
                 self.db.execute("INSERT INTO job_do_all_reason VALUES(?, ?)", (job_id, reason))
+            if steps is not None:
+                self.db.execute("INSERT INTO job_do_all_outcomes VALUES(?, ?)", (job_id, steps))
+            self.db.execute("INSERT INTO job_result_receipt VALUES(?,?,?,?)",
+                            (job_id, device[0], envelope, now + 60))
 
 
 
@@ -1035,6 +1267,7 @@ class Remote:
 # back the preview together with the owner gate. The prototype remains separate.
 PREVIEW_STYLE = """
 :root{color-scheme:dark;--bg:#111310;--panel:#1a1d18;--border:#333a30;--ink:#f0f4e9;--muted:#aeb6a6;--accent:#c9f47d;font:16px system-ui,sans-serif}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 *{box-sizing:border-box}body{background:var(--bg);color:var(--ink);margin:0}a{color:var(--accent);text-underline-offset:.2em}
 .shell{max-width:1500px;min-height:100vh;margin:auto;display:grid;grid-template-columns:190px minmax(0,1fr) 275px;gap:24px;padding:24px}
 .sidebar,.rail{position:sticky;top:24px;align-self:start;min-width:0}.sidebar{display:grid;gap:12px}.sidebar strong{font-size:20px}
@@ -1087,7 +1320,7 @@ PREVIEW_JOB_STATES = {
 }
 
 
-def describe_job(action, state, stage, reason, detail, steam):
+def describe_job(action, state, stage, reason, detail, steam, steps=None):
     """Display bounded claims from the recorded outcome, not guesses from a phase alone."""
     diagnostics = []
     if action == "do-all" and type(stage) is int and 0 <= stage < len(DO_ALL_STAGES):
@@ -1097,29 +1330,59 @@ def describe_job(action, state, stage, reason, detail, steam):
             diagnostics.append(f"Last report: {DO_ALL_DETAILS[detail][1]}")
     if state in {"expired", "canceled"}:
         return "Cafe did not start this request.", diagnostics
+    confirmed = []
+    if action == "do-all" and steps in ("0", "1", "2", "3", "4", "5", "6", "7"):
+        confirmed = [label for bit, label in ((1, "Profile applied."), (2, "Game graphics applied."),
+                                               (4, "Play + Exec completed."))
+                     if int(steps) & bit]
+        if confirmed:
+            diagnostics.append("Windows confirmed: " + " ".join(confirmed))
+    prefix = " ".join(part for part in (STEAM_FACTS.get(steam, ""), *confirmed) if part)
+    if action == "do-all" and reason in STEAM_BLOCKERS:
+        return " ".join(part for part in (prefix, STEAM_BLOCKERS[reason],
+                                           "No FACEIT, profile, graphics, or CS2 launch steps ran.") if part), diagnostics
     if state in {"unknown_result", "interrupted"}:
-        return "Cafe could not confirm the outcome. Check the PC before trying again; some steps may have run.", diagnostics
+        unknown = "Cafe could not confirm the outcome. Check the PC before trying again; some steps may have run."
+        return (prefix + " " + unknown if prefix else unknown), diagnostics
     if state == "blocked_cs2":
-        return "Windows reported that CS2 was running and blocked this request.", diagnostics
+        blocked = "Windows reported that CS2 was running and blocked this request."
+        return (prefix + " " + blocked if prefix else blocked), diagnostics
     if action == "do-all":
-        before_play = reason in DO_ALL_REASONS and state in {"failed", "skipped"}
+        before_play = reason in DO_ALL_REASONS and state in {"failed", "skipped"} and not confirmed
         if reason in DO_ALL_REASONS:
             no_changes = (" Profile and graphics were not changed, and Cafe did not start CS2." if before_play
                           else " Earlier steps may have changed settings.")
-            prefix = STEAM_FACTS.get(steam, "")
             return " ".join(part for part in (prefix, DO_ALL_REASONS[reason] + no_changes) if part), diagnostics
         if state == "completed":
             return "Cafe reported that profile, graphics, and Play + Exec completed in order.", diagnostics
         if state == "partial":
-            return "Do All only partially completed. Earlier steps may have changed settings. Check the PC before retrying.", diagnostics
+            partial = "Do All only partially completed. Check the PC before retrying; unconfirmed steps may have changed settings."
+            return (prefix + " " + partial if prefix else partial), diagnostics
         if state in {"skipped", "failed", "not_ready"}:
-            prefix = STEAM_FACTS.get(steam, "")
             return (prefix + " " if prefix else "") + "Do All did not complete. Windows did not report a specific blocker.", diagnostics
     if state == "launch_requested":
         return "Windows accepted the launch request; the app window was not confirmed.", diagnostics
     if state == "failed":
         return "Windows reported that this action failed.", diagnostics
     return "", diagnostics
+
+
+def describe_timing(made, claimed, recorded, preflight_ms, worker_ms):
+    if claimed is None:
+        return []
+    # ProDesk intervals use ProDesk timestamps only, never the Windows clock.
+    # Suppress impossible intervals after a backward clock adjustment.
+    labels = []
+    if made <= claimed <= made + 12:
+        labels.append(f"ProDesk queue to pickup: {round((claimed - made) * 1000)} ms")
+    if recorded is not None and claimed <= recorded <= claimed + 390:
+        labels.append(f"ProDesk pickup to result recorded: {round((recorded - claimed) * 1000)} ms")
+    if preflight_ms is not None and worker_ms is not None:
+        labels.append(f"Windows preflight before action worker: {preflight_ms} ms")
+        labels.append(f"Windows action worker (not app ready): {worker_ms} ms")
+    elif recorded is not None:
+        labels.append("Windows action timing not reported.")
+    return labels
 
 
 def preview_snapshot(remote):
@@ -1143,12 +1406,14 @@ def preview_snapshot(remote):
         state = remote.confirmation.state if remote.confirmation else None
         if state in ("reachable", "unconfirmed"):
             wake["status"] = state
-    jobs, receipts = [], []
-    for job_id, action, state, made, expires, profile, revision, stage, reason, detail, steam, stopping in remote.db.execute(
-        "SELECT j.id,j.action,j.state,j.made,j.expires,p.profile,p.revision,d.stage,r.reason,t.detail,t.steam,d.cancel FROM job j "
+    jobs, receipts, claimed_receipts = [], [], set()
+    for (job_id, action, state, made, expires, profile, revision, stage, reason, detail, steam, stopping,
+         claimed, recorded, preflight_ms, worker_ms, steps) in remote.db.execute(
+        "SELECT j.id,j.action,j.state,j.made,j.expires,p.profile,p.revision,d.stage,r.reason,t.detail,t.steam,d.cancel,"
+        "m.claimed,m.recorded,m.preflight_ms,m.worker_ms,o.steps FROM job j "
         "LEFT JOIN job_play p ON p.id=j.id LEFT JOIN job_do_all d ON d.id=j.id "
         "LEFT JOIN job_do_all_reason r ON r.id=j.id LEFT JOIN job_do_all_detail t ON t.id=j.id "
-        "ORDER BY j.made DESC, j.rowid DESC LIMIT 8"
+        "LEFT JOIN job_timing m ON m.id=j.id LEFT JOIN job_do_all_outcomes o ON o.id=j.id ORDER BY j.made DESC, j.rowid DESC LIMIT 8"
     ):
         if expires <= now and state in ("queued", "claimed"):
             state = "expired" if state == "queued" else "unknown_result"
@@ -1156,12 +1421,15 @@ def preview_snapshot(remote):
         if action in PLAY_ACTIONS and profile in PLAY_PROFILES and type(revision) is int:
             label = f"{label} - {profile}, revision {revision}"
         outcome = PREVIEW_JOB_STATES.get(state, "Status unavailable")
-        summary, diagnostics = describe_job(action, state, stage, reason, detail, steam)
+        summary, diagnostics = describe_job(action, state, stage, reason, detail, steam, steps)
         if revision is not None and type(revision) is int and profile in PLAY_PROFILES:
             diagnostics.append(f"Published profile revision: {revision}")
-        jobs.append((label, outcome, made, summary, diagnostics))
+        diagnostics.extend(describe_timing(made, claimed, recorded, preflight_ms, worker_ms))
+        row_key = hashlib.sha256(("activity:" + job_id).encode()).hexdigest()[:24]
+        jobs.append((row_key, label, outcome, made, summary, diagnostics))
         inline = outcome
         if state == "claimed":
+            claimed_receipts.add(job_id)
             inline = "Picked up by Windows"
             if stopping:
                 inline = "Stop requested"
@@ -1184,7 +1452,7 @@ def preview_snapshot(remote):
             wake_done = wake["status"] != "checking"
         receipts.append((f'wake:{wake["at"]}', wake_text, wake_done))
     return {"paired": paired, "enrolled": enrolled, "agent": agent, "seen": seen, "wake": wake,
-            "jobs": jobs, "receipts": receipts, "now": now}
+            "jobs": jobs, "receipts": receipts, "claimed_receipts": claimed_receipts, "now": now}
 
 
 def preview_time(value):
@@ -1266,15 +1534,16 @@ def render_active_job(active, fresh, now):
 def render_recent_jobs(rows):
     esc = html.escape
     jobs = []
-    for action, state, made, summary, diagnostics in rows:
+    for key, action, state, made, summary, diagnostics in rows:
         notes = "".join(f'<li>{esc(note)}</li>' for note in diagnostics)
         detail = (f'<details><summary>Show diagnostics</summary><ul>{notes}</ul></details>'
                   if notes else "")
         summary_html = f'<p class="job-summary">{esc(summary)}</p>' if summary else ""
-        jobs.append(f'<li><div class="job-row"><strong>{esc(action)}</strong><span class="job-state">{esc(state)}</span>'
+        jobs.append(f'<li data-activity-row="{esc(key)}"><div class="job-row"><strong>{esc(action)}</strong><span class="job-state">{esc(state)}</span>'
                     f'<span class="muted">{preview_time(made)}</span></div>{summary_html}{detail}</li>')
-    return (f'<div id="recent-jobs" data-live><ol class="jobs">{"".join(jobs)}</ol></div>' if jobs
-            else '<div id="recent-jobs" data-live><p class="time-note">No recent jobs recorded.</p></div>')
+    return ('<div id="recent-jobs" data-live><p class="sr-only" role="status" data-jobs-announcement></p>'
+            f'<ol class="jobs">{"".join(jobs)}</ol>'
+            f'<p class="time-note" data-no-jobs{" hidden" if jobs else ""}>No recent jobs recorded.</p></div>')
 
 
 def render_dashboard(remote, view, *, notice="", token="", confirm="", deployment=None, receipt_ids=()):
@@ -1309,6 +1578,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     checked = elapsed_checkin(data["seen"], now)
     play_advert = remote.allowed_play() if ready else None
     capabilities = set(play_advert or ()) & PLAY_ENABLED
+    play_hint = remote.play_hint() if fresh else None
 
     def desktop_reason(action):
         if busy:
@@ -1322,13 +1592,14 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
         if paused:
             return "Cafe Home Agent is paused. Resume it from the Windows tray."
         if not ready:
+            if play_hint == "launcher_missing":
+                return PLAY_BLOCKERS[play_hint]
             return "The agent checked in but is not ready. Check its tray status on Windows; resume it if paused."
         if action in PLAY_ACTIONS:
             if play_advert is None:
                 return "Update the Home Agent on Windows to use Play controls."
             if action not in capabilities or (action == "do-all" and not DO_ALL_REQUIRED <= capabilities):
-                return ("Enable Do All, logFc, and all three Play actions in Home PC Remote Control on Windows."
-                        if action == "do-all" else "Enable this action in Home PC Remote Control on Windows.")
+                return play_blocker_text(action, play_hint)
         elif action not in allowed:
             return "Enable this action in Home PC Remote Control on Windows."
         return ""
@@ -1356,7 +1627,11 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
         elif wake["status"] == "unconfirmed":
             reach_label, reach_info = "Not confirmed", "No reply does not prove the PC is off."
     def status_slot(key):
-        return f'<p class="inline-status" data-control-status="{esc(key)}" role="status"></p>'
+        note = f'<p class="inline-status" data-control-status="{esc(key)}" role="status"></p>'
+        if key not in {"wake", "stop"}:
+            note += (f'<details class="time-note" data-control-timing="{esc(key)}" hidden>'
+                     '<summary>Timing on this device</summary><p>Elapsed since tapping the button.</p><ul></ul></details>')
+        return note
 
     def control_form(kind, label, value="", inactive=False, *, reason="", inline=False):
         action_id = f"{kind}-{value or 'main'}"
@@ -1395,6 +1670,25 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
 
     def metric(label, title, detail):
         return f'<div class="card"><dt>{esc(label)}</dt><dd>{esc(title)}</dd><p class="time-note">{detail}</p></div>'
+    headline = "Cafe ready" if ready else agent_status
+    home_hint = ("Windows checked in and the Home Agent can accept actions." if ready else
+                 "There is no current Home Agent check-in. This alone does not tell us whether the PC is powered on."
+                 if not fresh and data["seen"] is not None else checked + ".")
+    if working:
+        headline, home_hint = "Cafe working", "A Windows job is already active. Watch its progress above."
+    elif paused:
+        headline, home_hint = "Cafe paused", "Resume the Home Agent from the Windows tray when you’re ready."
+    elif not ready and waiting_wake and data["seen"] is not None and data["seen"] < wake["at"]:
+        if wake["status"] == "reachable":
+            headline = "PC replied; waiting for Cafe"
+            home_hint = "Tailscale reached the PC. This does not confirm Windows sign-in or that Cafe is ready."
+        elif wake["status"] == "unconfirmed":
+            headline = "Wake not confirmed"
+            home_hint = "Tailscale did not receive a reply. Check the PC or try again; no reply does not prove it is off."
+        elif wake["status"] in ("checking", "not_configured"):
+            headline = "Wake sent"
+            home_hint = ("Waiting for the PC to reply over Tailscale." if wake["status"] == "checking" else
+                         "Waiting for the Home Agent to check in. Tailscale reachability is not configured.")
     agent_card = f"""<h2 class="agent-title" id="agent-title">Cafe Home Agent</h2>
       <dl><dt>Status</dt><dd>{esc(agent_status)}</dd>
       <dt>Last check-in</dt><dd>{esc(checked)}</dd></dl>"""
@@ -1404,16 +1698,16 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
         quick = "".join(quick_button(action) for action in pins)
         remainder = "".join(quick_button(action) for action in PINNABLE if action not in pins)
         main = f"""<div id="home-status" data-live>
-          <div class="hero"><p class="eyebrow">Gaming PC · live status</p><h2>{esc(agent_status)}</h2>
-          <p class="muted">{esc(checked)}. A Tailscale reply does not confirm Windows sign-in.</p></div></div>
+          <div class="hero"><p class="eyebrow">Gaming PC · live status</p><div role="status">
+          <h2 data-home-headline>{esc(headline)}</h2><p class="muted" data-home-hint>{esc(home_hint)}</p></div></div></div>
           <section class="card" id="home-power" aria-label="PC power" data-live><div class="actions">{power}</div>{status_slot("wake")}</section>
           <section class="card section" id="home-controls" data-live><div class="top"><h2>Pinned controls</h2>
           <a href="/?view=settings#quick-controls">Edit shortcuts</a></div>
           {('<div class="actions quick-grid">' + quick + '</div>') if quick else '<p class="muted">No shortcuts pinned.</p>'}
           <details class="more-controls"><summary>Other controls</summary><div class="actions quick-grid">{remainder}</div></details></section>
           <dl id="home-metrics" data-live class="metrics">
-          {metric("PC reachability", reach_label, esc(reach_info))}
           {metric("Cafe Home Agent", agent_status, esc(checked))}
+          {metric("PC reachability", reach_label, esc(reach_info))}
           {metric("Last power-on check", wake_label, "Request sent: " + wake_time if wake else wake_time)}</dl>"""
     elif view == "activity":
         main = f"""<section class="card section"><h2>Recent jobs</h2><p class="muted">What Windows reported. Times are when jobs were queued.</p>
@@ -1421,14 +1715,15 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     elif view == "play":
         options = profile_options(preferred)
         profile_ready = any(not desktop_reason(action) for action in PLAY_ACTIONS if action != "rdyrepeek")
-        do_all_reason = desktop_reason("do-all")
+        repeek_reason = desktop_reason("rdyrepeek")
 
         def play_button(action):
             reason = desktop_reason(action)
-            desc = ' aria-describedby="play-do-all-why"' if action == "do-all" and reason else ""
+            desc = f' aria-describedby="play-{action}-why"' if reason else ""
+            why = f'<p id="play-{action}-why" class="control-why">{esc(reason)}</p>' if reason else ""
             return (f'<div class="inline-control"><button type="submit" form="play-profile" name="action"{desc}'
                     f' data-inline-action="{esc(action)}" value="{esc(action)}"'
-                    f'{" disabled" if reason else ""}>{esc(PLAY_ACTIONS[action])}</button>{status_slot(action)}</div>')
+                    f'{" disabled" if reason else ""}>{esc(PLAY_ACTIONS[action])}</button>{status_slot(action)}{why}</div>')
 
         hint = "Actions run on the paired Windows PC using its published profile revision."
         if busy or not ready or play_advert is None:
@@ -1440,14 +1735,15 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
             <label for="play-profile-name">Profile</label>
             <select name="profile" id="play-profile-name" required{" disabled" if not profile_ready else ""}>{options}</select>
             <div class="actions">{buttons}</div>
-          </form><p id="play-do-all-why" class="control-why">{esc(do_all_reason or "Do All uses the selected profile.")}</p>
+          </form>
           <p class="time-note">Do All opens Steam if closed and allowed and waits for its signed-in session. It reuses verified FACEIT sessions when possible and runs logFc when verification is needed. Finish any manual FACEIT sign-in on the Windows PC.</p></section>
           <details class="card section" id="faceit-controls" data-live><summary>FACEIT tools</summary>
             <p class="muted">logFc uses the selected profile. Readiness checks run only on the PC.</p>
             <div class="actions">{play_button("logfc")}
               <form method="post" action="/play-action">
                 <input type="hidden" name="id" value="{secrets.token_urlsafe(32)}">
-                <button type="submit" name="action" value="rdyrepeek" data-inline-action="rdyrepeek"{" disabled" if desktop_reason("rdyrepeek") else ""}>rdyrepeek</button>{status_slot("rdyrepeek")}
+                <button type="submit" name="action" value="rdyrepeek" data-inline-action="rdyrepeek"{" disabled aria-describedby=play-rdyrepeek-why" if repeek_reason else ""}>rdyrepeek</button>{status_slot("rdyrepeek")}
+                {f'<p id="play-rdyrepeek-why" class="control-why">{esc(repeek_reason)}</p>' if repeek_reason else ""}
               </form>
             </div></details>"""
     else:
@@ -1515,7 +1811,8 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     footer = "Play and FACEIT actions need a current Home Agent and permission on the Windows PC."
     live_job = "" if token or confirm else render_active_job(active, fresh, now)
     receipts = "" if token or confirm else '<div id="inline-receipts" hidden>' + "".join(
-        f'<span data-receipt="{esc(job_id)}" data-done="{str(done).lower()}">{esc(label)}</span>'
+        f'<span data-receipt="{esc(job_id)}" data-done="{str(done).lower()}"'
+        f'{(" data-claimed=true" if job_id in data["claimed_receipts"] else "")}>{esc(label)}</span>'
         for job_id, label, done in data["receipts"] if job_id in receipt_ids
     ) + "</div>"
     notice_view = f'<p class="notice" role="status">{esc(notice)}</p>' if notice else ""
@@ -1542,9 +1839,11 @@ class Handler(BaseHTTPRequestHandler):
     def owner(self):
         return self.headers.get_all("Tailscale-User-Login", []) == [self.server.owner]
 
-    def send(self, status, body, content_type="text/plain; charset=utf-8"):
+    def send(self, status, body, content_type="text/plain; charset=utf-8", *, headers=()):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        for name, value in headers:
+            self.send_header(name, value)
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; "
                          "script-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; "
                          "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -1591,7 +1890,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, HOME_REMOTE_JS, "text/javascript; charset=utf-8")
         if self.path == "/healthz":
             self.server.remote.db.execute("SELECT 1").fetchone()
-            return self.send(200, '{"status":"ok"}', "application/json")
+            return self.send(200, '{"status":"ok"}', "application/json",
+                             headers=(("X-Cafe-Deploy-Gate", DEPLOY_GATE_VERSION),))
         path, _, query = self.path.partition("?")
         if path != "/":
             return self.send(404, "Not found.")
@@ -1631,8 +1931,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Invalid device poll.")
             if v2 and len(set(data["allowed"])) != len(data["allowed"]):
                 raise ValueError("Duplicate capabilities.")
+            hints = self.headers.get_all("X-Cafe-Play-Blocker", [])
+            hint = hints[0] if v2 and len(hints) == 1 and hints[0] in PLAY_HINTS else None
             payload = {"job": remote.poll(data["ready"], data["allowed"], v2=v2,
-                                         about=agent_about_headers(self.headers))}
+                                         about=agent_about_headers(self.headers), play_hint=hint)}
+            if v2 and payload["job"] is not None:
+                payload["timing_v1"] = True
             last_wake = remote.last_wake()
             if last_wake is not None:
                 payload["last_wake"] = last_wake
@@ -1642,14 +1946,21 @@ class Handler(BaseHTTPRequestHandler):
                     or ("detail" in data and not isinstance(data["detail"], str))):
                 raise ValueError("Invalid Do All progress.")
             payload = {"stop": remote.do_all_progress(data["id"], data["stage"], data.get("detail")),
-                       "do_all_reason_v1": True, "do_all_detail_v1": True}
+                       "do_all_reason_v1": True, "do_all_detail_v1": True, "do_all_outcomes_v1": True}
         elif self.path in ("/device/result", "/device/v2/result"):
             v2 = self.path == "/device/v2/result"
             keys = set(data)
-            if ((keys != {"id", "result"} and not (v2 and keys == {"id", "result", "reason"}))
-                    or not all(isinstance(v, str) for v in data.values())):
+            allowed = {"id", "result", "reason", "steps", "timing"} if v2 else {"id", "result"}
+            if (not {"id", "result"} <= keys <= allowed
+                    or not all(isinstance(data[k], str) for k in keys - {"timing"})):
                 raise ValueError("Invalid device result.")
-            remote.result(data["id"], data["result"], v2=v2, reason=data.get("reason"))
+            timing = data.get("timing")
+            if "timing" in keys and (not isinstance(timing, dict)
+                    or set(timing) != {"preflight_ms", "worker_ms"}
+                    or any(type(value) is not int or not 0 <= value <= 600000 for value in timing.values())):
+                raise ValueError("Invalid device result timing.")
+            remote.result(data["id"], data["result"], v2=v2, reason=data.get("reason"),
+                          steps=data.get("steps"), timing=timing)
             payload = {"ok": True}
         elif self.path == "/device/revoke" and not data:
             remote.revoke()
@@ -1710,7 +2021,8 @@ class Handler(BaseHTTPRequestHandler):
             if route != "/action":
                 if action:
                     raise ValueError("Invalid form action.")
-                remote.once(request_id)
+                if route != "/wake":
+                    remote.once(request_id)
             if route == "/pair":
                 self.page("Copy this one-time pairing secret now. Any old pairing has been revoked.",
                           remote.pair(), view="settings")
@@ -1718,11 +2030,15 @@ class Handler(BaseHTTPRequestHandler):
                 remote.revoke()
                 self.redirect("/?view=settings")
             elif route == "/wake":
-                remote.mark_wake()
+                remote.mark_wake(request_id)
                 finish("/", receipt=f'wake:{remote.last_wake()["at"]}')
             elif route == "/action":
                 remote.queue(action, request_id)
                 finish("/?view=activity")
+        except UpdatingDashboard as exc:
+            if inline:
+                return self.send(503, json.dumps({"ok": False, "error": str(exc)}), "application/json")
+            self.page(str(exc), status=503, view=view)
         except (ValueError, OSError) as exc:
             status = 400 if isinstance(exc, ValueError) else 502
             error = (str(exc) if status == 400 else

@@ -32,7 +32,7 @@ This release does not install a Windows service or execute any action before sig
 
 ## Automatic updates
 
-Once the dashboard is running and its private health check passes, install the fixed updater and its two user units from a reviewed commit (run from the repository root). Keep the already-installed dashboard and its private environment file:
+Once a gate-aware dashboard is running and its private health check passes, install the fixed updater and its two user units from the same reviewed commit (run from the repository root). The loopback owner-only `/healthz` must advertise the `X-Cafe-Deploy-Gate: 1` response header. On an existing installation, let the existing timer install the gate-aware dashboard first, verify that header, and wait for the previous deploy service to finish before replacing the updater. Resolve any pending legacy recovery with the previous updater before switching. Keep the already-installed dashboard and its private environment file:
 
 ```sh
 install -d -m 0700 "$HOME/.local/lib/cafe-home-remote" "$HOME/.config/systemd/user"
@@ -45,7 +45,7 @@ systemctl --user enable --now cafe-home-remote-deploy.timer
 
 This runs as the dashboard's existing non-root user. Its home directory and GitHub HTTPS access must be available, and that user's systemd manager must already keep the dashboard running when logged out. No GitHub token, sudo rule, inbound webhook, or self-hosted runner change is needed. Manage write and merge access to `main` as production access.
 
-The timer checks GitHub `main` about every two minutes. Only changed `home-remote/dashboard.py` bytes are installed, after their matching tests pass. An active control job defers an update. The owner-only loopback health probe must pass after restart; on failure the updater restores the previous code and checks it again. It will not retry the same failed revision unless an administrator clears the journaled failure marker at `~/.local/state/cafe-home-remote/deploy/failed-revision`. A change to the installed updater or service/timer files requires a deliberate reinstall; the timer does not update itself. Future changes that alter the database schema must preserve backward compatibility or be deployed as an explicit migration.
+The timer checks GitHub `main` about every two minutes. Only changed `home-remote/dashboard.py` bytes are installed, after their matching tests pass. While checking for active work and restarting, the updater briefly pauses new action and wake requests. Existing job claims, progress, and results can still be handled. A pending job or live wake check defers the update to the next timer run instead of holding the dashboard closed. If the updater exits or is interrupted, the kernel releases the lock; leave the empty `.deploy-gate` companion file next to the database in place. The fixed updater will not replace a dashboard that does not advertise gate support. The owner-only loopback health probe must pass after restart; on failure the updater restores the previous code and checks it again. It will not retry the same failed revision unless an administrator clears the journaled failure marker at `~/.local/state/cafe-home-remote/deploy/failed-revision`. A change to the installed updater or service/timer files requires a deliberate reinstall; the timer does not update itself. Future changes that alter the database schema must preserve backward compatibility or be deployed as an explicit migration.
 
 For verification and troubleshooting:
 
