@@ -828,6 +828,11 @@ def admitted(method):
     return run
 
 
+STARTER_HEARTBEAT_TTL = 10
+STARTER_REQUEST_TTL = 8
+STARTER_CONFIRM_TTL = 30
+
+
 class Remote:
     def __init__(self, db, wake, clock=time.time, confirmation=None, revision_source=published_profile_revision):
         self.db = sqlite3.connect(db)
@@ -842,6 +847,11 @@ class Remote:
             id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL,
             deadline REAL NOT NULL, seen REAL, ready INTEGER NOT NULL DEFAULT 0,
             enrolled INTEGER NOT NULL DEFAULT 0, allowed TEXT NOT NULL DEFAULT '[]');
+          CREATE TABLE IF NOT EXISTS device_starter (
+            id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL,
+            heartbeat REAL, ready INTEGER NOT NULL DEFAULT 0,
+            request_id TEXT, requested REAL,
+            state TEXT CHECK(state IN ('queued','claimed','canceled','observed')));
           CREATE TABLE IF NOT EXISTS job (
             id TEXT PRIMARY KEY, action TEXT NOT NULL, made REAL NOT NULL,
             state TEXT NOT NULL, expires REAL NOT NULL);
@@ -893,6 +903,7 @@ class Remote:
         with self.db:
             self.db.execute("UPDATE job SET state='interrupted' WHERE state IN ('queued','claimed')")
             self.db.execute("UPDATE device SET ready=0")
+            self.db.execute("UPDATE device_starter SET heartbeat=NULL,ready=0,state='canceled'")
             self.db.execute("DELETE FROM device_play")
             self.db.execute("DELETE FROM device_play_hint")
             # A process restart cannot resume an in-memory probe.
@@ -932,6 +943,7 @@ class Remote:
             self.confirmation.cancel()
         with self.db:
             self.db.execute("DELETE FROM device")
+            self.db.execute("DELETE FROM device_starter")
             self.db.execute("DELETE FROM job_result_receipt")
             self.db.execute("DELETE FROM device_play")
             self.db.execute("DELETE FROM device_play_hint")
@@ -956,6 +968,89 @@ class Remote:
             self.db.execute("UPDATE device SET digest=?, deadline=?, enrolled=1 WHERE id=1 AND enrolled=0",
                             (fingerprint(token), self.clock() + 90 * 86400))
         return token
+
+    @staticmethod
+    def starter_fingerprint(token, pairing_digest):
+        # Invalidate the starter if an older dashboard version replaces the full pairing.
+        # No full-agent plaintext secret is copied to the starter store.
+        return fingerprint("cafe-starter-v1:" + pairing_digest + ":" + token)
+
+    def enroll_starter(self):
+        # Local explicit opt-in is authenticated with the existing full-agent secret.
+        # The resulting credential never passes the ordinary device endpoint gate.
+        token = secrets.token_urlsafe(32)
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO device_starter(id,digest) VALUES(1,?)",
+                            (self.starter_fingerprint(token, self.device()[0]),))
+        return token
+
+    def starter_authorized(self, token):
+        device = self.device()
+        row = self.db.execute("SELECT digest FROM device_starter WHERE id=1").fetchone()
+        return bool(device and device[4] and device[1] > self.clock() and row
+                    and re.fullmatch(r"[A-Za-z0-9_-]{43}", token)
+                    and hmac.compare_digest(row[0], self.starter_fingerprint(token, device[0])))
+
+    def revoke_starter(self):
+        with self.db:
+            self.db.execute("DELETE FROM device_starter")
+
+    def full_agent_online(self):
+        d = self.device()
+        return bool(d and d[4] and d[1] > self.clock()
+                    and d[2] is not None and 0 <= self.clock() - d[2] <= 15)
+
+    def starter_status(self):
+        now = self.clock()
+        row = self.db.execute(
+            "SELECT heartbeat,ready,requested,state FROM device_starter WHERE id=1"
+        ).fetchone()
+        if self.full_agent_online():
+            return False, "Agent is online."
+        d = self.device()
+        if (not d or not d[4] or d[1] <= now or not row):
+            return False, "On Windows, open Home PC Remote Control and choose Start agent."
+        heartbeat, ready, requested, state = row
+        fresh = heartbeat is not None and 0 <= now - heartbeat <= STARTER_HEARTBEAT_TTL
+        recent = requested is not None and 0 <= now - requested <= STARTER_CONFIRM_TTL
+        if recent and (state == "claimed" or
+                       (state == "queued" and fresh and ready and now - requested <= STARTER_REQUEST_TTL)):
+            return False, "Request sent. Waiting for the full Home Agent to check in."
+        if self.busy() or not fresh or not ready:
+            note = ("Start not confirmed. " if recent else "")
+            return False, note + "The starter is unavailable. On Windows, choose Start agent in Home PC Remote Control."
+        return True, ("Start not confirmed. You can retry." if recent else "Start the opted-in Home Agent.")
+
+    @admitted
+    def request_starter(self):
+        available, detail = self.starter_status()
+        if not available:
+            raise ValueError(detail)
+        with self.db:
+            self.db.execute(
+                "UPDATE device_starter SET request_id=?,requested=?,state='queued' WHERE id=1",
+                (secrets.token_urlsafe(32), self.clock()),
+            )
+
+    def starter_poll(self, ready):
+        now = self.clock()
+        row = self.db.execute(
+            "SELECT heartbeat,ready,request_id,requested,state FROM device_starter WHERE id=1"
+        ).fetchone()
+        old_heartbeat, old_ready, request_id, requested, state = row
+        warm = old_ready and old_heartbeat is not None and 0 <= now - old_heartbeat <= STARTER_HEARTBEAT_TTL
+        blocked = not ready or self.full_agent_online() or self.busy()
+        delivery = None
+        with self.db:
+            self.db.execute("UPDATE device_starter SET heartbeat=?,ready=? WHERE id=1",
+                            (now, ready and not blocked))
+            if state == "queued":
+                if not warm or blocked or requested is None or not 0 <= now - requested <= STARTER_REQUEST_TTL:
+                    self.db.execute("UPDATE device_starter SET state='canceled' WHERE id=1")
+                else:
+                    self.db.execute("UPDATE device_starter SET state='claimed' WHERE id=1")
+                    delivery = request_id
+        return delivery
 
     def allowed_actions(self):
         device = self.device()
@@ -1189,6 +1284,8 @@ class Remote:
             basic = [action for action in allowed if action in ACTIONS]
             self.db.execute("UPDATE device SET seen=?,ready=?,deadline=?,allowed=? WHERE id=1",
                             (self.clock(), ready, self.clock() + 90 * 86400, json.dumps(basic)))
+            self.db.execute("UPDATE device_starter SET ready=0,state='observed' "
+                            "WHERE ready=1 OR state IN ('queued','claimed')")
             build, release, paused = about
             if build or (paused and not ready):
                 self.db.execute("INSERT OR REPLACE INTO device_about VALUES(1,?,?,?)",
@@ -1672,7 +1769,8 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
         or (wake_age is not None and wake_age < 20)
         or (waiting_wake and data["seen"] < wake["at"] and wake["status"] in ("checking", "reachable"))
     )
-    refresh_seconds = 2 if busy else 4 if waiting_wake else 12
+    can_start_agent, starter_note = remote.starter_status() if view == "home" else (False, "")
+    refresh_seconds = 2 if busy or starter_note.startswith("Request sent.") else 4 if waiting_wake else 12
     refresh = '<script src="/home-remote.js" defer></script>' if not token and not confirm else ""
     fresh = data["agent"] in ("Ready", "Connected · not ready")
     build, agent_release, paused = remote.agent_about() if data["enrolled"] else (None, None, False)
@@ -1804,12 +1902,14 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     if view == "home":
         power = ('<p class="pc-ready">PC ready</p>' if ready else
                  control_form("wake", "Power on", inactive=wake_disabled, reason=power_reason(), inline=True))
+        starter = control_form("start-agent", "Start Home Agent", inactive=not can_start_agent,
+                               reason=starter_note)
         quick = "".join(quick_button(action) for action in pins)
         remainder = "".join(quick_button(action) for action in PINNABLE if action not in pins)
         main = f"""<div id="home-status" data-live>
           <div class="hero"><p class="eyebrow">Gaming PC · live status</p><div role="status">
           <h2 data-home-headline>{esc(headline)}</h2><p class="muted" data-home-hint>{esc(home_hint)}</p></div></div></div>
-          <section class="card" id="home-power" aria-label="PC power" data-live><div class="actions">{power}</div>{status_slot("wake")}</section>
+          <section class="card" id="home-power" aria-label="PC power" data-live><div class="actions">{power}{starter}</div>{status_slot("wake")}</section>
           <section class="card section" id="home-controls" data-live><div class="top"><h2>Pinned controls</h2>
           <a href="/?view=settings#quick-controls">Edit shortcuts</a></div>
           {('<div class="actions quick-grid">' + quick + '</div>') if quick else '<p class="muted">No shortcuts pinned.</p>'}
@@ -2048,7 +2148,15 @@ class Handler(BaseHTTPRequestHandler):
     def device_request(self):
         auth = self.headers.get("Authorization", "")
         enrollment = self.path == "/device/enroll"
-        if not auth.startswith("Bearer ") or not self.server.remote.authorized(auth[7:], enrollment):
+        remote = self.server.remote
+        token = auth[7:] if auth.startswith("Bearer ") else ""
+        if self.path == "/device/starter/poll":
+            authorized = remote.starter_authorized(token)
+        elif self.path == "/device/starter/revoke":
+            authorized = remote.starter_authorized(token) or remote.authorized(token)
+        else:
+            authorized = remote.authorized(token, enrollment)
+        if not authorized:
             self.send(401, "Device pairing is invalid.")
             return
         if self.headers.get_content_type() != "application/json":
@@ -2056,9 +2164,15 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(self.read_body())
         if not isinstance(data, dict):
             raise ValueError("Invalid request body.")
-        remote = self.server.remote
         if enrollment and not data:
             payload = {"token": remote.enroll()}
+        elif self.path == "/device/starter/enroll" and set(data) == {"opt_in"} and data["opt_in"] is True:
+            payload = {"token": remote.enroll_starter()}
+        elif self.path == "/device/starter/poll" and set(data) == {"ready"} and type(data["ready"]) is bool:
+            payload = {"start": remote.starter_poll(data["ready"])}
+        elif self.path == "/device/starter/revoke" and not data:
+            remote.revoke_starter()
+            payload = {"ok": True}
         elif self.path in ("/device/poll", "/device/v2/poll"):
             v2 = self.path == "/device/v2/poll"
             names = V2_ACTIONS if v2 else ACTIONS
@@ -2119,7 +2233,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(403, "Owner access and same-origin request required.")
             return
         route = self.path
-        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action", "/session-action", "/do-all-stop", "/preferences"):
+        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action", "/session-action", "/do-all-stop", "/preferences", "/start-agent"):
             return self.send(404, "Not found.")
         view = "settings" if route in ("/pair", "/revoke", "/preferences") else "play" if route in ("/play-action", "/session-action") else "home"
         inline = (route in ("/action", "/play-action", "/session-action", "/wake", "/do-all-stop")
@@ -2176,6 +2290,9 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/wake":
                 remote.mark_wake(request_id)
                 finish("/", receipt=f'wake:{remote.last_wake()["at"]}')
+            elif route == "/start-agent":
+                remote.request_starter()
+                finish("/")
             elif route == "/action":
                 remote.queue(action, request_id)
                 finish("/?view=activity")
