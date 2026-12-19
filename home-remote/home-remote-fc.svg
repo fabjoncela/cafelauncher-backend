@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>FC monogram for Cafe Home Remote</title>
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#182841" />
+      <stop offset="1" stop-color="#0C1423" />
+    </linearGradient>
+  </defs>
+  <path fill="url(#plate)" d="M0 0h512v512H0z" />
+  <path fill="#1B304C" d="M395 0h117v116zM0 398l115 114H0z" />
+  <path fill="#67F5BF" d="M108 162h138l-9 39h-90l-8 39h75l-9 38h-75l-14 70H70z" />
+  <path fill="#F6FAFF" d="M303 162h99l36 36-6 27h-44l3-13-10-10h-61l-26 23-13 58 22 25h64l11-10 3-13h44l-9 39-27 24H283l-49-53 19-86z" />
+</svg>
