@@ -611,6 +611,49 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.form("/start-agent", id="e" * 32)[0], 400)
         beat()  # staleness must not replay the request
 
+    def test_unexpired_ordinary_leases_block_owner_start_and_cancel_unclaimed_delivery(self):
+        now = 2000.0
+        for job_state in ("queued", "claimed"):
+            for phase in ("owner submission", "starter delivery"):
+                with self.subTest(job_state=job_state, phase=phase):
+                    remote = Remote(":memory:", lambda: None, lambda: now)
+                    try:
+                        remote.pair()
+                        remote.enroll()
+                        remote.enroll_starter()
+                        self.assertIsNone(remote.starter_poll(True))
+                        self.assertFalse(remote.full_agent_online())
+                        self.assertTrue(remote.starter_status()[0])
+                        if phase == "starter delivery":
+                            remote.request_starter()
+                            self.assertIn("Request sent.", remote.starter_status()[1])
+
+                        # Isolate the ordinary lease check from the full-agent heartbeat:
+                        # seed exactly the normal job schema/lease that may outlive one.
+                        with remote.db:
+                            remote.db.execute("INSERT INTO job VALUES(?,?,?,?,?)",
+                                              ("d" * 32, "detect-pc", now - 2, job_state, now + 1))
+                        self.assertTrue(remote.busy())
+                        if phase == "owner submission":
+                            self.assertFalse(remote.starter_status()[0])
+                            with self.assertRaises(ValueError):
+                                remote.request_starter()
+                        else:
+                            self.assertIsNone(remote.starter_poll(True))
+                            self.assertNotIn("Request sent.", remote.starter_status()[1])
+
+                        # The exact lease boundary is no longer busy. Delivery stays
+                        # canceled even after a new ready heartbeat restores eligibility.
+                        with remote.db:
+                            remote.db.execute("UPDATE job SET expires=?", (now,))
+                        self.assertFalse(remote.busy())
+                        self.assertIsNone(remote.starter_poll(True))
+                        self.assertTrue(remote.starter_status()[0])
+                        remote.request_starter()
+                        self.assertRegex(remote.starter_poll(True), r"^[A-Za-z0-9_-]{43}$")
+                    finally:
+                        remote.db.close()
+
     def test_starter_credential_does_not_survive_a_legacy_pairing_replacement(self):
         remote = Remote(":memory:", lambda: None)
         self.addCleanup(remote.db.close)
