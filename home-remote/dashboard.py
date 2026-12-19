@@ -255,7 +255,7 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
   let timer, controller, failures = 0;
   let interval = 1000 * Number(document.body.dataset.refresh || 12);
   const route = location.pathname + location.search;
-  const inlineRoutes = new Set(["/action", "/play-action", "/wake", "/do-all-stop"]);
+  const inlineRoutes = new Set(["/action", "/play-action", "/session-action", "/wake", "/do-all-stop"]);
   const feedback = new Map();
   let submitting = false;
   // Page-local observations use only the browser's monotonic clock.
@@ -358,6 +358,9 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
       // An uncertain request isn't submitted again from this control; a later
       // refresh can still reconcile it against the same ID in Activity.
       if ((item.done || item.text === "Queued." || (wake && item.id)) && !stop) {
+        if (key === "end-cs2" && item.text === "Queued.") {
+          form.closest("details")?.removeAttribute("open");
+        }
         const field = form.querySelector('input[name="id"]');
         if (field && field.value === id) field.value = nextRequestId();
       }
@@ -473,6 +476,10 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
           for (const option of select.options) option.toggleAttribute("selected", option.value === current);
         }
         if (panel.matches("details[open]")) incoming.setAttribute("open", "");
+        if (panel.id === "session-force-control" && panel.querySelector("details[open]") &&
+            panel.querySelector('[name="close_id"]')?.value === incoming.querySelector('[name="close_id"]')?.value) {
+          incoming.querySelector("details")?.setAttribute("open", "");
+        }
         if (panel.querySelector(".more-controls[open]")) incoming.querySelector(".more-controls")?.setAttribute("open", "");
         panel.replaceWith(document.importNode(incoming, true));
       }
@@ -517,6 +524,24 @@ PLAY_ACTIONS = {
     "logfc": "logFc",
     "rdyrepeek": "rdyrepeek",
 }
+SESSION_ACTIONS = {"close-cs2": "Close CS2", "end-cs2": "End CS2 task"}
+SESSION_OUTCOMES = {
+    "cs2_closed": ("CS2 closed", "Windows confirmed that CS2 closed normally. Cafe did not act on Steam or FACEIT."),
+    "cs2_already_closed": ("Already closed", "Windows found no running CS2 in the agent's session."),
+    "cs2_close_unconfirmed": ("CS2 didn’t close", "Windows could not confirm a normal exit. Cafe did not force the game to close."),
+    "cs2_ended": ("CS2 task ended", "Windows confirmed that the selected CS2 task exited. Steam and FACEIT were not targeted."),
+    "cs2_target_changed": ("CS2 instance unavailable", "The verified CS2 instance is no longer available. Cafe did not end a replacement."),
+    "cs2_target_unverified": ("CS2 could not be verified", "Windows could not verify a single CS2 installation and process. Check it locally."),
+    "cs2_access_denied": ("Windows denied access", "Cafe stopped without elevating or targeting another process."),
+}
+_SESSION_SHARED = {"cs2_target_unverified", "cs2_access_denied", "not_ready", "failed"}
+SESSION_RESULTS = {
+    "close-cs2": _SESSION_SHARED | {"cs2_closed", "cs2_already_closed", "cs2_close_unconfirmed"},
+    "end-cs2": _SESSION_SHARED | {"cs2_ended", "cs2_target_changed", "interrupted"},
+}
+SESSION_FORCE_SECONDS = 60
+SESSION_CLOSE_COOLDOWN = 12
+
 PLAY_RESULTS = {"completed", "partial", "skipped", "interrupted", "blocked_cs2", "not_ready", "failed"}
 STEAM_BLOCKERS = {
     "steam_sign_in": "Steam is open but no signed-in session was found. Finish signing in on Windows.",
@@ -559,7 +584,7 @@ def play_blocker_text(action, code):
     return "Play availability was not reported. Check the Windows desktop, launcher version, and permissions."
 
 DO_ALL_STAGES = ("Checking Steam", "Verifying FACEIT session", "Applying profile", "Applying game graphics", "Starting CS2")
-V2_ACTIONS = ACTIONS.keys() | PLAY_ACTIONS.keys()
+V2_ACTIONS = ACTIONS.keys() | PLAY_ACTIONS.keys() | SESSION_ACTIONS.keys()
 DO_ALL_DETAILS = {
     "opening_steam": (0, "Opening Steam", "Cafe is asking Windows to start Steam."),
     "steam_started": (0, "Waiting for Steam sign-in", "Steam launch was requested. If Steam shows a sign-in prompt, finish it on Windows."),
@@ -827,6 +852,10 @@ class Remote:
             BEGIN DELETE FROM job_result_receipt WHERE id=OLD.id; END;
           CREATE TABLE IF NOT EXISTS job_play (
             id TEXT PRIMARY KEY, profile TEXT, revision INTEGER);
+          CREATE TABLE IF NOT EXISTS job_session_force (
+            id TEXT PRIMARY KEY, close_id TEXT NOT NULL UNIQUE);
+          CREATE TRIGGER IF NOT EXISTS prune_job_session_force AFTER DELETE ON job
+            BEGIN DELETE FROM job_session_force WHERE id=OLD.id; END;
           CREATE TABLE IF NOT EXISTS job_do_all (
             id TEXT PRIMARY KEY, stage INTEGER NOT NULL DEFAULT 0,
             cancel INTEGER NOT NULL DEFAULT 0);
@@ -1092,6 +1121,65 @@ class Remote:
             if action == "do-all":
                 self.db.execute("INSERT INTO job_do_all(id) VALUES(?)", (job_id,))
 
+    def session_force_candidate(self, *, submitted=None):
+        # Source is a receipt from the latest normal close on this pairing.
+        # No process name, PID, or executable path crosses the network.
+        device = self.device()
+        if not device:
+            return None
+        row = self.db.execute(
+            "SELECT j.id,r.pairing,t.recorded,j.state FROM job j "
+            "LEFT JOIN job_result_receipt r ON r.id=j.id LEFT JOIN job_timing t ON t.id=j.id "
+            "WHERE j.action='close-cs2' ORDER BY j.made DESC,j.rowid DESC LIMIT 1"
+        ).fetchone()
+        if (row is None or row[3] != "cs2_close_unconfirmed" or row[1] != device[0]
+                or row[2] is None or not 0 <= self.clock() - row[2] < SESSION_FORCE_SECONDS):
+            return None
+        used = self.db.execute("SELECT id FROM job_session_force WHERE close_id=?", (row[0],)).fetchone()
+        return row[0] if not used or used[0] == submitted else None
+
+    @admitted
+    def queue_session(self, action, job_id, close_id=None):
+        self.cleanup()
+        if action not in SESSION_ACTIONS or not PLAY_JOB_ID.fullmatch(job_id):
+            raise ValueError("Invalid session action.")
+        if action == "end-cs2":
+            if not close_id or not PLAY_JOB_ID.fullmatch(close_id):
+                raise ValueError("Confirm the specific CS2 task first.")
+        elif close_id is not None:
+            raise ValueError("Unexpected task confirmation.")
+
+        prior = self.db.execute("SELECT j.action,f.close_id FROM job j "
+                                "LEFT JOIN job_session_force f ON f.id=j.id WHERE j.id=?", (job_id,)).fetchone()
+        if prior:
+            if prior != (action, close_id):
+                raise ValueError("Request already used.")
+            return
+        if self.status() != "Cafe ready":
+            raise ValueError("The Windows agent is not ready. Nothing was queued.")
+        seen = self.device()[2]
+        if seen is None or not 0 <= self.clock() - seen <= 15:
+            raise ValueError("Wait for a fresh Home Agent check-in.")
+        allowed = set(self.allowed_play() or ())
+        if action not in allowed or (action == "end-cs2" and "close-cs2" not in allowed):
+            raise ValueError("Unlock Windows and allow this action in Home PC Remote Control.")
+        if self.busy():
+            raise ValueError("Wait for the pending action.")
+        if action == "end-cs2" and self.session_force_candidate() != close_id:
+            raise ValueError("This confirmation is no longer valid. Check CS2 on Windows or try Close CS2 first.")
+        now = self.clock()
+        if action == "close-cs2" and self.db.execute(
+            "SELECT 1 FROM job WHERE action='close-cs2' AND made>? LIMIT 1", (now - SESSION_CLOSE_COOLDOWN,)
+        ).fetchone():
+            raise ValueError("A close was just requested. Check its result before trying again.")
+        with self.db:
+            self.db.execute("DELETE FROM used_form WHERE used<?", (now - 86400,))
+            if not self.db.execute("INSERT OR IGNORE INTO used_form VALUES(?,?)", (job_id, now)).rowcount:
+                raise ValueError("This form has already been used. Refresh the dashboard.")
+            self.db.execute("INSERT INTO job VALUES(?,?,?,'queued',?)", (job_id, action, now, now + 12))
+            if action == "end-cs2":
+                self.db.execute("INSERT INTO job_session_force VALUES(?,?)", (job_id, close_id))
+
     def poll(self, ready, allowed, *, v2=False, about=(None, None, False), play_hint=None):
         self.cleanup()
         with self.db:
@@ -1108,7 +1196,7 @@ class Remote:
             else:
                 self.db.execute("DELETE FROM device_about")
             if v2:
-                play = [action for action in allowed if action in PLAY_ENABLED]
+                play = [action for action in allowed if action in PLAY_ENABLED or action in SESSION_ACTIONS]
                 if "do-all" in play and not DO_ALL_REQUIRED <= set(play):
                     play.remove("do-all")
                 self.db.execute("INSERT OR REPLACE INTO device_play VALUES(1,?)", (json.dumps(play),))
@@ -1131,9 +1219,17 @@ class Remote:
                 return None
             job_id, action, context_id, profile, revision = job
             advanced = action in PLAY_ACTIONS
+            session = action in SESSION_ACTIONS
+            close_id = None
+            if action == "end-cs2":
+                source = self.db.execute("SELECT close_id FROM job_session_force WHERE id=?", (job_id,)).fetchone()
+                close_id = source[0] if source else None
             if (action not in allowed
                     or (advanced and (not v2 or context_id is None or action not in PLAY_ENABLED))
-                    or (not advanced and action not in ACTIONS)):
+                    or (session and not v2)
+                    or (action == "end-cs2" and ("close-cs2" not in allowed or not close_id
+                                                or self.session_force_candidate(submitted=job_id) != close_id))
+                    or (not advanced and not session and action not in ACTIONS)):
                 self.db.execute("UPDATE job SET state='canceled' WHERE id=?", (job_id,))
                 return None
             lease = PLAY_CLAIM_TTL.get(action, 180) if advanced else 60
@@ -1144,6 +1240,8 @@ class Remote:
             payload = {"id": job_id, "action": action}
             if v2:
                 payload.update(profile=profile, revision=revision)
+                if close_id is not None:
+                    payload["close_id"] = close_id
             return payload
 
     def do_all_progress(self, job_id, stage, detail=None):
@@ -1221,8 +1319,11 @@ class Remote:
         device = self.device()
         if row is None or device is None or not device[4] or device[1] <= now:
             raise ValueError("Request is no longer active.")
-        advanced = row[0] in PLAY_ACTIONS
-        if ((advanced and not v2) or result not in (PLAY_RESULTS if advanced else RESULTS)):
+        action = row[0]
+        advanced = action in PLAY_ACTIONS
+        session = action in SESSION_ACTIONS
+        valid_results = SESSION_RESULTS[action] if session else PLAY_RESULTS if advanced else RESULTS
+        if (((advanced or session) and not v2) or result not in valid_results):
             raise ValueError("Invalid result.")
         if reason is not None and (not v2 or row[0] != "do-all" or
                                    not isinstance(reason, str) or reason not in DO_ALL_REASONS):
@@ -1317,6 +1418,7 @@ PREVIEW_JOB_STATES = {
     "not_ready": "Agent not ready", "blocked_cs2": "Blocked while CS2 is running",
     "failed": "Failed", "completed": "Completed", "partial": "Partially completed",
     "skipped": "Skipped on Windows",
+    **{code: outcome[0] for code, outcome in SESSION_OUTCOMES.items()},
 }
 
 
@@ -1330,6 +1432,8 @@ def describe_job(action, state, stage, reason, detail, steam, steps=None):
             diagnostics.append(f"Last report: {DO_ALL_DETAILS[detail][1]}")
     if state in {"expired", "canceled"}:
         return "Cafe did not start this request.", diagnostics
+    if action in SESSION_ACTIONS and state in SESSION_OUTCOMES:
+        return SESSION_OUTCOMES[state][1], diagnostics
     confirmed = []
     if action == "do-all" and steps in ("0", "1", "2", "3", "4", "5", "6", "7"):
         confirmed = [label for bit, label in ((1, "Profile applied."), (2, "Game graphics applied."),
@@ -1417,7 +1521,7 @@ def preview_snapshot(remote):
     ):
         if expires <= now and state in ("queued", "claimed"):
             state = "expired" if state == "queued" else "unknown_result"
-        label = ACTIONS.get(action, PLAY_ACTIONS.get(action, "Desktop action"))
+        label = ACTIONS.get(action, PLAY_ACTIONS.get(action, SESSION_ACTIONS.get(action, "Desktop action")))
         if action in PLAY_ACTIONS and profile in PLAY_PROFILES and type(revision) is int:
             label = f"{label} - {profile}, revision {revision}"
         outcome = PREVIEW_JOB_STATES.get(state, "Status unavailable")
@@ -1486,7 +1590,7 @@ def render_active_job(active, fresh, now):
         return '<div id="live-job" data-live></div>'
     job_id, action, state, profile, stage, stopping, detail, seen = active
     esc = html.escape
-    title = ACTIONS.get(action, PLAY_ACTIONS.get(action, "Desktop action"))
+    title = ACTIONS.get(action, PLAY_ACTIONS.get(action, SESSION_ACTIONS.get(action, "Desktop action")))
     if profile in PLAY_PROFILES:
         title += f" · {profile}"
     stage = stage if type(stage) is int and 0 <= stage < len(DO_ALL_STAGES) else 0
@@ -1600,6 +1704,11 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
                 return "Update the Home Agent on Windows to use Play controls."
             if action not in capabilities or (action == "do-all" and not DO_ALL_REQUIRED <= capabilities):
                 return play_blocker_text(action, play_hint)
+        elif action in SESSION_ACTIONS:
+            permitted = set(play_advert or ())
+            needed = {"close-cs2", "end-cs2"} if action == "end-cs2" else {"close-cs2"}
+            if not needed <= permitted:
+                return "Update the Home Agent, unlock Windows, and allow this action in Home PC Remote Control."
         elif action not in allowed:
             return "Enable this action in Home PC Remote Control on Windows."
         return ""
@@ -1729,6 +1838,34 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
         if busy or not ready or play_advert is None:
             hint = desktop_reason("do-all")
         buttons = "".join(play_button(action) for action in ("apply-profile", "apply-graphics", "play-exec", "do-all"))
+        close_reason = desktop_reason("close-cs2")
+        force_reason = desktop_reason("end-cs2")
+        force_candidate = remote.session_force_candidate()
+        force_id = force_candidate if not force_reason else None
+        def session_form(action, reason="", confirmation_id=None):
+            label = "Confirm end CS2 task" if confirmation_id else SESSION_ACTIONS[action]
+            desc = f' aria-describedby="{action}-why"' if reason else ""
+            extra = (f'<input type="hidden" name="close_id" value="{esc(confirmation_id)}">'
+                     if confirmation_id else "")
+            why = f'<p id="{action}-why" class="control-why">{esc(reason)}</p>' if reason else ""
+            return (f'<form method="post" action="/session-action">'
+                    f'<input type="hidden" name="id" value="{secrets.token_urlsafe(32)}">{extra}'
+                    f'<button type="submit" name="action" value="{action}" data-inline-action="{action}"'
+                    f'{desc}{" disabled" if reason else ""}>{label}</button></form>{why}')
+        force_details = (
+            '<details class="section"><summary>End CS2 task</summary>'
+            '<p class="time-note">CS2 did not close normally. Ending the task can disconnect you from a match '
+            'and lose unsaved changes. This only applies to the same CS2 instance.</p>'
+            + session_form("end-cs2", confirmation_id=force_id) + "</details>" if force_id else "")
+        if force_candidate and force_reason and not busy:
+            force_details = f'<p class="control-why">End CS2 task is unavailable. {esc(force_reason)}</p>'
+        session_controls = f"""<section class="card section"><h2>Session controls</h2>
+          <p class="muted">These controls act on your paired Windows PC, not this phone.</p>
+          <div id="session-close-control" data-live>{session_form("close-cs2", close_reason)}{status_slot("close-cs2")}</div>
+          <div id="session-force-control" data-live>{force_details}{status_slot("end-cs2")}</div>
+          <div class="section"><button type="button" aria-describedby="faceit-signout-why" disabled>Sign out of FACEIT Anti-Cheat</button>
+          <p id="faceit-signout-why" class="control-why">Not enabled. The installed client's sign-out control and result must be verified first.</p></div>
+          </section>"""
         main = f"""<section class="card section" id="play-controls" data-live><h2>Profile actions</h2><p class="muted">{esc(hint)}</p>
           <form method="post" action="/play-action" id="play-profile" class="section">
             <input type="hidden" name="id" value="{secrets.token_urlsafe(32)}">
@@ -1745,7 +1882,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
                 <button type="submit" name="action" value="rdyrepeek" data-inline-action="rdyrepeek"{" disabled aria-describedby=play-rdyrepeek-why" if repeek_reason else ""}>rdyrepeek</button>{status_slot("rdyrepeek")}
                 {f'<p id="play-rdyrepeek-why" class="control-why">{esc(repeek_reason)}</p>' if repeek_reason else ""}
               </form>
-            </div></details>"""
+            </div></details>{session_controls}"""
     else:
         label = ("Paired PC" if data["enrolled"] else "Pairing pending") if data["paired"] else "No active pairing"
         pairing = ""
@@ -1935,8 +2072,10 @@ class Handler(BaseHTTPRequestHandler):
             hint = hints[0] if v2 and len(hints) == 1 and hints[0] in PLAY_HINTS else None
             payload = {"job": remote.poll(data["ready"], data["allowed"], v2=v2,
                                          about=agent_about_headers(self.headers), play_hint=hint)}
-            if v2 and payload["job"] is not None:
-                payload["timing_v1"] = True
+            if v2:
+                payload["session_controls_v1"] = True
+                if payload["job"] is not None:
+                    payload["timing_v1"] = True
             last_wake = remote.last_wake()
             if last_wake is not None:
                 payload["last_wake"] = last_wake
@@ -1980,10 +2119,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(403, "Owner access and same-origin request required.")
             return
         route = self.path
-        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action", "/do-all-stop", "/preferences"):
+        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action", "/session-action", "/do-all-stop", "/preferences"):
             return self.send(404, "Not found.")
-        view = "settings" if route in ("/pair", "/revoke", "/preferences") else "play" if route == "/play-action" else "home"
-        inline = (route in ("/action", "/play-action", "/wake", "/do-all-stop")
+        view = "settings" if route in ("/pair", "/revoke", "/preferences") else "play" if route in ("/play-action", "/session-action") else "home"
+        inline = (route in ("/action", "/play-action", "/session-action", "/wake", "/do-all-stop")
                   and self.headers.get("Accept") == "application/json")
 
         def finish(destination, **payload):
@@ -1994,7 +2133,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 raise ValueError("Invalid form.")
-            max_fields = 5 if route == "/preferences" else 3 if route == "/play-action" else 2
+            max_fields = 5 if route == "/preferences" else 3 if route in ("/play-action", "/session-action") else 2
             data = parse_qs(self.read_body(), keep_blank_values=True, max_num_fields=max_fields, strict_parsing=True)
             remote = self.server.remote
             if route == "/preferences":
@@ -2007,12 +2146,17 @@ class Handler(BaseHTTPRequestHandler):
             expected = {"action", "id"}
             if route == "/play-action" and data.get("action") != ["rdyrepeek"]:
                 expected.add("profile")
+            if route == "/session-action" and data.get("action") == ["end-cs2"]:
+                expected.add("close_id")
             if set(data) != expected or any(len(v) != 1 for v in data.values()):
                 raise ValueError("Invalid form.")
             action, request_id = data["action"][0], data["id"][0]
             if route == "/play-action":
                 remote.queue_play(action, request_id, data["profile"][0] if "profile" in data else None)
                 return finish("/?view=activity")
+            if route == "/session-action":
+                remote.queue_session(action, request_id, data["close_id"][0] if "close_id" in data else None)
+                return finish("/?view=play#session-close-control")
             if route == "/do-all-stop":
                 if action:
                     raise ValueError("Invalid stop action.")

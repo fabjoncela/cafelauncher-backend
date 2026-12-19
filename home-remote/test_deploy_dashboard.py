@@ -170,14 +170,15 @@ class DeployTests(unittest.TestCase):
                 seen.append(self.live.read_bytes())
                 for path, action, key in (("/action", "detect-pc", "a" * 32),
                                           ("/play-action", "rdyrepeek", "b" * 32),
-                                          ("/wake", "", "c" * 32)):
+                                          ("/wake", "", "c" * 32),
+                                          ("/session-action", "close-cs2", "d" * 43)):
                     code, reply = self.post(server, path, {"action": action, "id": key})
                     self.assertEqual(code, 503)
                     self.assertIn("Dashboard update in progress", reply["error"])
                 # Agent polling and private health never require the admission lock.
                 self.assertEqual(self.post(server, "/device/v2/poll",
                     {"ready": True, "allowed": ["detect-pc", "rdyrepeek"]}, as_device=True),
-                    (200, {"job": None}))
+                    (200, {"job": None, "session_controls_v1": True}))
                 self.assertTrue(deploy.health(server.server_port, server.owner, require_gate=True))
                 if seen[-1] == self.candidate:
                     raise deploy.DeployError("test restart failure")
