@@ -539,6 +539,118 @@ class HTTPTests(unittest.TestCase):
         secret = re.search(r"<code>([A-Za-z0-9_-]{43})</code>", page)[1]
         return json.loads(self.device("/device/enroll", {}, secret)[1])["token"]
 
+    def starter_token(self, agent):
+        status, body = self.device("/device/starter/enroll", {"opt_in": True}, agent)
+        self.assertEqual(status, 200)
+        return json.loads(body)["token"]
+
+    def test_start_agent_is_dormant_authenticated_and_claimed_only_once(self):
+        agent = self.paired_token()
+        owner = {"Tailscale-User-Login": self.server.owner}
+        start = "/start-agent"
+        poll = "/device/starter/poll"
+        enroll = "/device/starter/enroll"
+        self.assertIn('class="start-agent-button" disabled', self.http("GET", "/", headers=owner)[1])
+        self.assertEqual(self.form(start, id="z" * 32)[0], 400)
+        self.assertEqual(self.device(enroll, {}, agent)[0], 400)
+        self.assertEqual(self.device(enroll, {"opt_in": 1}, agent)[0], 400)
+        self.assertEqual(self.device(enroll, {"opt_in": True}, "x" * 43)[0], 401)
+        starter = self.starter_token(agent)
+        self.assertNotEqual(starter, agent)
+        self.assertEqual(self.device(poll, {"ready": True}, agent)[0], 401)
+        self.assertEqual(self.device("/device/v2/poll", {"ready": True, "allowed": []}, starter)[0], 401)
+        self.assertEqual(self.device("/device/revoke", {}, starter)[0], 401)
+        self.assertEqual(self.device(poll, {"ready": True, "command": "anything"}, starter)[0], 400)
+        self.assertEqual(json.loads(self.device(poll, {"ready": True}, starter)[1]), {"start": None})
+        page = self.http("GET", "/", headers=owner)[1]
+        self.assertRegex(page, r'class="start-agent-button" aria-describedby="start-agent-main-why">Start Home Agent')
+        self.assertNotIn(starter, page)
+        self.assertEqual(self.form(start, id="b" * 32, valid_origin=False)[0], 403)
+        self.assertEqual(self.http("POST", start, urlencode({"id": "b" * 32, "action": ""}), {
+            "Origin": self.server.origin, "Content-Type": "application/x-www-form-urlencoded",
+        })[0], 403)
+        self.assertEqual(self.form(start, id="b" * 32)[0], 303)
+        self.assertEqual(self.form(start, id="b" * 32)[0], 400)
+        self.assertEqual(self.form(start, id="c" * 32)[0], 400)
+        page = self.http("GET", "/", headers=owner)[1]
+        self.assertIn("Request sent.", page)
+        self.assertNotIn("Agent is online.", page)
+        claim = json.loads(self.device(poll, {"ready": True}, starter)[1])
+        self.assertEqual(set(claim), {"start"})
+        self.assertRegex(claim["start"], r"^[A-Za-z0-9_-]{43}$")
+        self.assertNotIn(claim["start"], page)
+        self.assertEqual(json.loads(self.device(poll, {"ready": True}, starter)[1]), {"start": None})
+        code, body = self.device("/device/v2/poll", {"ready": False, "allowed": []}, agent)
+        self.assertEqual(code, 200)
+        self.assertIsNone(json.loads(body)["job"])  # no ordinary desktop job
+        self.assertIn("Agent is online.", self.http("GET", "/", headers=owner)[1])
+        self.assertEqual(self.form(start, id="d" * 32)[0], 400)
+
+    def test_start_agent_expiry_staleness_and_blocker_each_discard_pending_requests(self):
+        agent = self.paired_token()
+        starter = self.starter_token(agent)
+        poll = "/device/starter/poll"
+
+        def beat(ready=True):
+            code, b = self.device(poll, {"ready": ready}, starter)
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(b), {"start": None})
+
+        beat()
+        self.assertEqual(self.form("/start-agent", id="b" * 32)[0], 303)
+        beat(False)
+        beat()
+        self.assertEqual(self.form("/start-agent", id="c" * 32)[0], 303)
+        self.now += 9  # past request expiry, but the previous heartbeat is still fresh
+        beat()
+        self.now += 6
+        self.assertEqual(self.form("/start-agent", id="d" * 32)[0], 303)
+        self.now += 5  # request is fresh, but the previous starter heartbeat went stale
+        beat()
+        self.now += 11
+        self.assertEqual(self.form("/start-agent", id="e" * 32)[0], 400)
+        beat()  # staleness must not replay the request
+
+    def test_dashboard_restart_does_not_replay_a_pending_start(self):
+        now = 2000
+        with TemporaryDirectory() as temp:
+            db = Path(temp) / "fixture.sqlite"
+            before = Remote(db, lambda: None, lambda: now)
+            try:
+                before.pair()
+                before.enroll()
+                starter = before.enroll_starter()
+                self.assertIsNone(before.starter_poll(True))
+                before.request_starter()
+                self.assertIn("Request sent.", before.starter_status()[1])
+            finally:
+                before.db.close()
+            after = Remote(db, lambda: None, lambda: now)
+            try:
+                self.assertTrue(after.starter_authorized(starter))
+                self.assertFalse(after.starter_status()[0])
+                self.assertIsNone(after.starter_poll(True))
+                self.assertTrue(after.starter_status()[0])
+            finally:
+                after.db.close()
+
+    def test_start_agent_revoke_and_repair_discard_old_credential_and_request(self):
+        agent = self.paired_token()
+        old = self.starter_token(agent)
+        poll = "/device/starter/poll"
+        self.assertEqual(self.device(poll, {"ready": True}, old)[0], 200)
+        self.assertEqual(self.form("/start-agent", id="b" * 32)[0], 303)
+        self.assertEqual(self.device("/device/starter/revoke", {}, old)[0], 200)
+        self.assertEqual(self.device(poll, {"ready": True}, old)[0], 401)
+        old = self.starter_token(agent)
+        self.assertEqual(self.device(poll, {"ready": True}, old)[0], 200)
+        self.assertEqual(self.form("/start-agent", id="c" * 32)[0], 303)
+        replaced = self.paired_token(form_id="d" * 32)
+        self.assertEqual(self.device(poll, {"ready": True}, old)[0], 401)
+        self.assertEqual(self.device("/device/starter/enroll", {"opt_in": True}, agent)[0], 401)
+        new = self.starter_token(replaced)
+        self.assertEqual(json.loads(self.device(poll, {"ready": True}, new)[1]), {"start": None})
+
     def test_play_requires_owner_local_option_and_v2_heartbeat(self):
         token = self.paired_token()
         allowed = {"ready": True, "allowed": ["open-steam", "apply-profile", "do-all"]}
