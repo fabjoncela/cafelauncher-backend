@@ -611,6 +611,19 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.form("/start-agent", id="e" * 32)[0], 400)
         beat()  # staleness must not replay the request
 
+    def test_starter_credential_does_not_survive_a_legacy_pairing_replacement(self):
+        remote = Remote(":memory:", lambda: None)
+        self.addCleanup(remote.db.close)
+        remote.pair()
+        remote.enroll()
+        starter = remote.enroll_starter()
+        self.assertTrue(remote.starter_authorized(starter))
+        # Older backends could update the device pairing without clearing the starter table.
+        with remote.db:
+            remote.db.execute("UPDATE device SET digest=? WHERE id=1", ("b" * 64,))
+        self.assertIsNotNone(remote.db.execute("SELECT 1 FROM device_starter").fetchone())
+        self.assertFalse(remote.starter_authorized(starter))
+
     def test_dashboard_restart_does_not_replay_a_pending_start(self):
         now = 2000
         with TemporaryDirectory() as temp:

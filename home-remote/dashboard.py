@@ -969,13 +969,19 @@ class Remote:
                             (fingerprint(token), self.clock() + 90 * 86400))
         return token
 
+    @staticmethod
+    def starter_fingerprint(token, pairing_digest):
+        # Invalidate the starter if an older dashboard version replaces the full pairing.
+        # No full-agent plaintext secret is copied to the starter store.
+        return fingerprint("cafe-starter-v1:" + pairing_digest + ":" + token)
+
     def enroll_starter(self):
         # Local explicit opt-in is authenticated with the existing full-agent secret.
         # The resulting credential never passes the ordinary device endpoint gate.
         token = secrets.token_urlsafe(32)
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO device_starter(id,digest) VALUES(1,?)",
-                            (fingerprint(token),))
+                            (self.starter_fingerprint(token, self.device()[0]),))
         return token
 
     def starter_authorized(self, token):
@@ -983,7 +989,7 @@ class Remote:
         row = self.db.execute("SELECT digest FROM device_starter WHERE id=1").fetchone()
         return bool(device and device[4] and device[1] > self.clock() and row
                     and re.fullmatch(r"[A-Za-z0-9_-]{43}", token)
-                    and hmac.compare_digest(row[0], fingerprint(token)))
+                    and hmac.compare_digest(row[0], self.starter_fingerprint(token, device[0])))
 
     def revoke_starter(self):
         with self.db:
