@@ -615,6 +615,51 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(page.count("Steam opened and sign-in was confirmed."), 1)
         self.assertEqual(page.count("Profile and graphics were not changed"), 1)
 
+    def test_inline_jobs_stay_on_page_and_use_activity_result_for_exact_id(self):
+        token = self.paired_token()
+        caps = ["detect-pc", "apply-profile"]
+        self.assertEqual(self.device("/device/v2/poll", {"ready": True, "allowed": caps}, token)[0], 200)
+        owner = {"Tailscale-User-Login": self.server.owner, "Origin": self.server.origin,
+                 "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
+        job_id = secrets.token_urlsafe(32)
+        data = urlencode({"action": "detect-pc", "id": job_id})
+        self.assertEqual(self.http("POST", "/action", data, {**owner, "Origin": "https://outside.test"})[0], 403)
+        code, body = self.http("POST", "/action", data, owner)
+        self.assertEqual((code, json.loads(body)), (200, {"ok": True}))
+        self.assertEqual(self.http("POST", "/action", data, owner)[0], 200)
+        for route in ("/", "/?view=play", "/?view=activity"):
+            code, page = self.http("GET", route, headers={**owner, "X-Cafe-Receipts": job_id})
+            self.assertEqual(code, 200)
+            self.assertIn(f'data-receipt="{job_id}" data-done="false">Queued</span>', page)
+        code, claim = self.device("/device/v2/poll", {"ready": True, "allowed": caps}, token)
+        self.assertEqual((code, json.loads(claim)["job"]["id"]), (200, job_id))
+        code, rejected = self.http("POST", "/play-action", urlencode(
+            {"action": "apply-profile", "id": secrets.token_urlsafe(32), "profile": "FabMode"}), owner)
+        self.assertEqual(code, 400)
+        self.assertIn("pending action", json.loads(rejected)["error"])
+        self.assertEqual(self.device("/device/v2/result", {"id": job_id, "result": "detected_steam"}, token)[0], 200)
+        _, home = self.http("GET", "/", headers={**owner, "X-Cafe-Receipts": job_id})
+        self.assertIn(f'data-receipt="{job_id}" data-done="true">Steam found</span>', home)
+        self.assertIn('data-control-status="detect-pc"', home)
+        _, ordinary = self.http("GET", "/", headers=owner)
+        self.assertNotIn(job_id, ordinary)
+        self.assertEqual(self.http("GET", "/", headers={"X-Cafe-Receipts": job_id})[0], 403)
+        code, idle = self.device("/device/v2/poll", {"ready": True, "allowed": caps}, token)
+        self.assertIsNone(json.loads(idle)["job"])
+
+    def test_inline_power_receipt_matches_the_latest_wake_without_hiding_controls(self):
+        token = self.paired_token()
+        self.device("/device/poll", {"ready": False, "allowed": []}, token)
+        owner = {"Tailscale-User-Login": self.server.owner, "Origin": self.server.origin,
+                 "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
+        code, body = self.http("POST", "/wake", urlencode({"action": "", "id": secrets.token_urlsafe(24)}), owner)
+        self.assertEqual(code, 200)
+        receipt = json.loads(body)["receipt"]
+        _, page = self.http("GET", "/", headers={**owner, "X-Cafe-Receipts": receipt})
+        self.assertIn(f'data-receipt="{receipt}"', page)
+        self.assertIn('data-control-status="wake"', page)
+        self.assertEqual(self.wakes, 1)
+
     def test_fixed_power_slot_tracks_agent_readiness_without_moving_into_shortcuts(self):
         owner = {"Tailscale-User-Login": self.server.owner}
         token = self.paired_token()
@@ -627,7 +672,7 @@ class HTTPTests(unittest.TestCase):
         before_pins = page.split("<h2>Pinned controls</h2>", 1)[0]
         power = before_pins.split('id="home-power"', 1)[1]
         self.assertIn('action="/wake"', power)
-        self.assertIn('<button class="wake-button">Power on</button>', power)
+        self.assertIn('<button class="wake-button" data-inline-action="wake">Power on</button>', power)
         self.assertEqual(page.count('action="/wake"'), 1)
         self.assertNotIn("PC ready</p>", page)
         self.assertEqual(self.wakes, 0)
@@ -823,7 +868,7 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.device("/device/poll", ready, token)[0], 200)
         code, page = self.http("GET", "/", headers=owner)
         self.assertEqual(code, 200)
-        self.assertRegex(page, r'<button class="action-button"\s*>Check Steam</button>')
+        self.assertRegex(page, r'<button class="action-button" data-inline-action="detect-pc">Check Steam</button>')
         self.assertRegex(page, r'<button class="action-button" disabled[^>]*>Open Steam</button>')
         self.assertEqual(self.form("/action", "open-steam")[0], 400)
         request_id = "c" * 32

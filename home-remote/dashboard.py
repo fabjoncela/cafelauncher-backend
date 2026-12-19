@@ -253,6 +253,87 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
   let timer, controller, failures = 0;
   let interval = 1000 * Number(document.body.dataset.refresh || 12);
   const route = location.pathname + location.search;
+  const inlineRoutes = new Set(["/action", "/play-action", "/wake", "/do-all-stop"]);
+  const feedback = new Map();
+  let submitting = false;
+  function paintFeedback() {
+    for (const out of document.querySelectorAll("[data-control-status]")) {
+      const note = feedback.get(out.dataset.controlStatus)?.text || "";
+      if (out.textContent !== note) out.textContent = note;
+    }
+  }
+  function readFeedback(next) {
+    const rows = new Map([...next.querySelectorAll("#inline-receipts [data-receipt]")]
+      .map(row => [row.dataset.receipt, row]));
+    for (const item of feedback.values()) {
+      if (item.text === "Sending…") continue;
+      const row = rows.get(item.id);
+      if (row && !item.done) {
+        item.text = row.textContent;
+        item.done = row.dataset.done === "true";
+      }
+    }
+    paintFeedback();
+  }
+  // Request IDs deduplicate a single submission. A later deliberate click gets a new ID.
+  function nextRequestId() {
+    return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+      .replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  }
+  document.addEventListener("submit", async (event) => {
+    const form = event.target, button = event.submitter;
+    const key = button?.dataset.inlineAction;
+    if (!key) return;
+    const target = new URL(form.getAttribute("action"), location.href);
+    if (target.origin !== location.origin || !inlineRoutes.has(target.pathname)) return;
+    event.preventDefault();
+    const previous = feedback.get(key);
+    if (submitting || (previous && !previous.done)) return;
+    const payload = new URLSearchParams(new FormData(form));
+    if (button.name) payload.set(button.name, button.value);
+    const id = payload.get("id");
+    const stop = target.pathname === "/do-all-stop";
+    const wake = target.pathname === "/wake";
+    const item = {id: wake ? "" : id, text: "Sending…", done: false};
+    feedback.set(key, item);
+    submitting = true;
+    paintFeedback();
+    const timeout = new AbortController();
+    const deadline = setTimeout(() => timeout.abort(), 8000);
+    try {
+      const res = await fetch(target, {
+        method: "POST", body: payload, headers: {Accept: "application/json"},
+        credentials: "same-origin", cache: "no-store", redirect: "error", signal: timeout.signal
+      });
+      if (res.status === 403) {
+        item.text = "Access unavailable. Check Tailscale.";
+        item.done = true;
+      } else {
+        const ack = await res.json();
+        if (!res.ok || !ack.ok) {
+          item.text = ack.error || "Request not accepted.";
+          item.done = true;
+        } else {
+          item.text = stop ? "Stop requested." : wake ? "Wake sent." : "Queued.";
+          if (wake) item.id = ack.receipt;
+        }
+      }
+    } catch {
+      item.text = wake ? "Wake not confirmed. Check the last power-on check."
+        : "Request not confirmed. Check Activity before retrying.";
+    } finally {
+      clearTimeout(deadline);
+      // An uncertain request isn't submitted again from this control; a later
+      // refresh can still reconcile it against the same ID in Activity.
+      if ((item.done || item.text === "Queued." || (wake && item.id)) && !stop) {
+        const field = form.querySelector('input[name="id"]');
+        if (field && field.value === id) field.value = nextRequestId();
+      }
+      submitting = false;
+      paintFeedback();
+      schedule(0);
+    }
+  });
   const schedule = (delay = interval) => {
     clearTimeout(timer);
     if (!document.hidden) timer = setTimeout(refresh, delay);
@@ -260,6 +341,7 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
   const normalized = (el) => {
     const clone = el.cloneNode(true);
     for (const field of clone.querySelectorAll('input[name="id"]')) field.removeAttribute("value");
+    for (const slot of clone.querySelectorAll("[data-control-status]")) slot.textContent = "";
     return clone.outerHTML;
   };
   async function refresh() {
@@ -267,8 +349,10 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
     controller = new AbortController();
     const timeout = setTimeout(() => controller?.abort(), 4500);
     try {
+      const ids = [...new Set([...feedback.values()].filter(item => !item.done && item.id).map(item => item.id))];
+      const headers = ids.length ? {"X-Cafe-Receipts": ids.join(",")} : {};
       const res = await fetch(route, {
-        credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal
+        headers, credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal
       });
       if (res.status === 403) {
         for (const control of document.querySelectorAll('form button')) control.disabled = true;
@@ -294,6 +378,7 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
         if (panel.querySelector(".more-controls[open]")) incoming.querySelector(".more-controls")?.setAttribute("open", "");
         panel.replaceWith(document.importNode(incoming, true));
       }
+      readFeedback(next);
     } catch {
       if (!document.hidden) {
         failures++;
@@ -957,7 +1042,7 @@ a[aria-current="page"]{background:#283223}.hero,.card{padding:17px;border:1px so
 dd{margin:7px 0 4px;font-weight:680;overflow-wrap:anywhere}.time-note{color:var(--muted);font-size:12px;margin-top:6px}
 .section+.section{margin-top:16px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 button{font:inherit;min-height:44px;border:1px solid #465140;border-radius:10px;padding:8px 11px}button:disabled{color:#a4ad9e;background:#232820}
-.actions form{margin:0}select{font:inherit;max-width:100%;margin-left:.6rem;padding:.45rem;background:var(--panel);color:var(--ink);border:1px solid var(--border);border-radius:8px}.actions button:not(:disabled){border-color:#718858;color:var(--ink);background:#293921;cursor:pointer}
+.actions form{margin:0}.inline-control{min-width:0}.inline-status{font-size:13px;color:var(--ink);margin-top:5px;max-width:34ch;overflow-wrap:anywhere}.inline-status:empty{margin:0}select{font:inherit;max-width:100%;margin-left:.6rem;padding:.45rem;background:var(--panel);color:var(--ink);border:1px solid var(--border);border-radius:8px}.actions button:not(:disabled){border-color:#718858;color:var(--ink);background:#293921;cursor:pointer}
 .actions button:not(:disabled):hover{background:#3b502c}.actions .power-button:not(:disabled){background:var(--accent);color:#1d2912}
 .notice{padding:12px;border:1px solid #a0784e;border-radius:12px;background:#30271b;margin:12px 0}
 .jobs{list-style:none;margin:10px 0 0;padding:0}.jobs li{padding:10px 0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
@@ -1051,9 +1136,9 @@ def preview_snapshot(remote):
         state = remote.confirmation.state if remote.confirmation else None
         if state in ("reachable", "unconfirmed"):
             wake["status"] = state
-    jobs = []
-    for action, state, made, expires, profile, revision, stage, reason, detail, steam in remote.db.execute(
-        "SELECT j.action,j.state,j.made,j.expires,p.profile,p.revision,d.stage,r.reason,t.detail,t.steam FROM job j "
+    jobs, receipts = [], []
+    for job_id, action, state, made, expires, profile, revision, stage, reason, detail, steam, stopping in remote.db.execute(
+        "SELECT j.id,j.action,j.state,j.made,j.expires,p.profile,p.revision,d.stage,r.reason,t.detail,t.steam,d.cancel FROM job j "
         "LEFT JOIN job_play p ON p.id=j.id LEFT JOIN job_do_all d ON d.id=j.id "
         "LEFT JOIN job_do_all_reason r ON r.id=j.id LEFT JOIN job_do_all_detail t ON t.id=j.id "
         "ORDER BY j.made DESC, j.rowid DESC LIMIT 8"
@@ -1068,7 +1153,31 @@ def preview_snapshot(remote):
         if revision is not None and type(revision) is int and profile in PLAY_PROFILES:
             diagnostics.append(f"Published profile revision: {revision}")
         jobs.append((label, outcome, made, summary, diagnostics))
-    return {"paired": paired, "enrolled": enrolled, "agent": agent, "seen": seen, "wake": wake, "jobs": jobs, "now": now}
+        inline = outcome
+        if state == "claimed":
+            inline = "Picked up by Windows"
+            if stopping:
+                inline = "Stop requested"
+            elif detail in DO_ALL_DETAILS and DO_ALL_DETAILS[detail][0] == stage:
+                inline = DO_ALL_DETAILS[detail][1]
+            elif action == "do-all" and type(stage) is int and 0 <= stage < len(DO_ALL_STAGES):
+                inline = DO_ALL_STAGES[stage]
+        elif reason in DO_ALL_REASONS:
+            inline = DO_ALL_REASONS[reason]
+        receipts.append((job_id, inline, state not in {"queued", "claimed"}))
+    if wake:
+        if fresh and device[2] and seen >= wake["at"]:
+            wake_text, wake_done = "PC ready", True
+        elif wake["status"] == "reachable":
+            wake_text, wake_done = "PC reached · waiting for Cafe", now - wake["at"] >= 120
+            if wake_done:
+                wake_text = "PC reached · Cafe not confirmed"
+        else:
+            wake_text = PREVIEW_WAKE.get(wake["status"], "Wake status unavailable")
+            wake_done = wake["status"] != "checking"
+        receipts.append((f'wake:{wake["at"]}', wake_text, wake_done))
+    return {"paired": paired, "enrolled": enrolled, "agent": agent, "seen": seen, "wake": wake,
+            "jobs": jobs, "receipts": receipts, "now": now}
 
 
 def preview_time(value):
@@ -1132,7 +1241,7 @@ def render_active_job(active, fresh):
     if action == "do-all" and not stopping:
         stop = ('<form method="post" action="/do-all-stop"><input type="hidden" name="action" value="">'
                 f'<input type="hidden" name="id" value="{esc(job_id)}">'
-                '<button type="submit">Stop Do All</button></form>')
+                '<button type="submit" data-inline-action="stop">Stop Do All</button></form>')
     return (f'<section id="live-job" data-live class="card job-live" aria-label="Active job">'
             f'<p class="eyebrow">Active job</p><h2>{esc(title)}</h2><p class="job-phase">{esc(label)}</p>'
             f'<p class="muted">{esc(hint)}</p>{steps}{stop}</section>')
@@ -1152,7 +1261,7 @@ def render_recent_jobs(rows):
             else '<div id="recent-jobs" data-live><p class="time-note">No recent jobs recorded.</p></div>')
 
 
-def render_dashboard(remote, view, *, notice="", token="", confirm="", deployment=None):
+def render_dashboard(remote, view, *, notice="", token="", confirm="", deployment=None, receipt_ids=()):
     route = "/"
     data = preview_snapshot(remote)
     esc = html.escape
@@ -1229,14 +1338,20 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
             reach_label, reach_info = "Peer replied at last check", "A past reply does not prove the PC is still online."
         elif wake["status"] == "unconfirmed":
             reach_label, reach_info = "Not confirmed", "No reply does not prove the PC is off."
-    def control_form(kind, label, value="", inactive=False, *, reason=""):
+    def status_slot(key):
+        return f'<p class="inline-status" data-control-status="{esc(key)}" role="status"></p>'
+
+    def control_form(kind, label, value="", inactive=False, *, reason="", inline=False):
         action_id = f"{kind}-{value or 'main'}"
         describe = f' aria-describedby="{action_id}-why"' if reason else ""
+        inline_key = value or kind
+        marker = f' data-inline-action="{esc(inline_key)}"' if inline else ""
+        slot = status_slot(inline_key) if inline and kind != "wake" else ""
         return (
             f'<form method="post" action="/{kind}">'
             f'<input type="hidden" name="action" value="{esc(value)}">'
             f'<input type="hidden" name="id" value="{secrets.token_urlsafe(24)}">'
-            f'<button class="{kind}-button"{" disabled" if inactive else ""}{describe}>{esc(label)}</button>'
+            f'<button class="{kind}-button"{" disabled" if inactive else ""}{describe}{marker}>{esc(label)}</button>{slot}'
             f'{f"<p class=control-why id={action_id}-why>{esc(reason)}</p>" if reason else ""}</form>'
         )
 
@@ -1248,12 +1363,12 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
             return ('<form method="post" action="/play-action">'
                     f'<input type="hidden" name="profile" value="{esc(preferred or "")}">'
                     f'<input type="hidden" name="id" value="{secrets.token_urlsafe(32)}">'
-                    '<button type="submit" name="action" value="do-all"'
+                    '<button type="submit" name="action" value="do-all" data-inline-action="do-all"'
                     f'{" disabled" if reason else ""}{" aria-describedby=shortcut-do-all-why" if reason else ""}>'
-                    f'Do All{(" · " + esc(preferred)) if preferred else ""}</button>'
+                    f'Do All{(" · " + esc(preferred)) if preferred else ""}</button>{status_slot("do-all")}'
                     f'{f"<p class=control-why id=shortcut-do-all-why>{esc(reason)}</p>" if reason else ""}</form>')
         reason = desktop_reason(action)
-        return control_form("action", PINNABLE[action], value=action, inactive=bool(reason), reason=reason)
+        return control_form("action", PINNABLE[action], value=action, inactive=bool(reason), reason=reason, inline=True)
 
     def profile_options(selected, first="Choose a profile"):
         return f'<option value="">{esc(first)}</option>' + "".join(
@@ -1268,13 +1383,13 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
       <dt>Last check-in</dt><dd>{esc(checked)}</dd></dl>"""
     if view == "home":
         power = ('<p class="pc-ready">PC ready</p>' if ready else
-                 control_form("wake", "Power on", inactive=wake_disabled, reason=power_reason()))
+                 control_form("wake", "Power on", inactive=wake_disabled, reason=power_reason(), inline=True))
         quick = "".join(quick_button(action) for action in pins)
         remainder = "".join(quick_button(action) for action in PINNABLE if action not in pins)
         main = f"""<div id="home-status" data-live>
           <div class="hero"><p class="eyebrow">Gaming PC · live status</p><h2>{esc(agent_status)}</h2>
           <p class="muted">{esc(checked)}. A Tailscale reply does not confirm Windows sign-in.</p></div></div>
-          <section class="card" id="home-power" aria-label="PC power" data-live><div class="actions">{power}</div></section>
+          <section class="card" id="home-power" aria-label="PC power" data-live><div class="actions">{power}</div>{status_slot("wake")}</section>
           <section class="card section" id="home-controls" data-live><div class="top"><h2>Pinned controls</h2>
           <a href="/?view=settings#quick-controls">Edit shortcuts</a></div>
           {('<div class="actions quick-grid">' + quick + '</div>') if quick else '<p class="muted">No shortcuts pinned.</p>'}
@@ -1294,8 +1409,9 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
         def play_button(action):
             reason = desktop_reason(action)
             desc = ' aria-describedby="play-do-all-why"' if action == "do-all" and reason else ""
-            return (f'<button type="submit" form="play-profile" name="action"{desc} value="{esc(action)}"'
-                    f'{" disabled" if reason else ""}>{esc(PLAY_ACTIONS[action])}</button>')
+            return (f'<div class="inline-control"><button type="submit" form="play-profile" name="action"{desc}'
+                    f' data-inline-action="{esc(action)}" value="{esc(action)}"'
+                    f'{" disabled" if reason else ""}>{esc(PLAY_ACTIONS[action])}</button>{status_slot(action)}</div>')
 
         hint = "Actions run on the paired Windows PC using its published profile revision."
         if busy or not ready or play_advert is None:
@@ -1314,7 +1430,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
             <div class="actions">{play_button("logfc")}
               <form method="post" action="/play-action">
                 <input type="hidden" name="id" value="{secrets.token_urlsafe(32)}">
-                <button type="submit" name="action" value="rdyrepeek"{" disabled" if desktop_reason("rdyrepeek") else ""}>rdyrepeek</button>
+                <button type="submit" name="action" value="rdyrepeek" data-inline-action="rdyrepeek"{" disabled" if desktop_reason("rdyrepeek") else ""}>rdyrepeek</button>{status_slot("rdyrepeek")}
               </form>
             </div></details>"""
     else:
@@ -1381,6 +1497,10 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     mode = "Private · Home Remote controls"
     footer = "Play and FACEIT actions need a current Home Agent and permission on the Windows PC."
     live_job = "" if token or confirm else render_active_job(active, fresh)
+    receipts = "" if token or confirm else '<div id="inline-receipts" hidden>' + "".join(
+        f'<span data-receipt="{esc(job_id)}" data-done="{str(done).lower()}">{esc(label)}</span>'
+        for job_id, label, done in data["receipts"] if job_id in receipt_ids
+    ) + "</div>"
     notice_view = f'<p class="notice" role="status">{esc(notice)}</p>' if notice else ""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -1388,7 +1508,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     <body data-refresh="{refresh_seconds}"><div class="shell"><nav class="sidebar" aria-label="Home Remote navigation"><strong>Cafe Home Remote</strong>{nav}</nav>
     <main><div class="top"><span class="eyebrow">{mode}</span>
     <div class="links"><a href="/?view={view}">Refresh status</a></div></div>
-    <h1>{heading}</h1>{notice_view}<p class="notice" id="refresh-offline" role="status" hidden>Dashboard refresh is unavailable. The status below may be out of date. Check Tailscale and try Refresh status.</p>{live_job}{main}<footer id="snapshot-time" data-live>Snapshot at {preview_time(data["now"])}. {footer}</footer></main>
+    <h1>{heading}</h1>{notice_view}<p class="notice" id="refresh-offline" role="status" hidden>Dashboard refresh is unavailable. The status below may be out of date. Check Tailscale and try Refresh status.</p>{live_job}{status_slot("stop")}{main}{receipts}<footer id="snapshot-time" data-live>Snapshot at {preview_time(data["now"])}. {footer}</footer></main>
     <aside class="rail card" id="agent-rail" data-live aria-labelledby="agent-title">{agent_card}</aside>
     </div><nav class="mobile-nav" aria-label="Home Remote navigation">{nav}</nav></body></html>"""
 
@@ -1433,8 +1553,16 @@ class Handler(BaseHTTPRequestHandler):
         remote.status()  # Persist a completed wake check as the original owner page did.
         deployment_source = getattr(self.server, "deployment_info", None)
         deployment = deployment_source.read() if deployment_source and view == "settings" and not token and not confirm else None
+        # A normal page load never includes completed job IDs. A tab asks about
+        # only the bounded set of receipts from buttons it submitted itself.
+        requested = self.headers.get_all("X-Cafe-Receipts", [])
+        receipt_ids = ()
+        if len(requested) == 1 and len(requested[0]) <= 1040:
+            ids = requested[0].split(",")
+            if len(ids) <= 16 and all(re.fullmatch(r"(?:[A-Za-z0-9_-]{24,64}|wake:[0-9]{1,16})", key) for key in ids):
+                receipt_ids = frozenset(ids)
         self.send(status, render_dashboard(remote, view, notice=notice, token=token, confirm=confirm,
-                                           deployment=deployment), "text/html; charset=utf-8")
+                                           deployment=deployment, receipt_ids=receipt_ids), "text/html; charset=utf-8")
 
     def do_GET(self):
         if not self.owner():
@@ -1527,6 +1655,14 @@ class Handler(BaseHTTPRequestHandler):
         if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action", "/do-all-stop", "/preferences"):
             return self.send(404, "Not found.")
         view = "settings" if route in ("/pair", "/revoke", "/preferences") else "play" if route == "/play-action" else "home"
+        inline = (route in ("/action", "/play-action", "/wake", "/do-all-stop")
+                  and self.headers.get("Accept") == "application/json")
+
+        def finish(destination, **payload):
+            if inline:
+                return self.send(200, json.dumps({"ok": True, **payload}), "application/json")
+            return self.redirect(destination)
+
         try:
             if self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 raise ValueError("Invalid form.")
@@ -1548,12 +1684,12 @@ class Handler(BaseHTTPRequestHandler):
             action, request_id = data["action"][0], data["id"][0]
             if route == "/play-action":
                 remote.queue_play(action, request_id, data["profile"][0] if "profile" in data else None)
-                return self.redirect("/?view=activity")
+                return finish("/?view=activity")
             if route == "/do-all-stop":
                 if action:
                     raise ValueError("Invalid stop action.")
                 remote.stop_do_all(request_id)
-                return self.redirect("/?view=activity")
+                return finish("/?view=activity")
             if route != "/action":
                 if action:
                     raise ValueError("Invalid form action.")
@@ -1566,14 +1702,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.redirect("/?view=settings")
             elif route == "/wake":
                 remote.mark_wake()
-                self.redirect("/")
+                finish("/", receipt=f'wake:{remote.last_wake()["at"]}')
             elif route == "/action":
                 remote.queue(action, request_id)
-                self.redirect("/?view=activity")
-        except ValueError as exc:
-            self.page(str(exc), status=400, view=view)
-        except OSError:
-            self.page("Power-on could not be sent. Check the ProDesk network configuration.", status=502, view=view)
+                finish("/?view=activity")
+        except (ValueError, OSError) as exc:
+            status = 400 if isinstance(exc, ValueError) else 502
+            error = (str(exc) if status == 400 else
+                     "Power-on could not be sent. Check the ProDesk network configuration.")
+            if inline:
+                return self.send(status, json.dumps({"ok": False, "error": error}), "application/json")
+            self.page(error, status=status, view=view)
 
 
 def main():
