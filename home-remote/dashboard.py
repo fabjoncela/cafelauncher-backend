@@ -362,9 +362,9 @@ STEAM_FACTS = {
     "steam_already_running": "Steam was already open and signed in.",
     "steam_ready_after_launch": "Steam opened and sign-in was confirmed.",
 }
-PINNABLE = {"wake": "Power on", "open-steam": "Open Steam", "do-all": "Do All",
+PINNABLE = {"open-steam": "Open Steam", "do-all": "Do All",
             "open-cafe": "Open Cafe", "open-nvidia": "Open NVIDIA Control Panel", "detect-pc": "Check Steam"}
-DEFAULT_PINS = ("wake", "open-steam", "do-all")
+DEFAULT_PINS = ("open-steam", "do-all")
 PLAY_JOB_ID = re.compile(r"[A-Za-z0-9_-]{43}")
 PLAY_CLAIM_TTL = {"logfc": 240, "do-all": 390}
 
@@ -676,7 +676,8 @@ class Remote:
 
     def preferences(self):
         row = self.db.execute("SELECT profile,pinned FROM owner_preferences WHERE id=1").fetchone()
-        return (row[0], tuple(json.loads(row[1]))) if row else (None, DEFAULT_PINS)
+        # Ignore retired shortcuts without resetting the user's other pins or profile.
+        return (row[0], tuple(pin for pin in json.loads(row[1]) if pin in PINNABLE)) if row else (None, DEFAULT_PINS)
 
     def save_preferences(self, profile, pins):
         if ((profile is not None and profile not in PLAY_PROFILES) or len(pins) > 3
@@ -951,6 +952,7 @@ main{min-width:0}h1,h2,p,dl,dd{margin:0}h1{font-size:clamp(29px,4vw,42px);letter
 .links a,.sidebar a,.mobile-nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;border:1px solid var(--border);border-radius:10px}
 a[aria-current="page"]{background:#283223}.hero,.card{padding:17px;border:1px solid var(--border);border-radius:18px;background:var(--panel);min-width:0}
 .hero{background:linear-gradient(110deg,#252d1f,#171b15);margin:18px 0 12px}.hero p{margin-top:8px}.hero h2{font-size:25px}
+#home-power{margin-bottom:12px}.pc-ready{display:inline-flex;align-items:center;min-height:44px;color:var(--accent);font-weight:680}
 #home-metrics{margin-top:14px}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:16px}
 dd{margin:7px 0 4px;font-weight:680;overflow-wrap:anywhere}.time-note{color:var(--muted);font-size:12px;margin-top:6px}
 .section+.section{margin-top:16px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
@@ -971,7 +973,7 @@ details summary{cursor:pointer;font-weight:700;padding:8px 0}
 .preferences select{margin:0}.preferences button{grid-column:1/-1;justify-self:start}
 footer{font-size:12px;color:var(--muted);padding-top:16px}
 @media(max-width:1100px){.shell{grid-template-columns:155px minmax(0,1fr);max-width:970px}.rail{display:none}}
-@media(max-width:610px){.shell{display:block;padding:15px 15px calc(80px + env(safe-area-inset-bottom))}.sidebar{display:none}.mobile-nav{display:flex;position:fixed;z-index:2;bottom:0;left:0;right:0;justify-content:space-around;gap:4px;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:#171a15;border-top:1px solid var(--border)}.mobile-nav a{border-color:transparent;font-size:13px;padding:0 7px}.metrics{gap:6px}.metrics .card{padding:9px}.metrics dt{font-size:11px}.metrics dd{font-size:13px}.metrics time{white-space:normal}.top .links a{font-size:13px}}
+@media(max-width:610px){.shell{display:block;padding:15px 15px calc(80px + env(safe-area-inset-bottom))}.sidebar{display:none}.mobile-nav{display:flex;position:fixed;z-index:2;bottom:0;left:0;right:0;justify-content:space-around;gap:4px;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:#171a15;border-top:1px solid var(--border)}.mobile-nav a{border-color:transparent;font-size:13px;padding:0 7px}#home-metrics{grid-template-columns:minmax(0,1fr);gap:8px}.metrics time{white-space:normal}.top .links a{font-size:13px}}
 """
 
 PREVIEW_VIEWS = {"home": "Home", "play": "Play", "activity": "Activity", "settings": "Settings"}
@@ -1208,8 +1210,6 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     def power_reason():
         if not data["enrolled"] or data["seen"] is None:
             return "Pair the PC and wait for its first check-in before waking it."
-        if ready:
-            return "Cafe is already ready on the PC."
         if busy:
             return "Wait for the active job first."
         if wake_disabled:
@@ -1241,8 +1241,6 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
         )
 
     def quick_button(action):
-        if action == "wake":
-            return control_form("wake", PINNABLE[action], inactive=wake_disabled, reason=power_reason())
         if action == "do-all":
             reason = desktop_reason(action)
             if not preferred and not reason:
@@ -1269,11 +1267,14 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
       <dl><dt>Status</dt><dd>{esc(agent_status)}</dd>
       <dt>Last check-in</dt><dd>{esc(checked)}</dd></dl>"""
     if view == "home":
+        power = ('<p class="pc-ready">PC ready</p>' if ready else
+                 control_form("wake", "Power on", inactive=wake_disabled, reason=power_reason()))
         quick = "".join(quick_button(action) for action in pins)
         remainder = "".join(quick_button(action) for action in PINNABLE if action not in pins)
         main = f"""<div id="home-status" data-live>
           <div class="hero"><p class="eyebrow">Gaming PC · live status</p><h2>{esc(agent_status)}</h2>
           <p class="muted">{esc(checked)}. A Tailscale reply does not confirm Windows sign-in.</p></div></div>
+          <section class="card" id="home-power" aria-label="PC power" data-live><div class="actions">{power}</div></section>
           <section class="card section" id="home-controls" data-live><div class="top"><h2>Pinned controls</h2>
           <a href="/?view=settings#quick-controls">Edit shortcuts</a></div>
           {('<div class="actions quick-grid">' + quick + '</div>') if quick else '<p class="muted">No shortcuts pinned.</p>'}

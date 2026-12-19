@@ -70,6 +70,16 @@ class StateTests(unittest.TestCase):
     def wake(self):
         self.wakes += 1
 
+    def test_legacy_power_pin_disappears_without_resetting_preferences(self):
+        self.assertEqual(self.service.preferences(), (None, ("open-steam", "do-all")))
+        old_pins = json.dumps(["wake", "open-cafe", "detect-pc"])
+        with self.service.db:
+            self.service.db.execute("INSERT INTO owner_preferences VALUES(1,?,?)", ("FabMode", old_pins))
+        self.assertEqual(self.service.preferences(), ("FabMode", ("open-cafe", "detect-pc")))
+        self.assertEqual(self.service.db.execute("SELECT pinned FROM owner_preferences").fetchone()[0], old_pins)
+        self.service.save_preferences("FabMode", ["open-cafe", "detect-pc", "do-all"])
+        self.assertEqual(self.service.preferences(), ("FabMode", ("open-cafe", "detect-pc", "do-all")))
+
     def pair(self):
         enrollment = self.service.pair()
         self.assertTrue(self.service.authorized(enrollment, enrollment=True))
@@ -605,22 +615,43 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(page.count("Steam opened and sign-in was confirmed."), 1)
         self.assertEqual(page.count("Profile and graphics were not changed"), 1)
 
+    def test_fixed_power_slot_tracks_agent_readiness_without_moving_into_shortcuts(self):
+        owner = {"Tailscale-User-Login": self.server.owner}
+        token = self.paired_token()
+        self.assertEqual(self.device("/device/poll", {"ready": True, "allowed": []}, token)[0], 200)
+        _, page = self.http("GET", "/", headers=owner)
+        self.assertIn('<p class="pc-ready">PC ready</p>', page)
+        self.assertNotIn('action="/wake"', page)
+        self.now += 16
+        _, page = self.http("GET", "/", headers=owner)
+        before_pins = page.split("<h2>Pinned controls</h2>", 1)[0]
+        power = before_pins.split('id="home-power"', 1)[1]
+        self.assertIn('action="/wake"', power)
+        self.assertIn('<button class="wake-button">Power on</button>', power)
+        self.assertEqual(page.count('action="/wake"'), 1)
+        self.assertNotIn("PC ready</p>", page)
+        self.assertEqual(self.wakes, 0)
+
     def test_preferences_are_shared_explicit_and_do_not_queue_actions(self):
         owner = {"Tailscale-User-Login": self.server.owner, "Origin": self.server.origin,
                  "Content-Type": "application/x-www-form-urlencoded"}
         fields = {"id": "C" * 32, "profile": "ArliMode", "pin1": "do-all", "pin2": "open-cafe", "pin3": ""}
         self.assertEqual(self.http("POST", "/preferences", urlencode(fields), {**owner, "Origin": "https://bad.test"})[0], 403)
-        for key, bad in (("profile", "<script>"), ("pin2", "do-all"), ("pin2", "anything")):
+        for key, bad in (("profile", "<script>"), ("pin2", "do-all"), ("pin2", "anything"), ("pin2", "wake")):
             invalid = {**fields, key: bad, "id": secrets.token_urlsafe(24)}
             self.assertEqual(self.http("POST", "/preferences", urlencode(invalid), owner)[0], 400)
         self.assertEqual(self.http("POST", "/preferences", urlencode(fields), owner)[0], 303)
         self.assertEqual(self.http("POST", "/preferences", urlencode(fields), owner)[0], 400)
         _, home = self.http("GET", "/", headers=owner)
         self.assertIn("Do All · ArliMode", home)
-        pinned, other = home.split("Other controls", 1)
-        self.assertIn("Open Cafe", pinned)
-        self.assertNotIn(">Power on</button>", pinned)
-        self.assertIn(">Power on</button>", other)
+        power, controls = home.split('id="home-controls"', 1)
+        self.assertIn('id="home-power"', power)
+        self.assertIn(">Power on</button>", power)
+        self.assertEqual(home.count('action="/wake"'), 1)
+        self.assertIn("Open Cafe", controls.split("Other controls", 1)[0])
+        self.assertNotIn(">Power on</button>", controls)
+        _, settings = self.http("GET", "/?view=settings", headers=owner)
+        self.assertNotIn('<option value="wake"', settings)
         self.assertIn("Pair a Windows PC in Settings first.", home)
         _, play = self.http("GET", "/?view=play", headers=owner)
         self.assertIn('<option value="ArliMode" selected>', play)
