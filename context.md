@@ -45,6 +45,23 @@ The GitHub deployment workflow continues to handle the API and mirror. Home Remo
 
 Lead with the next useful step. A confirmed fresh pause can say to resume in the Windows tray; a Tailscale reply alone must not be presented as proof that Windows is signed out. Keep older wake and reachability explanations in Details.
 
+### Home Remote reliability plan
+
+Audit baseline: backend `37d69738e5bb`, Windows `e2733defa01b`, with Cafe 2026.12.19.2 published through the normal launcher channel. A published launcher is not proof an agent is installed or running; the audit's paired dashboard returned **Not reported** for the agent build. The fixed Power on button, phone status stack, shortcuts, inline feedback, and Activity history are already live. Review and land each change separately.
+
+Priority:
+1. **Do All job contact (backend first):** Record fresh authenticated progress for the active claim separately from the Windows readiness heartbeat. Show **Working** and when the last progress arrived; show loss of progress only after a real timeout. Keep admission, wake, cancellation, leases, and poll cadence unchanged. Test a long running job, a dropped connection, an old agent, and job completion with a fake clock. Approximate effort: half to one day.
+2. **Normal Windows agent update handoff (Cs-script):** Stage and verify the agent and matching sign-in task as a pair; switch only when idle, keep the previous verified pair for rollback, and preserve pairing and allowed actions. Test an existing old task, an interrupted upgrade, CS2/job activity and rollback in mocks, then a sign-in on a disposable Windows account. This is separate from managed updater activation. Approximate effort: one to two days.
+3. **Reliable Activity results (both repos):** Acknowledge the same result idempotently for the same job and pairing, with a bounded agent result-only retry. Do not rerun jobs or extend claims just because a reply was lost. Test lost result before commit, lost acknowledgment after commit, reconnect, and expiry. Stop still cannot undo completed steps. Approximate effort: one to two days.
+
+Next, in separate review changes:
+- **Useful blockers and partial results:** Use fixed allowlisted reasons for locked desktop, incompatible launcher, missing permission, and Steam/FACEIT blockers. Report only confirmed changes; leave unknowns explicit. Keep expanded diagnostics and keyboard focus while other Activity entries refresh. Mock partial runs and test VoiceOver. Keep the existing Windows Check Readiness. Approximate effort: one to two days.
+- **Clear wake state:** Keep Power on in its fixed position; lead with Wake sent, PC replied and waiting for Cafe, or Cafe ready, as supported by current evidence. Prior reachability goes in details; a peer reply is not Windows sign-in. Test no reply, stale reply, paused agent and ready state; verify on iPhone during a separately authorized 4G wake. Approximate effort: half to one day.
+- **Measure speed before changing it:** Time accept, claim, worker startup, finish and display with one job ID; use local monotonic intervals or server timestamps, not uncorrected cross-device clocks. No extra idle polling. Mock first; compare authorized cold/warm runs over Wi-Fi and cellular. Approximate effort: one to two days.
+- **Dashboard deploy handoff:** Add a bounded admission gate, drain existing work and recheck before restart; retain rollback and separate tailnet smoke verification. Test admission during restart and failure on a disposable service. Approximate effort: one to two days.
+
+Keep private Tailscale Serve, one Windows pairing, named allowlists, one-job admission, CS2 safeguards, and existing polling. Do not enable managed production updates without trusted installation and the signed paired rollback pilot. Keep account/credential data and raw logs out of the dashboard. Real PC actions, updates, and pair changes are separate from mock verification.
+
 ### Planned managed Windows launcher and updater
 
 See the [managed Home launcher and silent update plan](https://github.com/fabjoncela/Cs-script/blob/main/context.md#managed-home-launcher-and-silent-updates-planned). GitHub Releases will publish the matched Windows launcher and agent. The ProDesk will continue to provide the private dashboard and remote jobs, and may report the running version and update status. It will not serve executable updates or decide what Windows installs. No automatic Windows updates or migrations are active yet.
