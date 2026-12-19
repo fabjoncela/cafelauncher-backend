@@ -1,4 +1,5 @@
 """Private, single-owner CafeLauncher Home Remote dashboard for Tailscale Serve."""
+import base64
 import hashlib
 import hmac
 import http.client
@@ -16,6 +17,302 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+# Embedded static branding keeps the dashboard.py deployment atomic.
+# No service worker, network dependency, or user-specific data.
+HOME_REMOTE_ASSETS = {
+    "/home-remote.webmanifest": ("application/manifest+json", b'{"name":"Cafe Home Remote","short_name":"Cafe Remote","id":"/","start_url":"/","scope":"/","display":"standalone","background_color":"#0C1423","theme_color":"#0C1423","icons":[{"src":"/home-remote-icon-192.png","sizes":"192x192","type":"image/png","purpose":"any"},{"src":"/home-remote-icon-512.png","sizes":"512x512","type":"image/png","purpose":"any"}]}'),
+    "/apple-touch-icon.png": ("image/png", base64.b64decode(
+        b"iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAMAAAAKE/YAAAAAwFBMVEX9/v/3+v32+v/2+v72+fyy+uJn9sBn9b"
+        b"9/58NGY2wmMEEbMEwaMEEYKEAXJj4WJTwVJTkWJDsVJDoXIzcVIzoVIzkVIzcVIjgUIzcUIjgUIjcUITcUITYU"
+        b"ITUTITYUIDMTIDYTIDUTIDQTHzQTHzMSHzMTHjMSHjMSHjISHjESHTERHTETHTARHTARHDARHC8RHC4QHC8QGy"
+        b"4QGy0PGy8QGi0QGiwPGiwPGisPGSsPGSoPGCkOGCkOFygNFiYKEyWaecRqAAAK00lEQVR42tWcbVviOhOAI5RV"
+        b"qCiCIg+HUuVFKGBxedFlD6X//189k7aUNu/hsGs6n72uvb2daZKZZFGdijt+3FPxkIlmFI/HeDrGcxT/O0a3+0"
+        b"8avWO8vLy81m3FQN/A3GUzvypTI0M8v+IY1s+D/kbP6tTICObXY6hRI4M8K1MjkzxDDEZ1Pejv9wzQg2ldB9oA"
+        b"z8A8GMqp0YWYH3W+dT0+8xDira4KbUZuRNDDSV0N2hzPCq6ReZ5xiPMaffvaTXsejkYjry6DNs0zQI9FrpGRnk"
+        b"fj8XheF0Gb6HkspEaGeoaYcKmRqZ7Hk8nkva4N/RfX7iGLeTqdcqiRuZ4Bejq/04I2wDOO9zsNaCM886iR0Z45"
+        b"1MiUPdLpWzfJMbOokYm5kWP2vOWdArRJnj2IGUmNjPc8gyCokWlrN4uZpEYF8Dybzec/7wTQRnqez/PUyNA1JS"
+        b"nClPn9PUONCuH5HceJGhXEc44ambl2055xrB4paMM9Q/gJNSqO53ff97ePOWgjPeegfX+5XK6fMtBF8LxcJtTI"
+        b"yD0SS3PMvFxChiCT124yN5aJa1QwzzhWqGiecSDD127a8/LjAxXPM0AXz/PHCpm/dpOeVzS0+Z5p6AJ4pqANXb"
+        b"vzzAR0ITwT0MXwnIc2by/KKEICuiies9DCPVLz+Fs8ZaIDkcGP4rnbh+j1GcyO47ruIIrkw5eJtyimJ2iu5tVq"
+        b"jdQ8v+DAQ2uIiShAFvxz/oTOjd58k8QXEbtj7H+OFDyvU2jxXrR5qxtj0vPzvlWThrN35Z5TaKHnh4l9rRc/qk"
+        b"En77kV1iqWNCq10JV6PkKLc+N+U/1x/UMjAHrXyXkGZguV0JUw4Acqt5ha7DmBlnw37ncArSX6+nbez3uuWsgq"
+        b"S8OKqH2x5xha9q17mF/rQvu9vGfMXFKII7XIcwQtY27+U9eFxilNei6V1Kk5nk/Q0jUF6vCHfh3mPKNSuVQ6i5"
+        b"rhGaDl6+D9Vjul7Y1zhHaegflKmZmkZnjOQ3PW7jPqsD86enZ6wGxpMOepWZ63WyTfbzxOzkjpdOnWZs5SMz1n"
+        b"oXnMTy+32tBhAt0bhjfazCdqtuftJ5Lu6x587Tq0d06y3djfqH42GNQfbOjPFJq/Fz0jpRuzKKXb/uY85oi6dl"
+        b"iwPafQgn7dAwUtXcWDbrRF2kwqFHOZnSsWg7r1tWQzJ9CiPf/TjEhpqfdqBN36atHMFkJMavqXu7JauyXBvI6Z"
+        b"Y2hRX/RpSNYh1NnET2OTD3Cx9QfRVrTOYraqzD0plUYWugk9tucYWni2am7IOoQt3MNzEt1+pq/b6zlRvOIa/K"
+        b"qxmGHvuTskEWaDpLZQNXTZniNo8XmwQae0vW3LzrDOvG6xmG/DlptE9rDl+iR1GaA9tmcMLTnDUtCw75x0Zedu"
+        b"vHbTzDfTncPui74t8tRlZNWCJdszQMvO3U8Tqg4zzLxzd4uChr3yzX7j8FoFbh4a/iiHJcfz5xeSMTPqMGhI+x"
+        b"sO9efGf++py+sjLXaQTuV8HbrkmnJkjqEF/Y0Gow4TaEFf1J3f5xjgz30FhTXitmTcaIuSPcLglGZ7jqFFPRlW"
+        b"HW7asj6Ss69d5T1b1bAt6Ndh6HzUwgXHcwQt7CNx61DYR2oTKY3FtUR9pMWuVs3HYrvieP71C8l6X0OqDmddWb"
+        b"9u3CJSGhJ67wr7oov8ZzsMV1zPAC1mbnPqUNKvG2wqxAfs7udI3K9bLLxFNvief+2Q2HNzQ6V0ddtodKjAfbzX"
+        b"E3ON+BZUQlerL8r2HEPvUmhOX7QR0HUY7gJmhP5r0hfFKV0mUtrR6ouuBZ5TaF4vt7Gl6rDKDXvrxL3cFqMO3T"
+        b"M1M5gTaH7/maxD0WY6gsbdZ2JpKZes2u5NdTbBW7u/ktw4QnOZOxP18yF8VpKe+WjeIlN6e0HPMTTfc1Oj5QGf"
+        b"FSfu8ztBfmmJ1uTLeY6gBTPNZqADHTrxbKLHTulLecbQonlKU+NQC2fwQTxPaZNLy1UNoC/mGaAls2ONlO5Mkx"
+        b"nQaFfJbzOt1sq7nOfdbySaWz3PNOqwGvQT5q8avc2cqXleKXj+nUIzPevVYdiPZ20Oa2m5oOcUmj0fbARaKd2P"
+        b"Z5oOqw4v6PkIzZlpNrcaKd3wB/FM06GPe/vpf1+7T8wxNHcO+6QBHQwm0ex4NG9bxHHva3ZJzzE0j7k9s8l9KT"
+        b"8gpePZsbuvWSWyDi/pOYLmem7SpxZ+wFc6hmam9H8qwh0NzZ/RU3UIOfBCjpWT5Xk+P87oqYO4VQtGEs8fGD+O"
+        b"CF/oGaAF95HaW7qL15HehRjt86eWK4B2JZp3xFlrJ2T+F/HvQnRfGxQ0HsSK79eNiFMLzung3RN5Xoa1Sj6q4Y"
+        b"JTg5g5hmbfF237NjWI9buy+6Lk0hJX4sgTeKb7Bxia6zmG5tw5YXQP+kPpPUaH7uLFpcj/bkQtsUxcWfXDmu85"
+        b"gubdr6PrELJDer+OqsPjQs6dHa8WIbHBqoQfn3zPGJp7t4dZh9L7ou6uRjV5oy6Xw/s+uyH9YV8IPAM09x5jd3"
+        b"hPtzw60nuMnsuYhMMnpJqdeGdEA3OrQm2wFgLP/+4R9w5VmxzF4Tp0FO594fk9OVeGX6MWOl4S2aYMeCZHBvCj"
+        b"H0zPMfQ+habvizLq0FG5L+rNWowpLZ5Whcwgswl+cifKjX0KzbirxqjDoKd2v85hU99UbhhhUdMWSGmR5yM063"
+        b"5dd8OoQ8X7dQ5zesGJMv2pWYg8J9DMO4GTu2ueafl9USY1O8rUBBFSWuQ5hmYyd7d0HW4c1XuMnheeOWGGM4O7"
+        b"/xR5jqDZdy879BZv8KZ+X9R7D8+d5d+wRBPQnPuinZCuw67GfVHPP5xFHaW0EBmgOW9qXjh1qP6mZvTlVfSpQb"
+        b"QbfIqZ2dDA3J8wRgBdrbce7t7RpcbDxvAgY94jztslVh2uHL23S25Q06OO9ii/1zJmFnQ0A2LU4eub7psaN6xZ"
+        b"GtRWCZjXUs/7AHHubHcY66Gj+dYDD4+JY4w4nWFX9aHAnEKTd+P7PqMO9d8uuYzNk4hZ9t2ImI/Q5N34/vyW2z"
+        b"PXelMD1FeWUuB9oBpzAk29QejAFo+I2+3gnLce9AGQE7ALXIjW7hNzDE2/QehvbHJ25UzPe7sE1ErhpguhxHMM"
+        b"zXrr0ffDILftDcbnvqlZhEqxXyt6jqDZbz360Rz2NJJ1zn/r4Z5iwY9PVc8Y+m+9XdLqi4o8A/RffFOj0RcVec"
+        b"5A//G3S+IZvRw6oKEL5DmF/iPvu8+ZAakwJ9B/7N2x1kxTlTmGLpbnGLpgniPoP/nu+E94xtCF8wzQxfMcHFBh"
+        b"1u4T8wEVzzMBXQzPAD0oytp9Yj6g+rBongHaro8L5hlD27Fro/eiNHREXSDPMbRdHxm/R8oyx9BAPTR+7T6Q0E"
+        b"A9KoznFBryujCeT9AxtclrNws6oi6E5yw0zutCeM5BA/XY4LWbAw0rehE8E9AxtemeSWignpq6dvOh7fpkarpn"
+        b"GtquTz3DPTOgc9Sm7EWl0BlqMz0zoY/UnnnfOgG0bY9n5q3dUmhMbaxnLrQ9XhjrmQ8N1KZ6FkDbU99QzyJoTG"
+        b"2kZyE0UJu0ditCY2oDPUug7fnSQM8y6JTagLVbHTqhNsqzHDqiNsvzIZRCA/X370XzzArQ9mTpG+VZCdqerkz5"
+        b"1iX/p5AKdJb6+9buzP+DpASdUhvhWRXanq7N8awMHbk2xLM6tO19mOI5DP8PinVulbfB55EAAAAASUVORK5CYI"
+        b"I="
+    )),
+    "/home-remote-icon-192.png": ("image/png", base64.b64decode(
+        b"iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAMAAABlApw1AAAAwFBMVEX+///3+v32+v/2+v72+f20+uNn9sBn9b"
+        b"9ho5UbME0bMEwYKEAXJj4ZJTkWJTwWJTsVJTkWJDsVJDoXIzcVIzoVIzkVIzgVIjgUIzcUIjgUIjcUITcUITYT"
+        b"ITYUIDMTIDYTIDUTIDQTHzQTHzMSHzMTHjISHjMSHjISHjESHTERHTERHTASHDIRHDARHC8RGzERHC4QHC8QGy"
+        b"4QGy0PGzAQGi0QGiwPGiwPGisPGSsPGSoPGCoOGCkOFygNFiYKEiXE1vytAAAKbElEQVR42tWcC3PayBJG2w7Y"
+        b"SDi2A2sgMigYLB6WDcRAvCwP/f9/dWf0Qmh6XoqqrqZrq3a3dpM6R9GnkXp6DE227gR1j9SPTLWi+iepp7S6Yf"
+        b"1My3Gc57T6Sf0iNbqzbOUCPf47Cf+PHP8/Of6uhJ8KDIevGgZQues/HGoZQBX5dQygkvwaBlBNfnUDqCi/sgFU"
+        b"lX/4omYAFeV/ITW9t7QEqsY/GqkYQIX5lQygyvwqBlBpfgUDqDb/aDR7sBQEKss/Ho8lBlB1/tfXN6EBVJ5fYg"
+        b"DV5ycGLUsgUH3+14nAAEzgn0x8rgEYwT+dcg3ADH5qYFt6AtXiJwY/UQMwhZ9nAMbwcwzAHH5i4LAGYBA/agAG"
+        b"8c9ms8Vz3gCM4p/PGQMwi581AMP4icHgwgBM4397+31hAMbx5wzAPH7fzxqAgfwXBmAif9YAjOQnBsPYAMzk9/"
+        b"3PUWQAZvJ/fHx8jkMDMJV/sViHBmAsf2wA5vITg1fbAoP5icEo+hMwlX+xWL2C0fzEAMzmXyxAOr9Raf7VCu7N"
+        b"5kcFTOL/BMP5EQGz+FkBw/gZAdP48wLG8ecEzOO/FDCQ/0LARP6sgJH8GQEJ/4+HqMK/P2ar9RT/751z/ezRGm"
+        b"D8w3a7fR507btojVX516DI3/q1zNQm/YfNZovUbruntRyw/N2vQKWmMzX+VEDKb1v6Zb8P8vztQO03OvyeKfEn"
+        b"ArL7/2HbuNEva9/L8X8PrBqoVCOYzVT4YwFpflvPjZtbzbq5bU4G+etP+GsqFRtI+SMBOf8v+1ZfoLF1MP5rlY"
+        b"oM5PyhgPz5+bC0tPmJQNDL8TfgWo0/NphL+amAwvP/Yd8oIEAjcOYfdgn/lSp/ZDD3ZfxEQGX9elgWiYC9HGT4"
+        b"+4S/ps4fGfi+hH8NiutvkQi8Z/mHuvx5A5z/QoDL3xoVynDQS/n7I8p/rVlZAw7/FlSuf7EMW8deyj/ZFeDPGv"
+        b"D4MwKC+6dYhu1tP+H/OBTiPxtw+c8CovfPYhnuecnrz+alXow/MeDz/wGl9+enIhHYO8nr27Awf2Tw6XP5EwEh"
+        b"f+u9YIaj5evQxPg5rxCowTEjkOOPBcTX/2HLZljlTc6Jll+cn/MShxpYwYzHHwlIvr+QDN80pPU4eYlePxH+2j"
+        b"XU8YJviKwV+Dz+UED2/dja5AVubu+C/TEt9JMkjHAXfX2rXUFj506T78d5+v04Rla7GtQX3OsfCsj4u88P+Qjc"
+        b"NPoPneSTstPrdHq5cnrh/dM/oPxArumYxSc1Y9c7mmKPy38W4H+/Ixkmj5iOwvd7f2Pz+Nuz7Ad8KjB3GYOzAM"
+        b"b/B+T9h0c2wxkBUf+hi70/kFvCDvnx/gNjkGYY5U8ERP2TRyTD1qaj0D9pIwKE//uRz7/IC5A/r+ZhweX/Ann/"
+        b"p7VkM9ycOArnX9yvOnJHb776gv6Pf6jnBOrhM4jDHwmI+1fPd2wE3rsK/SuXROCKvaE/XCG/nVvarsII8PhDAT"
+        b"F/a4lE4NhR6L+RT2AkkGMRf3gHMQ0Kj89PBST9Q36GZf3DNpvHRtAeC/uHXmDlV0QSAT7/vyDtf3IzLOMfO0Eu"
+        b"At+urIMr6X/6zIoo5P8XpP1bXobl/dupk89jrf0m7d96cXvUi8sV8p8FePxPv5pshpcd53nAFvU489NlOP8EDV"
+        b"z9/rOQfwey/jma4aA/ecdrOUn75w4WgX7J/IkAv///uEcEnCa3HidJ/7+NraluyfyxgGD/Asuw6EPG2vfj/YuX"
+        b"LyYCzS+vZP5IQLT/0kG+hwWfMbfN5UvMn3+TIxE4lM4fCoj4e6OmzufkTWMb87/288sYjYBbNj8VEO5/Pem1hG"
+        b"i+YwF0GXPL5r8QwPbvWnotoRvr2I/37/rsm711dMvm34Fk/1FP4ObW3r7E+49vLvNa6fml82cE8P3TrlZPi7ym"
+        b"JvunQ3YZo3dQ2fz/gZj/p26Gg0G8/9tHI1A6fyrA2b/WzbAVCtD96z66jJXOnwjw9t91MxxGINx/dw/IMjYtnT"
+        b"8W4M4P6Ga4N435x19NZhk7vpbPHwnw5x+67w3dCETzDy66jJXPHwrw+QtkOJ7fwJex8vmpgGD+pLVhX0XFDd1h"
+        b"PH+CLmPj8vmJgGh+5vHIfo2JJhx682R+ZjZmlrGpyvU/nzHxw/+wlvD/B8L5nw6TYXKX7Pkd3ZTfRZcxOf82/z"
+        b"ue1mL+WIA3v+SMWIH9Y9y/TYo2WOJvynR+CVkF6rt4AEXE711Ou9h287gW8u9ByI+0dePtd8n8VRvt0Y5nYn4P"
+        b"e3TNhfyhAHd+rMO0hJLtd9n8mBtgTUV6E4ny67G9VCtYCfmpAH/+DclwYzIYyvmZZSz9phc+f/yASf5sJ+a/EG"
+        b"Dm97AMH3sK83vuyUL66uGfgYD/c92usY1dMf8ehPOHQ7YllJkfEMwfuujOwFWNvM/xn//o6j0X82cEWP4enmGl"
+        b"nz8ww/c2anbWIM9v16+YF9iVmP8AguuPZbi5HCjNf449zu7M92M7M16Z9g/JX8x+IPnX78e1mD8VwOZXsQzPVe"
+        b"dXvXlQRw12vElLZj+QRmAl4U8E0PlbNMOO6vytu53jBryN5Rr24J1J+GMBzvzwM5Zh5flhd+eiBry6riFb9CsJ"
+        b"fySA8ztLLMOO+vyzi05J8Ectme18Evm1hD8U4Fz/3h7L8FBjfps8V2p/M6dSP0n5qQBv/rwTsBF4f9GaP3fVB0"
+        b"XxQZuVjJ8IcOfne9i7tKM3P08NrmolCPD4DyD4+dUOJ8M68/+0xfut4LQZjYCMnwpw+LkZ1ju/4OqPW54nKuT8"
+        b"RIB3/oKXYd3zF26RgUua4GZ6Awn4D8A9P9LDM6x/fqSIAeF3A1+BPyOQP//ioBkucP7lw9M1oC/ep5PK9T8cgX"
+        b"t+Z9TBMlzk/I7v6xmEHw6HtRJ/KsDwOxsbGUfvFzp/5C90DGrfCP+fP2r8iQB7forN8C3dwCt2fsr72tXVTm7Q"
+        b"8ZQr8vxX5Y8FkPNfNMP5HcilOy54/svbkVdTxaJDijtV/kgAO7/WX7IvvPH2UZHza+S1qKFYWvyhAH7+brANcv"
+        b"23/ctfnL/zDoFqrTT4qQDv/KCT778N/ur8oJ9+P3reLC3yy/xskc/ktQ4/ERD8/Pnc/E9p5x/1+s9C/iP8H85v"
+        b"lsl/FjCUPxUwlT8RMJY/FjCXPxIwmD8UMJmfChjNHwuYy38Es69/JGAy/wkM5ycCZvOfwHD+E4zM5j/B/cho/h"
+        b"NY968m85/Ajg0M5ScCkYGp/FQgNDCVPxSgBqbyRwLEYGoofyxgW3dTM/kTgdTANP5UIDYwjv8sEBqYx58RIAYz"
+        b"8/izAsTAG5vGfyFADN5M478UiA1M4s8JhAZG8ecFqIFR/IxAaGAQPytADHyD+BGBC4PK82MCGYPq86MCqYEB/L"
+        b"iAbTV9Q/g5AqGBEfw8AWpgBD9XgBqYwM8XIAYLA/gFApFB1flFAqFB1fmFAsTgd9X5xQLUoOL8EoGMQUX5ZQKp"
+        b"QVX5pQKxQWX55QKhQXX5A7kAMfisLr+KAF0PKsuvJEAMVlXlVxO4MKgWv6JAxqBi/KoC1GBVRX5lgdigcvzqAu"
+        b"FdVD3+4H+dDnfqLyM2+QAAAABJRU5ErkJggg=="
+    )),
+    "/home-remote-icon-512.png": ("image/png", base64.b64decode(
+        b"iVBORw0KGgoAAAANSUhEUgAAAgAAAAIACAMAAADDpiTIAAAAwFBMVEX9///3+v32+v/2+v32+fy1+uNn9sBn9b"
+        b"9orp0jMEQbMEwaMEEYKEAXJj4WJTwWJDsVJDoXIzcVIzoVIzkVIzgVIjgUIzcUIjgUIjcUITcUITYUITUTITYU"
+        b"IDUTIDYTIDUTIDQTHzYTHzQTHzMSHzMTHTQSHjMSHjISHTQSHTERHTETHS8RHTARHDARHC8RHC4QHC8QGy8QGy"
+        b"4QGy0OGzAQGi0QGiwPGiwPGisPGSsPGSoPGCkOGCkOFygNFiYLFCWOVwn7AAAcI0lEQVR42u3df1vaShbA8bGg"
+        b"AlKLW6soUFBUGhWstV7LvVDe/7vaJPwKIYGcyTkzk5kzf+xfu8/d536+hpMZSEQdvj5jrlP4+rJ3NeLrf6nra9"
+        b"r6Fl+Xqau5WFep6zp1fV+sbrdXr2lYgv0N8ddUgGB/U/y73bt6AQJgfzJ/LQUI9jfHX0cBgv0N8tdQgGB/k/zV"
+        b"FyDY3yh/5QUI9jfLX3UBgv0N81dcgGB/0/zVFiDY3zh/pQUI9jfPX2UBgv0N9FdYgGB/E/3VFSDY30h/ZQUI9j"
+        b"fTX1UBgv0N9e/1lBQg2N9UfzUFCPY31t8v4LP2ANhfo3+v551qDoD9tfr3bgenWgNgf83+t+QFCPY32p+8AMH+"
+        b"ZvtTFyDY33B/4gIE+5vuT1uAYH/j/UkLEOxvvj9lAYL9C+BPWIBg/yL40xUg2L8Q/mQFCPYvhj9VAYL9C+J/e0"
+        b"tyMiTYvyj+/T5FAYL9C+NPUoBg/+L4UxQg2L9A/gQFCPYvkn//7vGUMAD2N97/DrsAwf7F8scuQLB/wfyRCxDs"
+        b"XzR/3AIE+xfOH7UAwf7F88csQLB/Af0RCxDsX0R/v4AviAGwf+H8Hx6QChDsX0x/rAIE+xfUH6kAwf5F9fcLaC"
+        b"AEwP6F9R8MnhtmBcD+av0xChDsX2B/hAIE+xfZP38Bgv0L7Z+7AMH+xfbPW4Bg/4L75yxAsH/R/QeDx7buANhf"
+        b"p79/DejqDYD99fr714CuzgDYX7d/jgIE+9vgL1+AYH8r/KULEOxvh79sAYL9LfGXLECwvy3+cgUI9rfGfzB47q"
+        b"kNgP3N8h948AIE+1vk78ELEOxvkz+8AMH+Vvn7BdyqCYD9zfT3vOGtigDY31R/YAGC/W3zhxUg2N86f1ABgv3t"
+        b"84cUINjfQn9AAYL9bfTPXoBgfyv9Mxcg2N9Of7+AO4oA2L8o/o+PP+/wA2D/4vhnK0Cwv7X+mQoQ7G+vf5YCBP"
+        b"tb7P/4vLcAwf42+z/vLUCwv9X+ewsQ7G+3/74CBPtb7r+nAMH+tvvvLkCwv/X+OwsQ7G+//64CBPs74L+jAMH+"
+        b"LvinFyDY3wn/1AIE+7vhHxRQlwiA/W3xf34e/aqDA2B/e/yHw+FrHRgA+1vln1SAYH+H/BMKEOzvkv9waw4Q7O"
+        b"+S/3AUL0Cwv1v+8QIE+zvmHytAsL9r/psFCPZ3zn+jAMH+7vlHCxDs76B/pADB/i76rwsQ7O+k/6oAwf5u+i8L"
+        b"EOzvqP+iAMH+rvrPCxDs76x/WIBgf3f9Ry8vdcH+7voHCQj2d9l/NBLs77R/JAD2d9F/HQD7O+m/mgHY303/ZQ"
+        b"Ds76j/IgD2d9V/HgD7O+sfBsD+7voHAbC/w/5+AOzvsv+LYH+n/X8J9nfaXyIA9rfJHx4A+1vlDw6A/e3yhwbA"
+        b"/pb5AwNgf9v8YQGwv3X+oADY3z5/SADsb6E/IAD2t9E/ewDsb6V/5gDY307/rAGwv6X+GQNgf1v9swXA/tb6Zw"
+        b"qA/e31zxIA+1vsnyEA9rfZf38A7G+1/94A2N9u/30BsL/l/nsCYH/b/XcHwP7W++8MgP3t998VAPs74L8jAPZ3"
+        b"wf9NsL/T/qkBsL8b/mkBsL8j/ikBsL8r/skBUPkn/0++7l8Xi7W/kO3VTlrS/p356sXXViH7V1ofSv0TAyD7+7"
+        b"+6ifzJ3sDXPXz9SFyPd5L+rZ+/c66PvcvzFPonBUB3/T8xZp3fyvlP6tV8a+//s/rJ+Jenzj8hALLr/9XJsTGr"
+        b"Nr6Q8D+bVcr0qzL72Vfmvx0A2d//6XvtyJR1fOK1wf6d1qwixIEgXp9EcgE0/lsB0F3/T98rR4b8/R9VhnD/1u"
+        b"B3RRyUS+SrnFgAkX88AML7v9OxQQFML8D+D/7ff7n0ScFKKoDKPxYAoX/j2+mxMQHUNgPI7P9JzdougMx/MwDK"
+        b"/Z/GzYkpARwd117bBvtvF0DnvxEA6f7f6WvNmAvA8febNsx/qNQ/XgChfzQA2v1fo2bA6CdABv+zj0e1/psFUP"
+        b"pHAiDe/z99rRg5AmTxn1UPFftHCyD1XwdA7N+4qhs0A46bMP+ycv91AbT+qwCoz/8a9zVzZsDTH23j/ZcFEPsv"
+        b"AyA//w32AY0ZAVYXAJP9FwUMaP0XAdCf/xs5A5rtPy/gdUDqPw9Awfc/TJwBM/lX9PlHCiDzDwNQ4G/QDLg6Cc"
+        b"rmLzT6LwsY0fkHAaj4/pdJM+DiJCijf1mn/6IAj87fD0DJ9/+MmgHDT4D9/p3Av1T69El7Ab88Mv83oeb7nybN"
+        b"gOEIkMG/ZYJ/pgJy+GcIAOX7v1+MmQHnJ0H7/efH//r9MxSQx/9dKPH/n0kz4PebdgZ/dcf/eQvI5b83AJzv/x"
+        b"s1A04vsvp/MmTtLCCf/74AkH7/YdIMWFsHkOp/ZpT/zgJy+u8JAOv3PyZ9Haw2bu71/zDLf0cBef13B4D2+6//"
+        b"3VRMOgna5z+pGuafWkBu/50BIPqb83WwyvICkO6vc/sfVkB+/10B4P3+88urUdtARfRPLADBf0cAiL//NXAGLJ"
+        b"x/QgEY/v8IFb//NmcGPDo+GbaL6b9VAIp/agCov///em9MAJXXnf7fDPaPFYDjnxYArr9JM2DwCbDj779isP9G"
+        b"AUj+KQHgPv/DpBkwGAF2+YtPBvtHCsDyTw4A+fkvX4yZAcOToJ3+JaP9VwWg+ScGgP38ny8GzYDd2xujj/+zFf"
+        b"CE5p8UAPrzn0yaAafNNP/bQvjPC3h7wvJPCADf36AZsJYWwPXDxJjj3wwFjJ+Q/LcDwH/+m1Ez4Pg6xX9WEeVP"
+        b"xVh+AVh//9sBEDz/z6QZ8PRHt/D+QQHVWR/HPx4AxfMfDZoBK8kXgG/F8i8dlKuTJxz/WAAkz//8+gMYAN3DoS"
+        b"qzpBHgW47j/1K+J4JJXgAO/2L5bwZA438PnAGPKjWqdTLsJm7/S//6u5zzkWBl2SnQQ/LfCIDm+b8N4AhwdPx5"
+        b"9j7evaZya+Z1cY9//L/FSo4l+b2TXQFA/aMBED3/uQEcAY4qp4uHCp+nrgv4Cp8bjO5fqc5yLZkCghEgLQCwfy"
+        b"QAqud/wwOYNtQ9/zun/2x81oqsTupKfFx066dMASVRPhuPkPzXAVD5f71qQEeAcaMI/uEDHR9buZ7/3pcpwP/c"
+        b"SbkASPivAiB7/j98BqyFASjxz3H8Xw78H/o5n/8/eIUXkDoCyPgvA6B7/wN8Bjy5v1Tkfy3/629//K/MWv3c73"
+        b"+QKCDYBvKw/BcBEL7/Az4C/FDmP5H+9bd/3ajMzjDe/wEuwB8BqtMRlv88AMr3v0jNgEr8O7/lr/8+Ao4/vIBg"
+        b"BMDzDwOg9IfPgP4IoOb9P/4AKO1/iOY/HHqwApJHAFn/IADS9z9JzIDv52re/3QmuwHsEzyOW3jvf/J+Qf6fJA"
+        b"Yg7e8HQPv+L/gMWL9vqnn/V2smtQMc3v79bmG+/6s/rZezPoogcRtI3v8fQfz+N/gIoMq/M/xcFiWJfThRGT92"
+        b"UN//1gd8GCVtA+Xw3w4A+f1/EjPguZr3/7Vm1YOy3O1/p4/7/r8+4CMgYRsoj/+HoPX/enlZgc6A52re/yg1Ao"
+        b"S3/2fI/iNvcggIID4C5PKPB4D9/s/GjxrSDIj+/s8zqV1Y/wO4hf3+T29cz/5htLUNlM8/FgD6+18bY6QZEN2/"
+        b"Mzg7hG/Crm7/Md//6s2q5bLsNlBO/80A8N//izUD4r//N9wGKsne/qO+/xc6AmD6bwRA8P7nxivKDEjw/mf4Nl"
+        b"B4+tsieP+zN5MeAXL7RwMg8P/6vX6MMANSvP8bOgJETn+x/T/OICNANID8/pEAKN7/Dp0Bj45rwws1738HbgOV"
+        b"I7f/yO9/D0YAuW0gBP91ABT+EjPg5+0ZgMS/9xu0DVT+tL79R/YHjQAb20AY/n8Epb/EDLh9E0jif9caZ/+zC/"
+        b"+9r27/sf3nAWRdB+ttIBT/ZQA0/hIz4NYIQON/14SMAKWDw9XtP7q/996CfLl8NQLg+C8CIPKXmAHjNwFE/rAA"
+        b"gs2XMyL/0ej9DPRV8sUuAJL/PAAif4QZkMr/rvf7EPLBW/3dp/IfjX5Bvkg+wfUPA6Dyl5gBTzdnQEL/KuTW6/"
+        b"CD0N+fAtJWwj8I2T8IgMw/9wxI5u9/AlRhX8FoEfrjP/81u78fAJ1/3hmQzh86AiwCsND/jyD0zzkDEvrfQbaB"
+        b"wl9jdyz13xFAbv+cMyClP2gbyJ8BT4MZ0Er/saDzzzcDUvrDtoGCA7iOrf6pASD4Xzam8jMgqb/MCGCpf1oAGP"
+        b"7Ni3vps2Baf2AA5eqsY6t/SgA4/jcnsmfBxP7QbaCT331b/ZMDQPFvNl7hPwttKvKHbgNZ658YAI5/Ez4DnnfC"
+        b"B3m04Ssexk5/iW0ga/2TAkDyb8JnwNn1/f39j+xrwbA9oA0fdvlLzIDW+icEgOUvMQNen8itenydnD/s8AdvA0"
+        b"371vpvB4DnD54BER8JOX8mcIo/aBvIHwHuHvvW+m8FgOYPngExHxB5HD4QMMX/rjUBbQOlfALY4R8PAM8fPAPi"
+        b"vhlohz/OCGCJfywARH/wDIgawKyZ7g/fBurb678ZAKZ/81LfayKC1wKk+z/cfsC2gRK2Aazx3wgA0//q8l7bay"
+        b"KCEaC3wz//NpA9/tEAUP2vvr7rHAF2+D9c594Gssg/EgCu/1VjrHMEaKX7P1xDZ8COxf7rAJD9r3TOgLVpK93/"
+        b"oZNzG8gq/1UA2P6XN42KthGg9t5L978FbgMNhgOL/ZcBYPvrnQF7D71U/4cOdBuoY7P/IgB0/yut20DzESDZP+"
+        b"cIYJv/PAB8f60z4HwESPEHBnCwuQ1knX8YAIG/3hnwv1a6/0Mftg10+jqw2T8IgMJf6wzY8Ho7/H+fgGbA6AXA"
+        b"Qn8/AAp/rTNgxb8ApPoPOoBHcsVGABv9x4LEX/cMmO4/aEF/F96x2v9fQeKvdwb8r53uDwog+F34eGC1f2oA+f"
+        b"w1zoBHx6ePvXT//uMd5Jlsh63lNpCl/mkB5PTXOQNWpu10/4HsNpCt/ikB5PTXOwPO2un+0BFgGYC1/skB5PXX"
+        b"OgPWYleADX9gAMttIHv9EwPI7a9xBjw6PnntpfsPgNtAZ+E2kMX+SQHk97/6+q5vBNjtL7MNZLN/QgAI/pc3nw"
+        b"0ZAWL+UttAVvtvB4Dgf3UBfU0E5ggQDSDuL7MNZLf/VgAY/hpnwPDLIOn+EttAlvvHA0Dx1zoD3j300v0ltoEs"
+        b"948FgOOvdQZcfwJs+0tsA9nuvxkAkr/OGXA9AiT4S2wD2e6/EQCSv8YZMDICJPlLbAPZ7h8NAMtf5wxY6S1GgE"
+        b"R/6DbQl98D2/0jAaD565wBlyNAij94G8h6/3UAeP4GzIDJ/hLbQNb7rwJA9L+81zgDhidBKf4S20DW+y8DQPS/"
+        b"uhjqmwEbwZdB0vyltoEs918EgOl/da5xBgwuAKn+0G2giQP+8wBQ/a/PoY+Hw1vBCJDqL7MNZL1/GACu/3UT9m"
+        b"iQo0oNbZ289tL9JbaB7PcPAkD3B70m4uj4dDaVXfE3Kg13+cNGgPB34fb7+wEg+1+fwx4NclRpNM8vElczbbWW"
+        b"K/7E2J3+A9CDAUT57MOz3/9fge1/DZwB/cHtAuH5zzv2f9fbQKfAbSAH/LcDyOsPnQHjAZD5B9tAB7BnA5H7r/"
+        b"8b6WvZA43/fwLbHzwD1jYCoPMHz4DTvkf99z9JX6s55+/8P/6OSfzjAWD4A2fAE6+txB8WQOolAPX6/7metj5v"
+        b"rf6Ywj8WQH5/+Ax4cd9W4t8ftg4BAZTKB5WEKQDz+j+plgGrOnsi8N8MAME/1wxI6T/ofwCeDxneCCZcAzD//r"
+        b"1ZVXzK+M7wA1Gu/n0j8N8IAMM/zwxI6u9/AgCeDzn/Qoj/V9eiu/4/BR9JpWwruCkh8Y8GgOKfYwak9QeOAKsC"
+        b"+mT3fy9TyMlEJfoJgOcfCQDLX3YGJPYHbQOt/rWXTyZ9Kv8J6HmF0QAQ/dcB4PjLz4DU/qBtoOi/958ezf7PE+"
+        b"DbKcHG9OyFwn8VAJK/9AxI7Q/bBtoo4NEj2f97Anwk+SPAPx9vFP7LALD8ZWdAcn+JEWBVQJ9k//dpJjcC4Pov"
+        b"AkDzv256MjMgvb9sAMsC0P1fJmdSIwCy/zwARH/Yo0EWM6AC//7wrHwgE0Ap3BLEP/8JRoDs3045WI4A2P5hAH"
+        b"j+8BEgmAEV+A8GD69yV4CggOqqALzzvyfY9xPPJm8k/kEAiP5+APARQIn/oP9T8jNgsR2Aff4LnAHnFwB8fz8A"
+        b"TH+ZGVCN/8Drv/48lCxAlKuTPq7/y8tf+AxI4P+fQPVvds7BM6Aif89rjatl2QIOZ6+DEab/E/QnCk80/jsCkP"
+        b"CXmAGHbVX+fgEz+QIqs1cP8fr/5vuXStlHgOAkiMR/IjD9JWbAh7Yy/3kBB9IFeB6a/0d4DgS5AFH5pwYg5Q+f"
+        b"AWcXCv3zFtBC9Yf9s5+I/NMCkPOXngEV+QcFAC69298PQZr/gfcj0QCw/VMCkPSXnQGV+XteR7qAg93XgMz+/V"
+        b"kVdjcyPwki8k8OQNJfdgZU6D+/BhyUpLcDMPyBk2jw9trxG5F/YgCy/pIzoFL/sICDcklyO2Ca8CLxYD0t1t4r"
+        b"BNw/8glA4J8UgLQ/fAQIZkDF/p53Jr0l6P8pzj4S/rVPsq7pWOJOdBUAhX9CAPL+UjOgcn9v0J9IF1A5O6nnWC"
+        b"f9igD/o8OTICr/7QBy+F/dfAfPgOr9/QJeZa8BJVHOucSnMvyfeTZ5o/LfCiCH/3XztQadAbsa/D2vP5Q/GBL5"
+        b"Vknmgye4ABD5xwPI4//9YgqeAbs6/L1HvwDJg6FSziW3BfVE5h8LIJe/HwB0Bmzq8X98DB4WIleA8hWeBJH5bw"
+        b"aQz//75Tt0Bmxq8vcLmBWkgOAkaPZG5r8RQE7/9o/TY+AM2NTl//jYKkgB4UkQnX80gJz+35tDnBlQif/js/zB"
+        b"kOIAKqtPAAL/SAB5/eEzYPO+q83/8fm5BTqTNSAACv91ALn9kWZAZf7zAkqGFzA/CaLzXwWQ3//75RhhBlToPy"
+        b"/goGT6CPDn3zc6/2UACP4oM6BS/7CAA7M/BVafAET+iwAQ/L+3EfYBFfsv5oAiBEDlPw8Aw7+LMAMq93/2pA+G"
+        b"VAVwEI4AZP5hACj+3fwzoHp/v4BXo68BwUnQ9I3QPwgAx7/bzDsD6vB/fpb/xZCqbaAXSn8/ACT/3DOgHn/DCw"
+        b"hHAEr/iUDy7+adAXX5+wVMTkzdFA6+hTb7h9J/FUBe/7wzoD5/vwBTjwX8v//PszdS/2UAuf27F7M8M6BO/+dn"
+        b"Qw+Gguv/7IXWfxFAfn9/BsgxA+r1f37uGHgwFD6Z4l9q/3kAKP51+RlQt/9wGD5F0qgtwXLg/+eN2j8MAMHfvw"
+        b"mEjQDRGVC//3DYMexgqCzCZwKQ+wcBYPjnmQFN8B8O+0YdDIXjP+393yoAFP8cM6AZ/uE1wJiDIXX+E4HjLz8D"
+        b"muI/HJlzMKTQf0cAQH/JGdAc/5HnGVJAePuvyH8qUPylZ0CD/P0C3o0oILz9V+WfGgDMX3YGNMrfL+CX/gL23P"
+        b"5j+6cFAPSXnAEN8/cL0H44vOf2H90/JQCov9wMaJz/aNSf1rVuCs9v/xX6Jwcg4S8xAxro7xeg9VhgPv7/Ueif"
+        b"GADYX2oGNNJfbwEa/JMCgPvDvw7WvO+Z6T8vQM/B0J7bfxL/hAAk/GW+D2iqv74C9tz+0/hvByDj376/gM6ALW"
+        b"P9gwJ0HAztuf0n8t8KQMa/2/ZOoDNgy1x/LQXMb//V+8cDkPIHbwP5M2DPYP95AUoPhvbd/pP5xwKQ84ePAK1B"
+        b"z2T/RQHm3P7T+W8GIOkvsQ/YMtt/UYCyNb/9+6PBfyMAWf/2feP4CLLmAZjsP/KCB4kpW/r8owHI+ne7940aaJ"
+        b"289gz3H42exr+qFTWrWtHnHwlA3r/bvZ1C1mxovr9/DXiZqVsvuvzXAeTx96eAzdVMW61wFcF/9PKy2KpI/cc9"
+        b"oa03bf6rAPL5q3n/t2L/jM9/T1jvi/VP6qJ6/wfYfxkA+zvqvwiA/V31nwfA/s76hwGwv7v+QQDs77C/HwD7u+"
+        b"w/FezvtP+OANjfBf/0ANjfCf/UANjfDf+0ANjfEf+UANjfFf/kANjfGf/EANjfHf+kANjfIf+EANjfJf/tANjf"
+        b"Kf+tANjfLf94AOzvmH8sAPZ3zX8zAPZ3zn8jAPZ3zz8aAPs76B8JgP1d9F8HwP5O+q8CYH83/ZcBsL+j/osA2N"
+        b"9V/3kA7O+sfxgA+7vrHwTA/g77+wGwv8v+U8H+Tvv/FezvtP8yAPZ31H8RAPu76j8PgP2d9Q8DYH93/YMA2N9h"
+        b"fz8A9nfZ/69gf6f9MwTA/jb77w+A/a323xsA+9vtvy8A9rfc/6/osb/L/n9F/Zb9Hfb/K2r1O/Z3198PILUA9n"
+        b"fAPwggpQD2d8E/DCCxAPZ3wn8eQEIB7O+G/yKArQLY3xH/ZQCxAtjfFf9VABsFsL8z/usAIgWwvzv+kQBWBbC/"
+        b"Q/7RABYFsL9L/hsBhAWwv1P+mwH4BbC/W/6xANYFsL8b/vEAlgWwvyP+WwHMC2B/V/y3AwgKYH9n/BMCqNUHff"
+        b"Z3xT8pgFrt+oH9HfFPDqDWfmB/N/xTAkgqgP1t9E8LYLsA9rfSPzWAeAHsb6d/egCbBbC/pf47AogWwP62+u8K"
+        b"YF0A+1vrvzOAZQHsb6//7gDmBbC/xf57AggKYH+b/fcFUGsP2N9m/70BrApgfyv99wewKID97fTPEEBYAPtb6p"
+        b"8lgFprwP62+mcKwL8GsL+l/tkCiBfA/tb4ZwxgswD2t8c/awDRAtjfIv/MAawLYH+b/LMHsCyA/a3yBwQwL4D9"
+        b"7fKHBBAUwP6W+YMC8Atgf8v8YQHUuo/sb5c/MIB5Aexvjz80gKAA9rfIHxyAXwD7W+QPDyBDAexfHH+JAPYWwP"
+        b"4F8pcJYE8B7F8kf6kAdhbA/oXylwtgRwHsXyx/yQBSC2D/gvnLBpBSAPsXzV86gMQC2L9w/vIB1LrP7F98/xwB"
+        b"1BrP7F94/zwBxApg/yL65wpgowD2L6R/vgAiBbB/Mf1zBrAqgP0L6p83gEUB7F9U/9wBhAWwf2H98wfgF8D+xf"
+        b"VHCCC9APY33x8jgLQC2L8A/igBJBfA/kXwxwmg1hixfzH9kQLYLoD9i+GPFUC8APYviD9aAJsFsH9R/PECiBbA"
+        b"/oXxn+EFsC6A/YvjjxnAsgD2L5A/agDzAti/SP64AQQFsH+h/JEDqDV+sn+h/LEDWBXA/sXwRw9gUQD7F8QfP4"
+        b"CwAPYvij9BAH4B7F8Yf4oA0gtgf+P8SQJIK4D9zfOnCSC5APY30J8ogKQC2N9Ef6oAtgtgfyP9yQKIF8D+ZvrT"
+        b"BbBZAPsb6k8YQLQA9jfVnzKAdQHsb6w/aQDLAtjfXH/aAOYFsL/B/sQBBAWwv8n+1AHUGu/sb7I/eQC1+oj9Df"
+        b"anD6BWf2V/c/0VBBAWwP6G+qsIoFb/9cL+hvorCcAvgP0N9VcTwN4C2F+Xv6IA9hTA/tr8VQWwswD21+evLIAd"
+        b"BbC/Rn91AaQWwP46/RUGkFIA+2v1VxlAYgHsr9dfaQAJBbC/Zn+1AWwVwP66/RUHECuA/bX7qw5gowD21++vPI"
+        b"BIAexvgL/6AGr1F/Y3x19DAIsC2N8I/9n/AYfh7BFU5f07AAAAAElFTkSuQmCC"
+    )),
+}
+
+HOME_REMOTE_HEAD = """<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="/apple-touch-icon.png">
+<link rel="manifest" href="/home-remote.webmanifest">
+<meta name="apple-mobile-web-app-title" content="Cafe Remote">
+<meta name="apple-mobile-web-app-capable" content="yes">"""
+
+HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same-origin server handlers. */
+(() => {
+  "use strict";
+  let timer, controller, failures = 0;
+  let interval = 1000 * Number(document.body.dataset.refresh || 12);
+  const route = location.pathname + location.search;
+  const schedule = (delay = interval) => {
+    clearTimeout(timer);
+    if (!document.hidden) timer = setTimeout(refresh, delay);
+  };
+  const normalized = (el) => {
+    const clone = el.cloneNode(true);
+    for (const field of clone.querySelectorAll('input[name="id"]')) field.removeAttribute("value");
+    return clone.outerHTML;
+  };
+  async function refresh() {
+    if (document.hidden || controller) return;
+    controller = new AbortController();
+    const timeout = setTimeout(() => controller?.abort(), 4500);
+    try {
+      const res = await fetch(route, {
+        credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal
+      });
+      if (res.status === 403) {
+        for (const control of document.querySelectorAll('form button')) control.disabled = true;
+        throw new Error("Owner access lost");
+      }
+      if (!res.ok || !res.headers.get("Content-Type")?.startsWith("text/html")) throw new Error("No update");
+      const next = new DOMParser().parseFromString(await res.text(), "text/html");
+      const seconds = Number(next.body.dataset.refresh);
+      if (![2, 4, 12].includes(seconds)) throw new Error("Unexpected page");
+      interval = seconds * 1000;
+      failures = 0;
+      document.getElementById("refresh-offline")?.setAttribute("hidden", "");
+      for (const panel of document.querySelectorAll("[data-live][id]")) {
+        const incoming = next.getElementById(panel.id);
+        if (!incoming || normalized(panel) === normalized(incoming) || panel.contains(document.activeElement)) continue;
+        if (panel.id === "recent-jobs" && panel.querySelector("details[open]")) continue;
+        const current = panel.querySelector("select")?.value;
+        const select = incoming.querySelector("select");
+        if (select && current && [...select.options].some(option => option.value === current)) {
+          for (const option of select.options) option.toggleAttribute("selected", option.value === current);
+        }
+        if (panel.matches("details[open]")) incoming.setAttribute("open", "");
+        if (panel.querySelector(".more-controls[open]")) incoming.querySelector(".more-controls")?.setAttribute("open", "");
+        panel.replaceWith(document.importNode(incoming, true));
+      }
+    } catch {
+      if (!document.hidden) {
+        failures++;
+        document.getElementById("refresh-offline")?.removeAttribute("hidden");
+      }
+    } finally {
+      clearTimeout(timeout);
+      controller = undefined;
+      schedule(failures ? 12000 : interval);
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      clearTimeout(timer);
+      controller?.abort();
+    } else schedule(0);
+  });
+  schedule();
+})();
+"""
 
 ACTIONS = {
     "open-steam": "Open Steam", "open-nvidia": "Open NVIDIA Control Panel",
@@ -49,6 +346,24 @@ PLAY_ENABLED = PLAY_ACTIONS.keys()
 DO_ALL_REQUIRED = {"logfc", "apply-profile", "apply-graphics", "play-exec"}
 DO_ALL_STAGES = ("Checking Steam", "Verifying FACEIT session", "Applying profile", "Applying game graphics", "Starting CS2")
 V2_ACTIONS = ACTIONS.keys() | PLAY_ACTIONS.keys()
+DO_ALL_DETAILS = {
+    "opening_steam": (0, "Opening Steam", "Cafe is asking Windows to start Steam."),
+    "steam_started": (0, "Waiting for Steam sign-in", "Steam launch was requested. If Steam shows a sign-in prompt, finish it on Windows."),
+    "steam_ready": (0, "Steam session confirmed", "Cafe found a signed-in Steam session."),
+    "steam_already_running": (0, "Steam already open", "Cafe can use the existing signed-in Steam session."),
+    "steam_ready_after_launch": (0, "Steam opened", "Cafe confirmed the signed-in Steam session after opening it."),
+    "waiting_faceit": (1, "Waiting for FACEIT sign-in", "Finish FACEIT sign-in on the Windows PC. Cafe will recheck."),
+    "waiting_faceit_ac": (1, "Waiting for FACEIT Anti-Cheat", "If Anti-Cheat needs attention, check on Windows that it is connected with the selected account."),
+}
+STEAM_FACTS = {
+    "steam_started": "Steam launch was requested.",
+    "steam_ready": "Steam sign-in was confirmed.",
+    "steam_already_running": "Steam was already open and signed in.",
+    "steam_ready_after_launch": "Steam opened and sign-in was confirmed.",
+}
+PINNABLE = {"wake": "Power on", "open-steam": "Open Steam", "do-all": "Do All",
+            "open-cafe": "Open Cafe", "open-nvidia": "Open NVIDIA Control Panel", "detect-pc": "Check Steam"}
+DEFAULT_PINS = ("wake", "open-steam", "do-all")
 PLAY_JOB_ID = re.compile(r"[A-Za-z0-9_-]{43}")
 PLAY_CLAIM_TTL = {"logfc": 240, "do-all": 390}
 
@@ -197,6 +512,10 @@ class Remote:
             cancel INTEGER NOT NULL DEFAULT 0);
           CREATE TABLE IF NOT EXISTS job_do_all_reason (
             id TEXT PRIMARY KEY, reason TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS job_do_all_detail (
+            id TEXT PRIMARY KEY, detail TEXT, steam TEXT);
+          CREATE TABLE IF NOT EXISTS owner_preferences (
+            id INTEGER PRIMARY KEY CHECK(id=1), profile TEXT, pinned TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS device_play (
             id INTEGER PRIMARY KEY CHECK(id=1), allowed TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS event (key TEXT PRIMARY KEY, value REAL NOT NULL);
@@ -223,6 +542,7 @@ class Remote:
             self.db.execute("DELETE FROM job_play WHERE id NOT IN (SELECT id FROM job)")
             self.db.execute("DELETE FROM job_do_all WHERE id NOT IN (SELECT id FROM job)")
             self.db.execute("DELETE FROM job_do_all_reason WHERE id NOT IN (SELECT id FROM job)")
+            self.db.execute("DELETE FROM job_do_all_detail WHERE id NOT IN (SELECT id FROM job)")
 
     def once(self, key):
         if not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", key):
@@ -275,6 +595,18 @@ class Remote:
     def allowed_play(self):
         row = self.db.execute("SELECT allowed FROM device_play WHERE id=1").fetchone()
         return json.loads(row[0]) if row else None
+
+    def preferences(self):
+        row = self.db.execute("SELECT profile,pinned FROM owner_preferences WHERE id=1").fetchone()
+        return (row[0], tuple(json.loads(row[1]))) if row else (None, DEFAULT_PINS)
+
+    def save_preferences(self, profile, pins):
+        if ((profile is not None and profile not in PLAY_PROFILES) or len(pins) > 3
+                or len(set(pins)) != len(pins) or any(pin not in PINNABLE for pin in pins)):
+            raise ValueError("Choose a valid default profile and up to three distinct shortcuts.")
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO owner_preferences VALUES(1,?,?)",
+                            (profile, json.dumps(pins)))
 
     def busy(self):
         return bool(self.db.execute("SELECT 1 FROM job WHERE state IN ('queued','claimed') AND expires>?",
@@ -446,18 +778,35 @@ class Remote:
                 payload.update(profile=profile, revision=revision)
             return payload
 
-    def do_all_progress(self, job_id, stage):
+    def do_all_progress(self, job_id, stage, detail=None):
         if not PLAY_JOB_ID.fullmatch(job_id) or type(stage) is not int or not 0 <= stage < len(DO_ALL_STAGES):
             raise ValueError("Invalid Do All progress.")
+        if detail is not None and (not isinstance(detail, str) or detail not in DO_ALL_DETAILS
+                                   or DO_ALL_DETAILS[detail][0] != stage):
+            raise ValueError("Invalid Do All progress detail.")
         self.cleanup()
         row = self.db.execute(
-            "SELECT d.cancel FROM job_do_all d JOIN job j ON j.id=d.id WHERE j.id=? AND j.state='claimed'",
+            "SELECT d.cancel,d.stage,t.detail,t.steam FROM job_do_all d JOIN job j ON j.id=d.id "
+            "LEFT JOIN job_do_all_detail t ON t.id=j.id WHERE j.id=? AND j.state='claimed'",
             (job_id,),
         ).fetchone()
         if row is None:
             raise ValueError("Do All job is no longer active.")
         with self.db:
             self.db.execute("UPDATE job_do_all SET stage=MAX(stage,?) WHERE id=?", (stage, job_id))
+            if stage >= row[1]:
+                previous_detail = row[2] if stage == row[1] else None
+                steam = row[3]
+                # A generic later tick cannot erase a confirmed earlier Steam fact.
+                if detail in STEAM_FACTS:
+                    if detail == "steam_ready_after_launch":
+                        steam = detail
+                    elif detail == "steam_ready" and steam == "steam_started":
+                        steam = "steam_ready_after_launch"
+                    elif steam not in ("steam_started", "steam_ready_after_launch"):
+                        steam = detail
+                self.db.execute("INSERT OR REPLACE INTO job_do_all_detail VALUES(?,?,?)",
+                                (job_id, detail or previous_detail, steam))
         return bool(row[0])
 
     def stop_do_all(self, job_id):
@@ -476,6 +825,16 @@ class Remote:
             "SELECT d.id,d.stage,d.cancel FROM job_do_all d JOIN job j ON j.id=d.id "
             "WHERE j.state IN ('queued','claimed') AND j.expires>? LIMIT 1", (self.clock(),),
         ).fetchone()
+
+    def dashboard_active_job(self):
+        row = self.db.execute(
+            "SELECT j.id,j.action,j.state,p.profile,d.stage,d.cancel,t.detail FROM job j "
+            "LEFT JOIN job_play p ON p.id=j.id LEFT JOIN job_do_all d ON d.id=j.id "
+            "LEFT JOIN job_do_all_detail t ON t.id=j.id "
+            "WHERE j.state IN ('queued','claimed') AND j.expires>? ORDER BY j.made LIMIT 1",
+            (self.clock(),),
+        ).fetchone()
+        return row
 
     def result(self, job_id, result, *, v2=False, reason=None):
         self.cleanup()
@@ -508,7 +867,7 @@ main{min-width:0}h1,h2,p,dl,dd{margin:0}h1{font-size:clamp(29px,4vw,42px);letter
 .links a,.sidebar a,.mobile-nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;border:1px solid var(--border);border-radius:10px}
 a[aria-current="page"]{background:#283223}.hero,.card{padding:17px;border:1px solid var(--border);border-radius:18px;background:var(--panel);min-width:0}
 .hero{background:linear-gradient(110deg,#252d1f,#171b15);margin:18px 0 12px}.hero p{margin-top:8px}.hero h2{font-size:25px}
-.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:16px}
+#home-metrics{margin-top:14px}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:16px}
 dd{margin:7px 0 4px;font-weight:680;overflow-wrap:anywhere}.time-note{color:var(--muted);font-size:12px;margin-top:6px}
 .section+.section{margin-top:16px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 button{font:inherit;min-height:44px;border:1px solid #465140;border-radius:10px;padding:8px 11px}button:disabled{color:#a4ad9e;background:#232820}
@@ -517,7 +876,16 @@ button{font:inherit;min-height:44px;border:1px solid #465140;border-radius:10px;
 .notice{padding:12px;border:1px solid #a0784e;border-radius:12px;background:#30271b;margin:12px 0}
 .jobs{list-style:none;margin:10px 0 0;padding:0}.jobs li{padding:10px 0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px}
 .jobs li+li{border-top:1px solid var(--border)}.job-state{font-size:13px;font-weight:680}.agent-title{margin-bottom:12px}.rail dt:not(:first-child){margin-top:12px}.mobile-nav{display:none}
-details summary{cursor:pointer;font-weight:700;padding:8px 0}footer{font-size:12px;color:var(--muted);padding-top:16px}
+details summary{cursor:pointer;font-weight:700;padding:8px 0}
+.job-live{border-color:#627449;margin:10px 0 16px}.job-live h2{margin:5px 0}.job-live .job-phase{font-weight:700;color:var(--accent);margin:6px 0}
+.job-live form{margin-top:8px}.job-live button,.preferences button{background:#293921;color:var(--ink);cursor:pointer}
+.job-steps{display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:10px 0 0}.job-steps li{border:1px solid var(--border);border-radius:7px;padding:4px 8px;font-size:12px;color:var(--muted)}
+.job-steps li[aria-current]{color:var(--accent);border-color:#718858}.jobs>li{display:block}.job-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.job-summary{margin-top:6px;line-height:1.42}.jobs details{font-size:12px;color:var(--muted)}.jobs details ul{padding-left:16px;margin:0}
+.control-why{font-size:12px;color:var(--muted);margin-top:5px;max-width:48ch}.quick-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr))}
+.quick-grid button{width:100%;text-align:left}.more-controls{margin-top:10px}.preferences{display:grid;grid-template-columns:minmax(95px,auto) minmax(0,1fr);gap:8px;align-items:center;margin-top:12px}
+.preferences select{margin:0}.preferences button{grid-column:1/-1;justify-self:start}
+footer{font-size:12px;color:var(--muted);padding-top:16px}
 @media(max-width:1100px){.shell{grid-template-columns:155px minmax(0,1fr);max-width:970px}.rail{display:none}}
 @media(max-width:610px){.shell{display:block;padding:15px 15px calc(80px + env(safe-area-inset-bottom))}.sidebar{display:none}.mobile-nav{display:flex;position:fixed;z-index:2;bottom:0;left:0;right:0;justify-content:space-around;gap:4px;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:#171a15;border-top:1px solid var(--border)}.mobile-nav a{border-color:transparent;font-size:13px;padding:0 7px}.metrics{gap:6px}.metrics .card{padding:9px}.metrics dt{font-size:11px}.metrics dd{font-size:13px}.metrics time{white-space:normal}.top .links a{font-size:13px}}
 """
@@ -539,6 +907,41 @@ PREVIEW_JOB_STATES = {
     "failed": "Failed", "completed": "Completed", "partial": "Partially completed",
     "skipped": "Skipped on Windows",
 }
+
+
+def describe_job(action, state, stage, reason, detail, steam):
+    """Display bounded claims from the recorded outcome, not guesses from a phase alone."""
+    diagnostics = []
+    if action == "do-all" and type(stage) is int and 0 <= stage < len(DO_ALL_STAGES):
+        if state not in {"queued", "expired", "canceled"}:
+            diagnostics.append(f"Last step: {DO_ALL_STAGES[stage]}")
+        if detail in DO_ALL_DETAILS:
+            diagnostics.append(f"Last report: {DO_ALL_DETAILS[detail][1]}")
+    if state in {"expired", "canceled"}:
+        return "Cafe did not start this request.", diagnostics
+    if state in {"unknown_result", "interrupted"}:
+        return "Cafe could not confirm the outcome. Check the PC before trying again; some steps may have run.", diagnostics
+    if state == "blocked_cs2":
+        return "Windows reported that CS2 was running and blocked this request.", diagnostics
+    if action == "do-all":
+        before_play = reason in DO_ALL_REASONS and state in {"failed", "skipped"}
+        if reason in DO_ALL_REASONS:
+            no_changes = (" Profile and graphics were not changed, and Cafe did not start CS2." if before_play
+                          else " Earlier steps may have changed settings.")
+            prefix = STEAM_FACTS.get(steam, "")
+            return " ".join(part for part in (prefix, DO_ALL_REASONS[reason] + no_changes) if part), diagnostics
+        if state == "completed":
+            return "Cafe reported that profile, graphics, and Play + Exec completed in order.", diagnostics
+        if state == "partial":
+            return "Do All only partially completed. Earlier steps may have changed settings. Check the PC before retrying.", diagnostics
+        if state in {"skipped", "failed", "not_ready"}:
+            prefix = STEAM_FACTS.get(steam, "")
+            return (prefix + " " if prefix else "") + "Do All did not complete. Windows did not report a specific blocker.", diagnostics
+    if state == "launch_requested":
+        return "Windows accepted the launch request; the app window was not confirmed.", diagnostics
+    if state == "failed":
+        return "Windows reported that this action failed.", diagnostics
+    return "", diagnostics
 
 
 def preview_snapshot(remote):
@@ -563,24 +966,22 @@ def preview_snapshot(remote):
         if state in ("reachable", "unconfirmed"):
             wake["status"] = state
     jobs = []
-    for action, state, made, expires, profile, revision, stage, reason in remote.db.execute(
-        "SELECT j.action,j.state,j.made,j.expires,p.profile,p.revision,d.stage,r.reason FROM job j "
+    for action, state, made, expires, profile, revision, stage, reason, detail, steam in remote.db.execute(
+        "SELECT j.action,j.state,j.made,j.expires,p.profile,p.revision,d.stage,r.reason,t.detail,t.steam FROM job j "
         "LEFT JOIN job_play p ON p.id=j.id LEFT JOIN job_do_all d ON d.id=j.id "
-        "LEFT JOIN job_do_all_reason r ON r.id=j.id ORDER BY j.made DESC, j.rowid DESC LIMIT 8"
+        "LEFT JOIN job_do_all_reason r ON r.id=j.id LEFT JOIN job_do_all_detail t ON t.id=j.id "
+        "ORDER BY j.made DESC, j.rowid DESC LIMIT 8"
     ):
         if expires <= now and state in ("queued", "claimed"):
             state = "expired" if state == "queued" else "unknown_result"
         label = ACTIONS.get(action, PLAY_ACTIONS.get(action, "Desktop action"))
         if action in PLAY_ACTIONS and profile in PLAY_PROFILES and type(revision) is int:
             label = f"{label} - {profile}, revision {revision}"
-        if action == "do-all" and type(stage) is int and 0 <= stage < len(DO_ALL_STAGES) and state in {
-            "skipped", "failed", "partial", "interrupted", "unknown_result"
-        }:
-            label = f"{label} · Last step: {DO_ALL_STAGES[stage]}"
         outcome = PREVIEW_JOB_STATES.get(state, "Status unavailable")
-        if action == "do-all" and reason in DO_ALL_REASONS:
-            outcome = f"{outcome} · {DO_ALL_REASONS[reason]}"
-        jobs.append((label, outcome, made))
+        summary, diagnostics = describe_job(action, state, stage, reason, detail, steam)
+        if revision is not None and type(revision) is int and profile in PLAY_PROFILES:
+            diagnostics.append(f"Published profile revision: {revision}")
+        jobs.append((label, outcome, made, summary, diagnostics))
     return {"paired": paired, "enrolled": enrolled, "agent": agent, "seen": seen, "wake": wake, "jobs": jobs, "now": now}
 
 
@@ -589,6 +990,80 @@ def preview_time(value):
         return "Not recorded"
     stamp = time.gmtime(value)
     return f'<time datetime="{time.strftime("%Y-%m-%dT%H:%M:%SZ", stamp)}">{time.strftime("%b %d · %H:%M UTC", stamp)}</time>'
+
+
+def elapsed_checkin(seen, now):
+    if seen is None:
+        return "No check-in recorded"
+    seconds = max(0, int(now - seen))
+    if seconds < 5:
+        return "Last seen just now"
+    if seconds < 60:
+        return f"Last seen {seconds} sec ago"
+    if seconds < 3600:
+        return f"Last seen {seconds // 60} min ago"
+    if seconds < 86400:
+        return f"Last seen {seconds // 3600} hr ago"
+    return f"Last seen {seconds // 86400} d ago"
+
+
+def render_active_job(active, fresh):
+    if not active:
+        return '<div id="live-job" data-live></div>'
+    job_id, action, state, profile, stage, stopping, detail = active
+    esc = html.escape
+    title = ACTIONS.get(action, PLAY_ACTIONS.get(action, "Desktop action"))
+    if profile in PLAY_PROFILES:
+        title += f" · {profile}"
+    stage = stage if type(stage) is int and 0 <= stage < len(DO_ALL_STAGES) else 0
+    steps = ""
+    if stopping:
+        label = "Stop requested"
+        hint = "Windows has been asked to stop. Steps already applied may remain."
+    elif state == "queued":
+        label = "Waiting for the Home Agent"
+        hint = "This job is queued on the ProDesk. No second request is needed."
+    elif action == "do-all":
+        label = DO_ALL_STAGES[stage]
+        hints = ("Checking the signed-in Steam session on Windows.",
+                 "Checking the FACEIT website and Anti-Cheat session on Windows.",
+                 "Applying the selected published profile.",
+                 "Applying the profile’s graphics settings.",
+                 "Passing the final checks and requesting CS2 launch.")
+        hint = hints[stage]
+        if detail in DO_ALL_DETAILS and DO_ALL_DETAILS[detail][0] == stage:
+            _, label, hint = DO_ALL_DETAILS[detail]
+        steps = '<ol class="job-steps" aria-label="Do All phase">' + "".join(
+            f'<li{(" aria-current=step" if i == stage else "")}><span>{esc(name)}</span></li>'
+            for i, name in enumerate(("Steam", "FACEIT", "Profile", "Graphics", "CS2"))
+        ) + "</ol>"
+    else:
+        label = "Waiting for Windows to report"
+        hint = "The Home Agent picked up this request."
+    if not fresh and state == "claimed":
+        hint += " The Home Agent has not checked in recently."
+    stop = ""
+    if action == "do-all" and not stopping:
+        stop = ('<form method="post" action="/do-all-stop"><input type="hidden" name="action" value="">'
+                f'<input type="hidden" name="id" value="{esc(job_id)}">'
+                '<button type="submit">Stop Do All</button></form>')
+    return (f'<section id="live-job" data-live class="card job-live" aria-label="Active job">'
+            f'<p class="eyebrow">Active job</p><h2>{esc(title)}</h2><p class="job-phase">{esc(label)}</p>'
+            f'<p class="muted">{esc(hint)}</p>{steps}{stop}</section>')
+
+
+def render_recent_jobs(rows):
+    esc = html.escape
+    jobs = []
+    for action, state, made, summary, diagnostics in rows:
+        notes = "".join(f'<li>{esc(note)}</li>' for note in diagnostics)
+        detail = (f'<details><summary>Show diagnostics</summary><ul>{notes}</ul></details>'
+                  if notes else "")
+        summary_html = f'<p class="job-summary">{esc(summary)}</p>' if summary else ""
+        jobs.append(f'<li><div class="job-row"><strong>{esc(action)}</strong><span class="job-state">{esc(state)}</span>'
+                    f'<span class="muted">{preview_time(made)}</span></div>{summary_html}{detail}</li>')
+    return (f'<div id="recent-jobs" data-live><ol class="jobs">{"".join(jobs)}</ol></div>' if jobs
+            else '<div id="recent-jobs" data-live><p class="time-note">No recent jobs recorded.</p></div>')
 
 
 def render_dashboard(remote, view, *, notice="", token="", confirm=""):
@@ -601,7 +1076,9 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
     )
     wake = data["wake"]
     ready = data["agent"] == "Ready"
-    busy = remote.busy()
+    active = remote.dashboard_active_job()
+    busy = active is not None
+    preferred, pins = remote.preferences()
     allowed = remote.allowed_actions() if ready else ()
     now = data["now"]
     wake_age = now - wake["at"] if wake else None
@@ -611,11 +1088,45 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
         or (wake_age is not None and wake_age < 20)
         or (waiting_wake and data["seen"] < wake["at"] and wake["status"] in ("checking", "reachable"))
     )
-    refresh_seconds = 2 if view == "activity" and busy else 4 if view == "home" and waiting_wake else 0
-    refresh = (
-        f'<meta http-equiv="refresh" content="{refresh_seconds};url={route}?view={view}">'
-        if refresh_seconds and not notice and not token and not confirm else ""
-    )
+    refresh_seconds = 2 if busy else 4 if waiting_wake else 12
+    refresh = '<script src="/home-remote.js" defer></script>' if not token and not confirm else ""
+    fresh = data["agent"] in ("Ready", "Connected · not ready")
+    checked = elapsed_checkin(data["seen"], now)
+    play_advert = remote.allowed_play() if ready else None
+    capabilities = set(play_advert or ()) & PLAY_ENABLED
+
+    def desktop_reason(action):
+        if busy:
+            return "Another job is active. Wait for its result or check Activity."
+        if not data["enrolled"]:
+            return "Pair a Windows PC in Settings first."
+        if data["seen"] is None:
+            return "Waiting for the first Home Agent check-in."
+        if not fresh:
+            return "No recent Home Agent check-in. " + checked + ". Check that the PC is signed in and the agent is running."
+        if not ready:
+            return "The agent checked in but is not ready. Check its tray status on Windows; resume it if paused."
+        if action in PLAY_ACTIONS:
+            if play_advert is None:
+                return "Update the Home Agent on Windows to use Play controls."
+            if action not in capabilities or (action == "do-all" and not DO_ALL_REQUIRED <= capabilities):
+                return ("Enable Do All, logFc, and all three Play actions in Home PC Remote Control on Windows."
+                        if action == "do-all" else "Enable this action in Home PC Remote Control on Windows.")
+        elif action not in allowed:
+            return "Enable this action in Home PC Remote Control on Windows."
+        return ""
+
+    def power_reason():
+        if not data["enrolled"] or data["seen"] is None:
+            return "Pair the PC and wait for its first check-in before waking it."
+        if ready:
+            return "Cafe is already ready on the PC."
+        if busy:
+            return "Wait for the active job first."
+        if wake_disabled:
+            return "A recent wake request is still being checked."
+        return ""
+
     reach_label = "Not recently verified"
     reach_info = "Reachability is checked after a wake request, not continuously."
     wake_label = "No wake check recorded"
@@ -629,95 +1140,91 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
             reach_label, reach_info = "Peer replied at last check", "A past reply does not prove the PC is still online."
         elif wake["status"] == "unconfirmed":
             reach_label, reach_info = "Not confirmed", "No reply does not prove the PC is off."
-    def disabled(*labels):
-        return '<div class="actions">' + ''.join(f'<button type="button" disabled>{esc(label)}</button>' for label in labels) + '</div>'
-    def control_form(kind, label, value="", inactive=False):
+    def control_form(kind, label, value="", inactive=False, *, reason=""):
+        action_id = f"{kind}-{value or 'main'}"
+        describe = f' aria-describedby="{action_id}-why"' if reason else ""
         return (
             f'<form method="post" action="/{kind}">'
             f'<input type="hidden" name="action" value="{esc(value)}">'
             f'<input type="hidden" name="id" value="{secrets.token_urlsafe(24)}">'
-            f'<button class="{kind}-button" {"disabled" if inactive else ""}>{esc(label)}</button></form>'
+            f'<button class="{kind}-button"{" disabled" if inactive else ""}{describe}>{esc(label)}</button>'
+            f'{f"<p class=control-why id={action_id}-why>{esc(reason)}</p>" if reason else ""}</form>'
+        )
+
+    def quick_button(action):
+        if action == "wake":
+            return control_form("wake", PINNABLE[action], inactive=wake_disabled, reason=power_reason())
+        if action == "do-all":
+            reason = desktop_reason(action)
+            if not preferred and not reason:
+                reason = "Choose a default profile in Settings or run Do All from Play."
+            return ('<form method="post" action="/play-action">'
+                    f'<input type="hidden" name="profile" value="{esc(preferred or "")}">'
+                    f'<input type="hidden" name="id" value="{secrets.token_urlsafe(32)}">'
+                    '<button type="submit" name="action" value="do-all"'
+                    f'{" disabled" if reason else ""}{" aria-describedby=shortcut-do-all-why" if reason else ""}>'
+                    f'Do All{(" · " + esc(preferred)) if preferred else ""}</button>'
+                    f'{f"<p class=control-why id=shortcut-do-all-why>{esc(reason)}</p>" if reason else ""}</form>')
+        reason = desktop_reason(action)
+        return control_form("action", PINNABLE[action], value=action, inactive=bool(reason), reason=reason)
+
+    def profile_options(selected, first="Choose a profile"):
+        return f'<option value="">{esc(first)}</option>' + "".join(
+            f'<option value="{esc(name)}"{" selected" if name == selected else ""}>{esc(name)}</option>'
+            for name in PLAY_PROFILES
         )
 
     def metric(label, title, detail):
         return f'<div class="card"><dt>{esc(label)}</dt><dd>{esc(title)}</dd><p class="time-note">{detail}</p></div>'
     agent_card = f"""<h2 class="agent-title" id="agent-title">Cafe Home Agent</h2>
       <dl><dt>Status</dt><dd>{esc(data["agent"])}</dd>
-      <dt>Last check-in</dt><dd>{preview_time(data["seen"])}</dd></dl>"""
+      <dt>Last check-in</dt><dd>{esc(checked)}</dd></dl>"""
     if view == "home":
-        quick = '<div class="actions">' + "".join(
-            control_form("action", "Check Steam" if action == "detect-pc" else label,
-                         value=action, inactive=busy or action not in allowed)
-            for action, label in ACTIONS.items()
-        ) + "</div>"
-        if busy:
-            hint = "One job is pending. See Activity for its outcome."
-        elif not ready:
-            hint = "Sign in on Windows and start or resume Cafe Home Agent to use desktop controls."
-        else:
-            hint = "Only actions allowed on the gaming PC are enabled. Check Steam does not open it."
-        power = '<div class="actions">' + control_form("wake", "Power on", inactive=wake_disabled) + '</div>'
-        main = f"""<div class="hero"><p class="eyebrow">Gaming PC · live status</p><h2>{esc(data["agent"])}</h2>
-          <p class="muted">A Tailscale reply, a Windows sign-in and Cafe readiness are separate.</p>{power}</div>
-          <dl class="metrics">
+        quick = "".join(quick_button(action) for action in pins)
+        remainder = "".join(quick_button(action) for action in PINNABLE if action not in pins)
+        main = f"""<div id="home-status" data-live>
+          <div class="hero"><p class="eyebrow">Gaming PC · live status</p><h2>{esc(data["agent"])}</h2>
+          <p class="muted">{esc(checked)}. A Tailscale reply does not confirm Windows sign-in.</p></div></div>
+          <section class="card section" id="home-controls" data-live><div class="top"><h2>Pinned controls</h2>
+          <a href="/?view=settings#quick-controls">Edit shortcuts</a></div>
+          {('<div class="actions quick-grid">' + quick + '</div>') if quick else '<p class="muted">No shortcuts pinned.</p>'}
+          <details class="more-controls"><summary>Other controls</summary><div class="actions quick-grid">{remainder}</div></details></section>
+          <dl id="home-metrics" data-live class="metrics">
           {metric("PC reachability", reach_label, esc(reach_info))}
-          {metric("Cafe Home Agent", data["agent"], "Last check-in: " + preview_time(data["seen"]))}
-          {metric("Last power-on check", wake_label, "Request sent: " + wake_time if wake else wake_time)}</dl>
-          <section class="card section"><h2>Quick actions</h2><p class="muted">{esc(hint)}</p>{quick}</section>"""
+          {metric("Cafe Home Agent", data["agent"], esc(checked))}
+          {metric("Last power-on check", wake_label, "Request sent: " + wake_time if wake else wake_time)}</dl>"""
     elif view == "activity":
-        active = remote.active_do_all()
-        progress = ""
-        if active:
-            job_id, stage, stopping = active
-            hint = "Stop requested. Steps already applied may remain." if stopping else DO_ALL_STAGES[stage]
-            stop = "" if stopping else (
-                '<form method="post" action="/do-all-stop"><input type="hidden" name="action" value="">'
-                f'<input type="hidden" name="id" value="{esc(job_id)}">'
-                '<button type="submit">Stop Do All</button></form>'
-            )
-            progress = f'<p class="time-note">Do All: {esc(hint)}</p>{stop}'
-        jobs = "".join(
-            f'<li><strong>{esc(action)}</strong><span class="job-state">{esc(state)}</span><span class="muted">{preview_time(made)}</span></li>'
-            for action, state, made in data["jobs"]
-        )
-        main = f"""<section class="card section"><h2>Recent jobs</h2><p class="muted">Live outcomes from this private dashboard. Times are when jobs were queued.</p>{progress}
-          {('<ol class="jobs">' + jobs + '</ol>') if jobs else '<p class="time-note">No recent jobs recorded.</p>'}</section>"""
+        main = f"""<section class="card section"><h2>Recent jobs</h2><p class="muted">What Windows reported. Times are when jobs were queued.</p>
+          {render_recent_jobs(data["jobs"])}</section>"""
     elif view == "play":
-        play_advert = remote.allowed_play() if ready else None
-        playable = (set(play_advert or ()) & PLAY_ENABLED) if ready and not busy else set()
-        options = '<option value="">Choose a profile</option>' + "".join(
-            f'<option value="{esc(name)}">{esc(name)}</option>' for name in PLAY_PROFILES
-        )
-        profile_ready = bool(playable - {"rdyrepeek"})
+        options = profile_options(preferred)
+        profile_ready = any(not desktop_reason(action) for action in PLAY_ACTIONS if action != "rdyrepeek")
+        do_all_reason = desktop_reason("do-all")
 
         def play_button(action):
-            return (f'<button type="submit" form="play-profile" name="action" value="{esc(action)}"'
-                    f'{" disabled" if action not in playable else ""}>{esc(PLAY_ACTIONS[action])}</button>')
+            reason = desktop_reason(action)
+            desc = ' aria-describedby="play-do-all-why"' if action == "do-all" and reason else ""
+            return (f'<button type="submit" form="play-profile" name="action"{desc} value="{esc(action)}"'
+                    f'{" disabled" if reason else ""}>{esc(PLAY_ACTIONS[action])}</button>')
 
         hint = "Actions run on the paired Windows PC using its published profile revision."
-        if busy:
-            hint = "One job is pending. See Activity for its outcome."
-        elif not ready:
-            hint = "Sign in on Windows, start or resume Cafe Home Agent, and wait for a fresh check-in."
-        elif play_advert is None:
-            hint = ("Update the Cafe launcher and Home Agent on Windows. Then open Home PC Remote Control "
-                    "on the Windows PC and opt in to individual Play or FACEIT actions.")
-        elif not playable:
-            hint = "Open Home PC Remote Control on Windows and opt in to individual Play or FACEIT actions."
+        if busy or not ready or play_advert is None:
+            hint = desktop_reason("do-all")
         buttons = "".join(play_button(action) for action in ("apply-profile", "apply-graphics", "play-exec", "do-all"))
-        main = f"""<section class="card section"><h2>Profile actions</h2><p class="muted">{hint}</p>
+        main = f"""<section class="card section" id="play-controls" data-live><h2>Profile actions</h2><p class="muted">{esc(hint)}</p>
           <form method="post" action="/play-action" id="play-profile" class="section">
             <input type="hidden" name="id" value="{secrets.token_urlsafe(32)}">
             <label for="play-profile-name">Profile</label>
             <select name="profile" id="play-profile-name" required{" disabled" if not profile_ready else ""}>{options}</select>
             <div class="actions">{buttons}</div>
-          </form><p class="time-note">Do All opens Steam if closed and allowed and waits for its signed-in session. It reuses verified FACEIT sessions when possible and runs logFc when verification is needed. Finish any manual FACEIT sign-in on the Windows PC before Do All applies the profile and graphics and starts CS2. Enable Do All, logFc, and all three Play actions on Windows.</p></section>
-          <details class="card section"><summary>FACEIT tools</summary>
+          </form><p id="play-do-all-why" class="control-why">{esc(do_all_reason or "Do All uses the selected profile.")}</p>
+          <p class="time-note">Do All opens Steam if closed and allowed and waits for its signed-in session. It reuses verified FACEIT sessions when possible and runs logFc when verification is needed. Finish any manual FACEIT sign-in on the Windows PC.</p></section>
+          <details class="card section" id="faceit-controls" data-live><summary>FACEIT tools</summary>
             <p class="muted">logFc uses the selected profile. Readiness checks run only on the PC.</p>
             <div class="actions">{play_button("logfc")}
               <form method="post" action="/play-action">
                 <input type="hidden" name="id" value="{secrets.token_urlsafe(32)}">
-                <button type="submit" name="action" value="rdyrepeek"{" disabled" if "rdyrepeek" not in playable else ""}>rdyrepeek</button>
+                <button type="submit" name="action" value="rdyrepeek"{" disabled" if desktop_reason("rdyrepeek") else ""}>rdyrepeek</button>
               </form>
             </div></details>"""
     else:
@@ -743,21 +1250,41 @@ def render_dashboard(remote, view, *, notice="", token="", confirm=""):
             pairing = ('<div class="links"><a href="/?view=settings&amp;confirm=pair">Replace pairing</a>'
                        '<a href="/?view=settings&amp;confirm=revoke">Unpair PC</a></div>'
                        if data["paired"] else '<div class="links"><a href="/?view=settings&amp;confirm=pair">Pair a PC</a></div>')
-        main = f"""<section class="card section"><h2>{label}</h2><p>{esc(data["agent"])}</p>
-          <p class="muted">Last check-in: {preview_time(data["seen"])}</p>{pairing}</section>"""
+        preference_card = ""
+        if not token and not confirm:
+            def pin_options(selected):
+                return '<option value="">No shortcut</option>' + "".join(
+                    f'<option value="{value}"{" selected" if value == selected else ""}>{esc(title)}</option>'
+                    for value, title in PINNABLE.items()
+                )
+            fields = "".join(
+                f'<label for="pin-{i + 1}">Shortcut {i + 1}</label>'
+                f'<select id="pin-{i + 1}" name="pin{i + 1}">{pin_options(pins[i] if i < len(pins) else "")}</select>'
+                for i in range(3)
+            )
+            preference_card = f"""<section id="quick-controls" class="card section"><h2>Pinned controls</h2>
+              <p class="muted">Choose up to three shortcuts and a default Play profile. This is shared across your phone and laptop.</p>
+              <form method="post" action="/preferences" class="preferences">
+                <input type="hidden" name="id" value="{secrets.token_urlsafe(24)}">
+                <label for="default-profile">Default profile</label>
+                <select name="profile" id="default-profile">{profile_options(preferred, "Ask each time")}</select>
+                {fields}<button type="submit">Save shortcuts</button></form></section>"""
+        main = f"""{preference_card}<section class="card section"><h2>{label}</h2><div id="settings-status" data-live><p>{esc(data["agent"])}</p>
+          <p class="muted">{esc(checked)}</p></div>{pairing}</section>"""
     heading = "Gaming PC" if view == "home" else PREVIEW_VIEWS[view]
     mode = "Private · Home Remote controls"
     footer = "Play and FACEIT actions need a current Home Agent and permission on the Windows PC."
+    live_job = "" if token or confirm else render_active_job(active, fresh)
     notice_view = f'<p class="notice" role="status">{esc(notice)}</p>' if notice else ""
-    return f"""<!doctype html><html lang="en"><meta charset="utf-8">
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-    <title>Cafe Home Remote · Controls</title>{refresh}<style>{PREVIEW_STYLE}</style>
-    <div class="shell"><nav class="sidebar" aria-label="Preview navigation"><strong>Cafe Home Remote</strong>{nav}</nav>
+    <title>Cafe Home Remote · Controls</title>{HOME_REMOTE_HEAD}{refresh}<style>{PREVIEW_STYLE}</style></head>
+    <body data-refresh="{refresh_seconds}"><div class="shell"><nav class="sidebar" aria-label="Home Remote navigation"><strong>Cafe Home Remote</strong>{nav}</nav>
     <main><div class="top"><span class="eyebrow">{mode}</span>
     <div class="links"><a href="/?view={view}">Refresh status</a></div></div>
-    <h1>{heading}</h1>{notice_view}{main}<footer>Snapshot at {preview_time(data["now"])}. {footer}</footer></main>
-    <aside class="rail card" aria-labelledby="agent-title">{agent_card}</aside>
-    </div><nav class="mobile-nav" aria-label="Preview navigation">{nav}</nav></html>"""
+    <h1>{heading}</h1>{notice_view}<p class="notice" id="refresh-offline" role="status" hidden>Dashboard refresh is unavailable. The status below may be out of date. Check Tailscale and try Refresh status.</p>{live_job}{main}<footer id="snapshot-time" data-live>Snapshot at {preview_time(data["now"])}. {footer}</footer></main>
+    <aside class="rail card" id="agent-rail" data-live aria-labelledby="agent-title">{agent_card}</aside>
+    </div><nav class="mobile-nav" aria-label="Home Remote navigation">{nav}</nav></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -775,12 +1302,14 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, status, body, content_type="text/plain; charset=utf-8"):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; "
+                         "script-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; "
+                         "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         self.send_header("Cache-Control", "no-store")
         # no-referrer can send Origin: null on same-origin HTML form POSTs.
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("X-Content-Type-Options", "nosniff")
-        data = body.encode("utf-8")
+        data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -802,6 +1331,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.owner():
             return self.send(403, "Owner access required.")
+        if self.path in HOME_REMOTE_ASSETS:
+            mime, body = HOME_REMOTE_ASSETS[self.path]
+            return self.send(200, body, mime)
+        if self.path == "/home-remote.js":
+            return self.send(200, HOME_REMOTE_JS, "text/javascript; charset=utf-8")
         if self.path == "/healthz":
             self.server.remote.db.execute("SELECT 1").fetchone()
             return self.send(200, '{"status":"ok"}', "application/json")
@@ -849,9 +1383,12 @@ class Handler(BaseHTTPRequestHandler):
             if last_wake is not None:
                 payload["last_wake"] = last_wake
         elif self.path == "/device/v2/do-all-progress":
-            if set(data) != {"id", "stage"} or not isinstance(data["id"], str):
+            if (set(data) not in ({"id", "stage"}, {"id", "stage", "detail"})
+                    or not isinstance(data["id"], str)
+                    or ("detail" in data and not isinstance(data["detail"], str))):
                 raise ValueError("Invalid Do All progress.")
-            payload = {"stop": remote.do_all_progress(data["id"], data["stage"]), "do_all_reason_v1": True}
+            payload = {"stop": remote.do_all_progress(data["id"], data["stage"], data.get("detail")),
+                       "do_all_reason_v1": True, "do_all_detail_v1": True}
         elif self.path in ("/device/result", "/device/v2/result"):
             v2 = self.path == "/device/v2/result"
             keys = set(data)
@@ -878,20 +1415,27 @@ class Handler(BaseHTTPRequestHandler):
             self.send(403, "Owner access and same-origin request required.")
             return
         route = self.path
-        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action", "/do-all-stop"):
+        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action", "/do-all-stop", "/preferences"):
             return self.send(404, "Not found.")
-        view = "settings" if route in ("/pair", "/revoke") else "play" if route == "/play-action" else "home"
+        view = "settings" if route in ("/pair", "/revoke", "/preferences") else "play" if route == "/play-action" else "home"
         try:
             if self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 raise ValueError("Invalid form.")
-            max_fields = 3 if route == "/play-action" else 2
+            max_fields = 5 if route == "/preferences" else 3 if route == "/play-action" else 2
             data = parse_qs(self.read_body(), keep_blank_values=True, max_num_fields=max_fields, strict_parsing=True)
+            remote = self.server.remote
+            if route == "/preferences":
+                if set(data) != {"id", "profile", "pin1", "pin2", "pin3"} or any(len(v) != 1 for v in data.values()):
+                    raise ValueError("Invalid shortcuts form.")
+                remote.once(data["id"][0])
+                remote.save_preferences(data["profile"][0] or None,
+                                        [data[k][0] for k in ("pin1", "pin2", "pin3") if data[k][0]])
+                return self.redirect("/?view=settings#quick-controls")
             expected = {"action", "id"}
             if route == "/play-action" and data.get("action") != ["rdyrepeek"]:
                 expected.add("profile")
             if set(data) != expected or any(len(v) != 1 for v in data.values()):
                 raise ValueError("Invalid form.")
-            remote = self.server.remote
             action, request_id = data["action"][0], data["id"][0]
             if route == "/play-action":
                 remote.queue_play(action, request_id, data["profile"][0] if "profile" in data else None)

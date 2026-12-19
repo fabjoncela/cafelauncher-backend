@@ -1,6 +1,7 @@
 import http.client
 import json
 import re
+import secrets
 import subprocess
 import tempfile
 import threading
@@ -361,14 +362,16 @@ class HTTPTests(unittest.TestCase):
             self.assertNotIn("Web app reference snapshot", page)
             self.assertNotIn('href="/preview', page)
             self.assertNotIn('href="/controls', page)
-            self.assertNotIn("<script", page)
+            self.assertIn('<script src="/home-remote.js" defer></script>', page)
+            self.assertNotIn("<script>", page)
         self.assertEqual(self.wakes, 0)
 
     def test_existing_pairing_controls_live_in_settings(self):
         owner = {"Tailscale-User-Login": self.server.owner}
         _, page = self.http("GET", "/?view=settings", headers=owner)
         self.assertIn("Pair a PC", page)
-        self.assertNotIn('<form', page)
+        self.assertNotIn('action="/pair"', page)
+        self.assertNotIn('action="/revoke"', page)
         _, page = self.http("GET", "/?view=settings&confirm=pair", headers=owner)
         self.assertIn('action="/pair"', page)
         self.assertIn("Generate pairing secret", page)
@@ -382,7 +385,8 @@ class HTTPTests(unittest.TestCase):
         _, page = self.http("GET", "/?view=settings", headers=owner)
         self.assertIn("Replace pairing", page)
         self.assertIn("Unpair PC", page)
-        self.assertNotIn('<form', page)
+        self.assertNotIn('action="/pair"', page)
+        self.assertNotIn('action="/revoke"', page)
         _, page = self.http("GET", "/?view=settings&confirm=pair", headers=owner)
         self.assertIn("Confirm replacement", page)
         _, page = self.http("GET", "/?view=settings&confirm=revoke", headers=owner)
@@ -405,7 +409,8 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(all("disabled" in button for button in re.findall(r"<button[^>]*>", page)))
         body = self.http("GET", "/?view=settings", headers=owner)[1]
-        self.assertNotIn("<form", body)
+        self.assertNotIn('action="/pair"', body)
+        self.assertNotIn('action="/revoke"', body)
         play = self.http("GET", "/?view=play", headers=owner)[1]
         self.assertIn('id="play-profile-name" required disabled', play)
         self.assertTrue(all("disabled" in button for button in re.findall(r"<button[^>]*>", play)))
@@ -467,7 +472,7 @@ class HTTPTests(unittest.TestCase):
         self.assertIsNone(json.loads(self.device("/device/v2/poll", allowed, token)[1])["job"])
         self.assertEqual(self.device(path, {"id": job_id, "stage": 1}, "x" * 43)[0], 401)
         self.assertEqual(self.device(path, {"id": job_id, "stage": 5}, token)[0], 400)
-        self.assertEqual(json.loads(self.device(path, {"id": job_id, "stage": 1}, token)[1]), {"stop": False, "do_all_reason_v1": True})
+        self.assertEqual(json.loads(self.device(path, {"id": job_id, "stage": 1}, token)[1]), {"stop": False, "do_all_reason_v1": True, "do_all_detail_v1": True})
         owner = {"Tailscale-User-Login": self.server.owner, "Origin": self.server.origin,
                  "Content-Type": "application/x-www-form-urlencoded"}
         activity = self.http("GET", "/?view=activity", headers=owner)[1]
@@ -476,7 +481,7 @@ class HTTPTests(unittest.TestCase):
         form = urlencode({"action": "", "id": job_id})
         self.assertEqual(self.http("POST", "/do-all-stop", form, {**owner, "Origin": "https://outside.test"})[0], 403)
         self.assertEqual(self.http("POST", "/do-all-stop", form, owner)[0], 303)
-        self.assertEqual(json.loads(self.device(path, {"id": job_id, "stage": 0}, token)[1]), {"stop": True, "do_all_reason_v1": True})
+        self.assertEqual(json.loads(self.device(path, {"id": job_id, "stage": 0}, token)[1]), {"stop": True, "do_all_reason_v1": True, "do_all_detail_v1": True})
         self.assertEqual(self.play_form("apply-profile", "FabMode", "R" * 43)[0], 400)
         self.assertEqual(self.device("/device/v2/result", {"id": job_id, "result": "interrupted"}, token)[0], 200)
         activity = self.http("GET", "/?view=activity", headers=owner)[1]
@@ -515,6 +520,120 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(json.loads(self.device("/device/v2/poll", allowed, token)[1])["job"]["id"], next_id)
         self.assertEqual(self.device(path, {**valid, "id": next_id}, token)[0], 400)
         self.assertEqual(self.device(path, {"id": next_id, "result": "completed"}, token)[0], 200)
+
+    def test_detail_tracks_current_job_across_views_and_summarizes_without_guessing(self):
+        token = self.paired_token()
+        owner = {"Tailscale-User-Login": self.server.owner}
+        allowed = {"ready": True, "allowed": ["open-steam", "do-all", "logfc",
+                                              "apply-profile", "apply-graphics", "play-exec"]}
+        claim_path = "/device/v2/poll"
+        progress = "/device/v2/do-all-progress"
+        result = "/device/v2/result"
+        job_id = "v" * 43
+        self.assertEqual(self.device(claim_path, allowed, token)[0], 200)
+        self.assertEqual(self.play_form("do-all", "ArliMode", job_id)[0], 303)
+        _, queued = self.http("GET", "/", headers=owner)
+        self.assertIn("Waiting for the Home Agent", queued)
+        self.assertNotIn("Steam opened and sign-in was confirmed.", queued)
+        self.assertEqual(self.device(progress, {"id": job_id, "stage": 0, "detail": "opening_steam"}, token)[0], 400)
+        self.assertEqual(json.loads(self.device(claim_path, allowed, token)[1])["job"]["id"], job_id)
+        for detail in (None, [], "raw C:/private", "waiting_faceit_ac"):
+            self.assertEqual(self.device(progress, {"id": job_id, "stage": 0, "detail": detail}, token)[0], 400)
+        self.assertEqual(self.device(progress, {"id": job_id, "stage": 0, "detail": "steam_ready_after_launch"}, token)[0], 200)
+        self.assertEqual(self.device(progress, {"id": job_id, "stage": 1, "detail": "waiting_faceit_ac"}, token)[0], 200)
+        # Old plain ticks (including lower stages) do not remove the latest useful report.
+        for stage in (0, 1):
+            self.assertEqual(self.device(progress, {"id": job_id, "stage": stage}, token)[0], 200)
+        for view in ("home", "play", "activity", "settings"):
+            code, page = self.http("GET", "/?view=" + view, headers=owner)
+            self.assertEqual(code, 200)
+            self.assertIn("Waiting for FACEIT Anti-Cheat", page)
+            self.assertIn("Do All · ArliMode", page)
+            self.assertIn("Stop Do All", page)
+            self.assertIn('data-refresh="2"', page)
+        self.assertEqual(self.device(result, {"id": job_id, "result": "failed",
+                                             "reason": "faceit_ac_not_connected"}, token)[0], 200)
+        _, page = self.http("GET", "/?view=activity", headers=owner)
+        self.assertIn("Steam opened and sign-in was confirmed.", page)
+        self.assertIn("FACEIT Anti-Cheat was not connected.", page)
+        self.assertIn("Profile and graphics were not changed", page)
+        self.assertIn("<summary>Show diagnostics</summary>", page)
+        self.assertNotIn(job_id, page)
+        self.assertNotIn("Stop Do All", page)
+        # An older client can report a late partial AC check without claiming nothing changed.
+        other = "u" * 43
+        self.assertEqual(self.play_form("do-all", "FabMode", other)[0], 303)
+        self.assertEqual(self.device(claim_path, allowed, token)[0], 200)
+        self.assertEqual(self.device(progress, {"id": other, "stage": 3}, token)[0], 200)
+        self.assertEqual(self.device(result, {"id": other, "result": "partial",
+                                             "reason": "faceit_ac_not_connected"}, token)[0], 200)
+        _, page = self.http("GET", "/?view=activity", headers=owner)
+        self.assertIn("Earlier steps may have changed settings.", page)
+        self.assertEqual(page.count("Steam opened and sign-in was confirmed."), 1)
+        self.assertEqual(page.count("Profile and graphics were not changed"), 1)
+
+    def test_preferences_are_shared_explicit_and_do_not_queue_actions(self):
+        owner = {"Tailscale-User-Login": self.server.owner, "Origin": self.server.origin,
+                 "Content-Type": "application/x-www-form-urlencoded"}
+        fields = {"id": "C" * 32, "profile": "ArliMode", "pin1": "do-all", "pin2": "open-cafe", "pin3": ""}
+        self.assertEqual(self.http("POST", "/preferences", urlencode(fields), {**owner, "Origin": "https://bad.test"})[0], 403)
+        for key, bad in (("profile", "<script>"), ("pin2", "do-all"), ("pin2", "anything")):
+            invalid = {**fields, key: bad, "id": secrets.token_urlsafe(24)}
+            self.assertEqual(self.http("POST", "/preferences", urlencode(invalid), owner)[0], 400)
+        self.assertEqual(self.http("POST", "/preferences", urlencode(fields), owner)[0], 303)
+        self.assertEqual(self.http("POST", "/preferences", urlencode(fields), owner)[0], 400)
+        _, home = self.http("GET", "/", headers=owner)
+        self.assertIn("Do All · ArliMode", home)
+        pinned, other = home.split("Other controls", 1)
+        self.assertIn("Open Cafe", pinned)
+        self.assertNotIn(">Power on</button>", pinned)
+        self.assertIn(">Power on</button>", other)
+        self.assertIn("Pair a Windows PC in Settings first.", home)
+        _, play = self.http("GET", "/?view=play", headers=owner)
+        self.assertIn('<option value="ArliMode" selected>', play)
+        _, activity = self.http("GET", "/?view=activity", headers=owner)
+        self.assertIn("No recent jobs recorded.", activity)
+        self.assertEqual(self.wakes, 0)
+
+    def test_freshness_has_specific_copy_and_does_not_infer_sign_in(self):
+        token = self.paired_token()
+        owner = {"Tailscale-User-Login": self.server.owner}
+        state = {"ready": False, "allowed": ["open-steam"]}
+        self.assertEqual(self.device("/device/v2/poll", state, token)[0], 200)
+        _, page = self.http("GET", "/?view=play", headers=owner)
+        self.assertIn("checked in but is not ready", page)
+        self.now += 125
+        _, page = self.http("GET", "/?view=play", headers=owner)
+        self.assertIn("Last seen 2 min ago", page)
+        self.assertIn("No recent Home Agent check-in", page)
+        self.assertNotIn("Windows is signed out", page)
+
+    def test_icon_manifest_and_script_stay_same_origin_and_owner_only(self):
+        owner = {"Tailscale-User-Login": self.server.owner}
+        for path, size in (("/apple-touch-icon.png", 180), ("/home-remote-icon-192.png", 192),
+                           ("/home-remote-icon-512.png", 512),
+                           ("/home-remote.webmanifest", None), ("/home-remote.js", None)):
+            self.assertEqual(self.http("GET", path)[0], 403)
+            con = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+            try:
+                con.request("GET", path, headers=owner)
+                response = con.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                body = response.read()
+                if size:
+                    self.assertEqual(response.getheader("Content-Type"), "image/png")
+                    self.assertEqual(body[:8], bytes.fromhex("89504e470d0a1a0a"))
+                    self.assertEqual([int.from_bytes(body[i:i+4], "big") for i in (16, 20)], [size, size])
+                elif path.endswith("webmanifest"):
+                    manifest = json.loads(body)
+                    self.assertEqual((manifest["start_url"], manifest["scope"], manifest["display"]),
+                                     ("/", "/", "standalone"))
+                else:
+                    self.assertIn(b'credentials: "same-origin"', body)
+                    self.assertNotIn(b"serviceWorker", body)
+            finally:
+                con.close()
 
     def test_play_pins_revision_and_shares_global_lock_and_results(self):
         token = self.paired_token()
@@ -604,8 +723,8 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.device("/device/poll", ready, token)[0], 200)
         code, page = self.http("GET", "/", headers=owner)
         self.assertEqual(code, 200)
-        self.assertRegex(page, r'<button class="action-button" >Check Steam</button>')
-        self.assertIn('<button class="action-button" disabled>Open Steam</button>', page)
+        self.assertRegex(page, r'<button class="action-button"\s*>Check Steam</button>')
+        self.assertRegex(page, r'<button class="action-button" disabled[^>]*>Open Steam</button>')
         self.assertEqual(self.form("/action", "open-steam")[0], 400)
         request_id = "c" * 32
         self.assertEqual(self.form("/action", "detect-pc", request_id)[0], 303)
@@ -636,7 +755,7 @@ class HTTPTests(unittest.TestCase):
         code, page = self.http("GET", "/", headers=owner)
         self.assertEqual(code, 200)
         self.assertIn("reachability check unavailable", page)
-        self.assertIn('<button class="wake-button" disabled>', page)
+        self.assertIn('<button class="wake-button" disabled', page)
         self.assertEqual(self.wakes, 1)
 
     def test_owner_browser_to_agent_and_revocation(self):
@@ -657,7 +776,7 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.form("/action", "open-cafe", id="c" * 32)[0], 400)
         self.assertEqual(self.form("/action", "detect-pc")[0], 303)
         _, pending_page = self.http("GET", "/?view=activity", headers={"Tailscale-User-Login": self.server.owner})
-        self.assertIn('http-equiv="refresh" content="2;url=/?view=activity"', pending_page)
+        self.assertIn('data-refresh="2"', pending_page)
         code, body = self.device("/device/poll", {"ready": True, "allowed": ["detect-pc"]}, token)
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(body)["job"]["action"], "detect-pc")
@@ -688,7 +807,7 @@ class HTTPTests(unittest.TestCase):
         headers = {"Tailscale-User-Login": self.server.owner}
         _, page = self.http("GET", "/", headers=headers)
         self.assertIn("Peer replied at last check", page)
-        self.assertIn('http-equiv="refresh" content="4;url=/?view=home"', page)
+        self.assertIn('data-refresh="4"', page)
         self.assertNotIn(FIXTURE_PEER, page)
         self.assertEqual(self.form("/action", "detect-pc", id="c" * 32)[0], 400)
         requested = int(self.now)
@@ -746,7 +865,7 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(res.getheader("Referrer-Policy"), "same-origin")
             page = res.read()
             self.assertIn(b'<form method="post" action="/action">', page)
-            self.assertIn(b"Sign in on Windows", page)
+            self.assertIn(b"check-in", page)
         finally:
             con.close()
 

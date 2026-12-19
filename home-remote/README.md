@@ -58,3 +58,10 @@ systemctl --user status cafe-home-remote.service
 To stop only future automatic checks, run `systemctl --user disable --now cafe-home-remote-deploy.timer`. The last healthy dashboard remains running. This updater does not restart the API, the mirror, or Tailscale. Read-only dashboard changes can be used to verify an automatic deploy without moving data or sending a wake request.
 
 The private agent's Do All progress response advertises `do_all_reason_v1: true`. Supported agents may report an optional fixed FACEIT verification reason in the claimed Do All job's v2 result. The owner-only Activity view translates it to next steps without capturing raw text, account details, or credentials. Old payloads without the reason still work.
+
+
+## Phone controls and Activity
+
+- In Settings, choose up to three pinned controls and a default Play profile. These are owner preferences on the ProDesk, shared across the owner's phone and laptop. Saving them does not queue an action or change Windows permissions.
+- The Home, Play, Activity, and Settings pages show the current job. Do All names the phase, and newer agents can report a bounded Steam or FACEIT detail during a wait. The dashboard does not infer a Windows sign-in or a Steam launch from reachability or an older heartbeat. Activity keeps the recorded result and safe phase details behind **Show diagnostics**, not raw logs.
+- On iPhone, open the private dashboard in Safari with Tailscale connected and choose **Share → Add to Home Screen**. Open the resulting **Cafe Remote** shortcut with the FC icon. There is no service worker or offline cache of private pages. The normal owner, pairing, Origin checks, and one-job limit still apply.
