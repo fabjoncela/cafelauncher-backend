@@ -33,7 +33,7 @@ The GitHub deployment workflow continues to handle the API and mirror. Home Remo
 ### Live Home Remote: phone to Windows
 
 - **Connect:** Open the private dashboard root `/` from a device on the owner's Tailscale account. The phone and laptop share the same dashboard, Activity and preferences; only the Windows **Cafe Home Agent** is paired. Pairing and confirmed unpairing are in Settings. The separate public Cafe Web Runner is not required. The old `/controls` and `/preview` pages are retired.
-- **Home:** Choose up to three shortcuts in **Edit shortcuts**, then **Save shortcuts**. A control appears either in **Pinned controls** or under **Other controls**, not both. Today that includes **Power on**: when unpinned, expand **Other controls**. When the agent is ready, Power on stays visible but is disabled. On iPhone, use Safari **Share > Add to Home Screen** for the FC icon.
+- **Home:** Choose up to three shortcuts in **Edit shortcuts**, then **Save shortcuts**. Each shortcut appears either in **Pinned controls** or under **Other controls**, not both. **Power on** has a fixed spot below **Gaming PC**, independent of shortcuts; that spot shows **PC ready** when the Home Agent is ready. A saved Power on pin is ignored without resetting the other pins or the default profile. Status cards stack on phones and stay in a row on desktop. On iPhone, use Safari **Share > Add to Home Screen** for the FC icon.
 - **Power vs. readiness:** The ProDesk sends the local Wake-on-LAN packet; the Windows agent is not needed to send it. A sent request or Tailscale reply is not proof of Windows sign-in or current agent readiness. Check the last wake result, the last authenticated agent check-in, and whether the agent explicitly reports Paused as separate signals. Treat stale or missing evidence as unknown, not proof the PC is off or signed out.
 - **Play and FACEIT:** The dashboard submits fixed action names only. The already-paired Home Agent polls for work and runs allowed actions in the signed-in Windows session. The dashboard uses fresh v2 capability advertisements; Windows rechecks local permissions, the interactive desktop, the CS2 guard, and action-specific preconditions. For profile actions, the server pins the published FabMode or ArliMode revision at submission. Repeek has no profile or revision. Older agents keep legacy controls and do not claim v2 jobs. Do All is available only when its required permissions and other readiness checks pass; it is not globally disabled.
 - **Activity and Stop:** Legacy and v2 actions share one queued or claimed job. Progress shows the current Do All stage when reported; Activity summarizes confirmed changes and blockers in plain English, with bounded details under **Show diagnostics**. Do not infer success from a launch request, retry an expired claim automatically, or release a claimed job before Windows reports an outcome or the lease expires. If the outcome is unknown, check Windows before retrying.
@@ -42,9 +42,7 @@ The GitHub deployment workflow continues to handle the API and mirror. Home Remo
 
 ### Proposed phone UX (not implemented)
 
-1. Give **Power on** a permanent spot under **Gaming PC** and free the shortcut slot. Show **PC ready** there when the agent is ready.
-2. Lead with the next useful step. A confirmed fresh pause can say to resume in the Windows tray; a Tailscale reply alone must not be presented as proof that Windows is signed out. Keep older wake and reachability explanations in Details.
-3. Stack the status cards on narrow screens; keep the desktop row.
+Lead with the next useful step. A confirmed fresh pause can say to resume in the Windows tray; a Tailscale reply alone must not be presented as proof that Windows is signed out. Keep older wake and reachability explanations in Details.
 
 ### Planned managed Windows launcher and updater
 
