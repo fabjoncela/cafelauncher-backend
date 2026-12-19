@@ -670,6 +670,8 @@ class Remote:
             id TEXT PRIMARY KEY, reason TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS job_do_all_detail (
             id TEXT PRIMARY KEY, detail TEXT, steam TEXT);
+          CREATE TABLE IF NOT EXISTS job_do_all_contact (
+            id TEXT PRIMARY KEY, seen REAL NOT NULL);
           CREATE TABLE IF NOT EXISTS owner_preferences (
             id INTEGER PRIMARY KEY CHECK(id=1), profile TEXT, pinned TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS device_about (
@@ -701,6 +703,7 @@ class Remote:
             self.db.execute("DELETE FROM job_do_all WHERE id NOT IN (SELECT id FROM job)")
             self.db.execute("DELETE FROM job_do_all_reason WHERE id NOT IN (SELECT id FROM job)")
             self.db.execute("DELETE FROM job_do_all_detail WHERE id NOT IN (SELECT id FROM job)")
+            self.db.execute("DELETE FROM job_do_all_contact WHERE id NOT IN (SELECT id FROM job)")
 
     def once(self, key):
         if not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", key):
@@ -964,6 +967,10 @@ class Remote:
             raise ValueError("Do All job is no longer active.")
         with self.db:
             self.db.execute("UPDATE job_do_all SET stage=MAX(stage,?) WHERE id=?", (stage, job_id))
+            # Contact for this claimed job only. Do not refresh the device's
+            # readiness, capabilities, pairing deadline, or job expiry.
+            self.db.execute("INSERT OR REPLACE INTO job_do_all_contact VALUES(?,?)",
+                            (job_id, self.clock()))
             if stage >= row[1]:
                 previous_detail = row[2] if stage == row[1] else None
                 steam = row[3]
@@ -998,9 +1005,9 @@ class Remote:
 
     def dashboard_active_job(self):
         row = self.db.execute(
-            "SELECT j.id,j.action,j.state,p.profile,d.stage,d.cancel,t.detail FROM job j "
+            "SELECT j.id,j.action,j.state,p.profile,d.stage,d.cancel,t.detail,c.seen FROM job j "
             "LEFT JOIN job_play p ON p.id=j.id LEFT JOIN job_do_all d ON d.id=j.id "
-            "LEFT JOIN job_do_all_detail t ON t.id=j.id "
+            "LEFT JOIN job_do_all_detail t ON t.id=j.id LEFT JOIN job_do_all_contact c ON c.id=j.id "
             "WHERE j.state IN ('queued','claimed') AND j.expires>? ORDER BY j.made LIMIT 1",
             (self.clock(),),
         ).fetchone()
@@ -1187,25 +1194,29 @@ def preview_time(value):
     return f'<time datetime="{time.strftime("%Y-%m-%dT%H:%M:%SZ", stamp)}">{time.strftime("%b %d · %H:%M UTC", stamp)}</time>'
 
 
-def elapsed_checkin(seen, now):
+def elapsed_checkin(seen, now, label="Last seen"):
     if seen is None:
         return "No check-in recorded"
     seconds = max(0, int(now - seen))
     if seconds < 5:
-        return "Last seen just now"
+        return f"{label} just now"
     if seconds < 60:
-        return f"Last seen {seconds} sec ago"
+        return f"{label} {seconds} sec ago"
     if seconds < 3600:
-        return f"Last seen {seconds // 60} min ago"
+        return f"{label} {seconds // 60} min ago"
     if seconds < 86400:
-        return f"Last seen {seconds // 3600} hr ago"
-    return f"Last seen {seconds // 86400} d ago"
+        return f"{label} {seconds // 3600} hr ago"
+    return f"{label} {seconds // 86400} d ago"
 
 
-def render_active_job(active, fresh):
+def fresh_job_contact(seen, now):
+    return seen is not None and 0 <= now - seen <= 15
+
+
+def render_active_job(active, fresh, now):
     if not active:
         return '<div id="live-job" data-live></div>'
-    job_id, action, state, profile, stage, stopping, detail = active
+    job_id, action, state, profile, stage, stopping, detail, seen = active
     esc = html.escape
     title = ACTIONS.get(action, PLAY_ACTIONS.get(action, "Desktop action"))
     if profile in PLAY_PROFILES:
@@ -1235,8 +1246,13 @@ def render_active_job(active, fresh):
     else:
         label = "Waiting for Windows to report"
         hint = "The Home Agent picked up this request."
-    if not fresh and state == "claimed":
-        hint += " The Home Agent has not checked in recently."
+    if state == "claimed":
+        if fresh_job_contact(seen, now):
+            hint += " " + elapsed_checkin(seen, now, "Last progress") + "."
+        elif seen is not None:
+            hint += " No recent job progress. Windows may still be working."
+        elif not fresh:
+            hint += " The Home Agent has not checked in recently."
     stop = ""
     if action == "do-all" and not stopping:
         stop = ('<form method="post" action="/do-all-stop"><input type="hidden" name="action" value="">'
@@ -1288,7 +1304,8 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     fresh = data["agent"] in ("Ready", "Connected · not ready")
     build, agent_release, paused = remote.agent_about() if data["enrolled"] else (None, None, False)
     paused = paused and fresh and not ready
-    agent_status = "Paused" if paused else data["agent"]
+    working = bool(active and active[2] == "claimed" and fresh_job_contact(active[-1], now))
+    agent_status = "Paused" if paused else "Working" if working else data["agent"]
     checked = elapsed_checkin(data["seen"], now)
     play_advert = remote.allowed_play() if ready else None
     capabilities = set(play_advert or ()) & PLAY_ENABLED
@@ -1496,7 +1513,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     heading = "Gaming PC" if view == "home" else PREVIEW_VIEWS[view]
     mode = "Private · Home Remote controls"
     footer = "Play and FACEIT actions need a current Home Agent and permission on the Windows PC."
-    live_job = "" if token or confirm else render_active_job(active, fresh)
+    live_job = "" if token or confirm else render_active_job(active, fresh, now)
     receipts = "" if token or confirm else '<div id="inline-receipts" hidden>' + "".join(
         f'<span data-receipt="{esc(job_id)}" data-done="{str(done).lower()}">{esc(label)}</span>'
         for job_id, label, done in data["receipts"] if job_id in receipt_ids

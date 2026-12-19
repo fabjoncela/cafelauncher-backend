@@ -533,6 +533,49 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.device(path, {"id": job_id, "stage": 2}, token)[0], 400)
         self.assertEqual(self.play_form("apply-profile", "FabMode", "R" * 43)[0], 303)
 
+    def test_long_do_all_progress_is_not_an_idle_readiness_heartbeat(self):
+        token = self.paired_token()
+        owner = {"Tailscale-User-Login": self.server.owner}
+        allowed = {"ready": True, "allowed": ["do-all", "logfc", "apply-profile",
+                                              "apply-graphics", "play-exec"]}
+        job_id = "S" * 43
+        progress = "/device/v2/do-all-progress"
+        detail = {"id": job_id, "stage": 1, "detail": "waiting_faceit_ac"}
+        self.assertEqual(self.device("/device/v2/poll", allowed, token)[0], 200)
+        self.assertEqual(self.play_form("do-all", "FabMode", job_id)[0], 303)
+        self.assertEqual(self.device("/device/v2/poll", allowed, token)[0], 200)
+        self.now += 16
+        self.assertEqual(self.device(progress, detail, "x" * 43)[0], 401)
+        _, page = self.http("GET", "/", headers=owner)
+        self.assertNotIn("<h2>Working</h2>", page)
+        self.assertIn("The Home Agent has not checked in recently.", page)
+        self.assertEqual(self.device(progress, detail, token)[0], 200)
+        self.now += 7
+        _, page = self.http("GET", "/", headers=owner)
+        self.assertIn("<h2>Working</h2>", page)
+        self.assertIn("Last progress 7 sec ago.", page)
+        self.assertIn("Last seen 23 sec ago", page)
+        self.assertNotIn("The Home Agent has not checked in recently.", page)
+        self.assertNotIn(">PC ready</p>", page)
+        self.assertEqual(self.play_form("apply-profile", "FabMode", "T" * 43)[0], 400)
+        self.assertEqual(self.form("/wake", id="N" * 32)[0], 400)
+        self.assertEqual(self.wakes, 0)
+
+        self.now += 9
+        _, page = self.http("GET", "/", headers=owner)
+        self.assertNotIn("<h2>Working</h2>", page)
+        self.assertIn("No recent job progress. Windows may still be working.", page)
+        # A stage-only legacy tick still shows that Windows is in contact.
+        self.assertEqual(self.device(progress, {"id": job_id, "stage": 1}, token)[0], 200)
+        _, page = self.http("GET", "/", headers=owner)
+        self.assertIn("<h2>Working</h2>", page)
+        self.assertIn("Waiting for FACEIT Anti-Cheat", page)
+        self.now = 1390
+        self.assertEqual(self.device(progress, detail, token)[0], 400)
+        _, page = self.http("GET", "/?view=activity", headers=owner)
+        self.assertIn("Outcome unknown", page)
+        self.assertNotIn("Last progress", page)
+
     def test_do_all_terminal_reason_is_fixed_private_and_requires_a_v2_claim(self):
         token = self.paired_token()
         allowed = {"ready": True, "allowed": ["do-all", "logfc", "apply-profile", "apply-graphics", "play-exec"]}
