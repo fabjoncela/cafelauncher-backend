@@ -91,6 +91,12 @@ Prototype the real **Sign out** control locally with AutoHotkey v2 before adding
 2. Prefer a named [Windows UI Automation Invoke control](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-implementinginvoke) or an exposed native control with [AutoHotkey ControlClick](https://github.com/AutoHotkey/AutoHotkeyDocs/blob/v2/docs/lib/ControlClick.htm). If neither works, use [ImageSearch](https://github.com/AutoHotkey/AutoHotkeyDocs/blob/v2/docs/lib/ImageSearch.htm) only inside the verified window. Require a single clear match and recheck the window immediately before clicking. No fixed coordinates or guessing after themes, scaling, language, or a client update changes the view.
 3. Confirm a known **Sign in** state. Report **Signed out**, **Already signed out**, **Sign out button not found**, or **Sign-out couldn't be confirmed**, as supported by evidence. A disappeared window doesn't prove sign-out. Do not kill the Anti-Cheat process, stop its service or driver, clear credentials, or sign out of FACEIT in the browser.
 
+#### TODO: Shut down gaming PC
+
+Add a **Shut down gaming PC** button to **Play > Session controls**. Keep it out of **Do All** and off pinned shortcuts by default. Require owner-only access through private Tailscale Serve, a fresh compatible paired Home Agent, a separate Windows-side opt-in, and explicit confirmation in the dashboard. Queue one fixed action; block it if another job is pending or running, and have the agent recheck that CS2 is closed immediately before acting. Request a normal Windows shutdown, never a forced one.
+
+Show **Shutdown requested** under the button and in **Activity** once the agent accepts the request; loss of contact alone does not prove the PC is off. Do not automatically resend the action if the result is uncertain. Test compatibility, opt-in, cancellation, busy/CS2 blockers, duplicate taps, and loss of contact with mocks before any approved shutdown test on a paired PC.
+
 #### Shared rules and test order
 
 - The v2 poll advertises `session_controls_v1` to negotiate support without changing v1. No new controls are included in Do All or the shortcut menu. Close and End each require a local opt-in and a fresh compatible capability. Older agents cannot run the new controls. Preserve owner-only and same-origin checks behind private Tailscale Serve, existing pairing, one job at a time, and existing CS2 safeguards on other actions. Never accept arbitrary commands, process names, or click coordinates from the phone.
