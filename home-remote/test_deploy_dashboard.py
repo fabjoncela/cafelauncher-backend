@@ -178,7 +178,7 @@ class DeployTests(unittest.TestCase):
                 # Agent polling and private health never require the admission lock.
                 self.assertEqual(self.post(server, "/device/v2/poll",
                     {"ready": True, "allowed": ["detect-pc", "rdyrepeek"]}, as_device=True),
-                    (200, {"job": None, "session_controls_v1": True}))
+                    (200, {"job": None, "session_controls_v1": True, "shutdown_v1": True}))
                 self.assertTrue(deploy.health(server.server_port, server.owner, require_gate=True))
                 if seen[-1] == self.candidate:
                     raise deploy.DeployError("test restart failure")
