@@ -339,6 +339,36 @@ class StateTests(unittest.TestCase):
             finally:
                 b.db.close()
 
+    def test_shutdown_claim_and_cooldown_survive_dashboard_restart(self):
+        with tempfile.TemporaryDirectory() as root:
+            db = Path(root) / "home.sqlite"
+            a = Remote(db, self.wake, lambda: self.now)
+            a.pair()
+            token = a.enroll()
+            a.poll(True, ["shutdown-pc"], v2=True)
+            job_id = "S" * 43
+            confirmation = a.shutdown_confirmation()
+            a.queue_session("shutdown-pc", job_id, confirmation=confirmation)
+            self.assertEqual(a.poll(True, ["shutdown-pc"], v2=True)["id"], job_id)
+            a.db.close()
+            b = Remote(db, self.wake, lambda: self.now)
+            try:
+                self.assertTrue(b.authorized(token))
+                self.assertIsNone(b.poll(True, ["shutdown-pc"], v2=True))
+                self.assertEqual(b.db.execute("SELECT state FROM job").fetchone()[0], "interrupted")
+                b.queue_session("shutdown-pc", job_id, confirmation=confirmation)
+                self.assertIsNone(b.poll(True, ["shutdown-pc"], v2=True))
+                with self.assertRaisesRegex(ValueError, "recently requested"):
+                    b.queue_session("shutdown-pc", "Z" * 43, confirmation=confirmation)
+                with self.assertRaises(ValueError):
+                    b.result(job_id, "shutdown_requested", v2=True)
+                self.assertTrue(b.valid_shutdown_confirmation(confirmation))
+                b.pair()
+                b.enroll()
+                self.assertFalse(b.valid_shutdown_confirmation(confirmation))
+            finally:
+                b.db.close()
+
     def test_wol_uses_ethernet_magic_packet_and_fixed_port(self):
         mac = bytes.fromhex("001122334455")
         with patch("dashboard.socket.socket") as factory:
@@ -781,6 +811,93 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.session_form("close-cs2", "b" * 43)[0], 400)
         self.assertIsNone(json.loads(self.device(v2, allowed, token)[1])["job"])
 
+    def test_shutdown_requires_confirmation_fresh_opt_in_and_idle(self):
+        token = self.paired_token()
+        v2 = "/device/v2/poll"
+        owner = {"Tailscale-User-Login": self.server.owner}
+        allowed = {"ready": True, "allowed": ["shutdown-pc", "close-cs2"]}
+        job_id = "S" * 43
+        confirm = {"confirm": "shutdown"}
+        self.assertEqual(self.device("/device/poll", allowed, token)[0], 400)
+        self.assertTrue(json.loads(self.device(v2, {"ready": True, "allowed": []}, token)[1])["shutdown_v1"])
+        self.assertEqual(self.session_form("shutdown-pc", job_id, extra=confirm)[0], 400)
+        self.device(v2, allowed, token)
+        page = self.http("GET", "/?view=play", headers=owner)[1]
+        self.assertIn("Shut down gaming PC", page)
+        match = re.search(r'name="confirm" value="([0-9]+\.[0-9a-f]{64})" required', page)
+        self.assertIsNotNone(match)
+        confirm = {"confirm": match[1]}
+        self.assertIn("Confirm shutdown", page)
+        self.assertIn('<button type="reset">Cancel</button>', page)
+        self.assertIsNone(json.loads(self.device(v2, allowed, token)[1])["job"])  # Opening/canceling queues nothing.
+        for view in ("home", "settings"):
+            self.assertNotIn('value="shutdown-pc"', self.http("GET", "/?view=" + view, headers=owner)[1])
+        self.assertEqual(self.form("/action", "shutdown-pc")[0], 400)
+        self.assertEqual(self.play_form("shutdown-pc", "FabMode")[0], 400)
+        self.assertEqual(self.session_form("shutdown-pc", job_id)[0], 400)
+        self.assertEqual(self.session_form("shutdown-pc", job_id, extra={"confirm": "no"})[0], 400)
+        self.assertEqual(self.session_form("shutdown-pc", job_id, extra={"confirm": "shutdown", "args": "/f"})[0], 400)
+        self.assertEqual(self.session_form("shutdown-pc", job_id, extra=confirm, owner=False)[0], 403)
+        self.assertEqual(self.session_form("shutdown-pc", job_id, extra=confirm, same_origin=False)[0], 403)
+        self.now += 16
+        self.assertEqual(self.session_form("shutdown-pc", job_id, extra=confirm)[0], 400)
+        self.device(v2, allowed, token)
+        self.assertEqual(self.session_form("close-cs2", "C" * 43)[0], 200)
+        self.assertEqual(self.session_form("shutdown-pc", job_id, extra=confirm)[0], 400)
+        self.device(v2, allowed, token)
+        self.assertEqual(self.session_form("shutdown-pc", job_id, extra=confirm)[0], 400)
+        self.device("/device/v2/result", {"id": "C" * 43, "result": "cs2_closed"}, token)
+        self.assertEqual(self.session_form("shutdown-pc", job_id, extra=confirm)[0], 200)
+        self.assertEqual(self.session_form("shutdown-pc", job_id, extra=confirm)[0], 200)
+        self.assertEqual(self.session_form("shutdown-pc", "D" * 43, extra=confirm)[0], 400)
+        self.assertEqual(json.loads(self.device(v2, allowed, token)[1])["job"],
+                         {"id": job_id, "action": "shutdown-pc", "profile": None, "revision": None})
+        self.assertIsNone(json.loads(self.device(v2, allowed, token)[1])["job"])
+        self.assertEqual(self.device("/device/result", {"id": job_id, "result": "shutdown_requested"}, token)[0], 400)
+        self.assertEqual(self.device("/device/v2/result", {"id": job_id, "result": "completed"}, token)[0], 400)
+        receipt = {"id": job_id, "result": "shutdown_requested"}
+        self.assertEqual(self.device("/device/v2/result", receipt, token)[0], 200)
+        self.assertEqual(self.device("/device/v2/result", receipt, token)[0], 200)
+        self.assertEqual(self.session_form("shutdown-pc", "D" * 43, extra=confirm)[0], 400)
+        self.now += 20
+        activity = self.http("GET", "/?view=activity", headers=owner)[1]
+        self.assertIn("Shutdown requested", activity)
+        self.assertIn("PC being off is not confirmed", activity)
+        self.assertIn('data-last-status="Shutdown requested"', self.http("GET", "/?view=play", headers=owner)[1])
+
+    def test_shutdown_revocation_and_lost_claim_never_replay(self):
+        token = self.paired_token()
+        v2 = "/device/v2/poll"
+        owner = {"Tailscale-User-Login": self.server.owner}
+        allowed = {"ready": True, "allowed": ["shutdown-pc"]}
+        confirm = {"confirm": "shutdown"}
+        first, second = "A" * 43, "B" * 43
+        self.device(v2, allowed, token)
+        page = self.http("GET", "/?view=play", headers=owner)[1]
+        confirm = {"confirm": re.search(r'name="confirm" value="([^"]+)" required', page)[1]}
+        self.assertEqual(self.session_form("shutdown-pc", first, extra=confirm)[0], 200)
+        # Revoked local opt-in or newly running CS2 removes the advertised capability.
+        self.assertIsNone(json.loads(self.device(v2, {"ready": True, "allowed": []}, token)[1])["job"])
+        self.now += 121
+        self.device(v2, allowed, token)
+        self.assertEqual(self.session_form("shutdown-pc", second, extra=confirm)[0], 400)
+        page = self.http("GET", "/?view=play", headers=owner)[1]
+        confirm = {"confirm": re.search(r'name="confirm" value="([^"]+)" required', page)[1]}
+        self.assertEqual(self.session_form("shutdown-pc", second, extra=confirm)[0], 200)
+        self.assertEqual(json.loads(self.device(v2, allowed, token)[1])["job"]["id"], second)
+        self.now += 61  # No result arrives: agent disconnected after pickup.
+        self.assertIn("Loss of contact does not prove the PC is off",
+                      self.http("GET", "/?view=activity", headers=owner)[1])
+        self.assertIsNone(json.loads(self.device(v2, allowed, token)[1])["job"])
+        self.assertEqual(self.session_form("shutdown-pc", second, extra=confirm)[0], 200)
+        self.assertIsNone(json.loads(self.device(v2, allowed, token)[1])["job"])
+        self.assertEqual(self.session_form("shutdown-pc", "D" * 43, extra=confirm)[0], 400)
+        self.assertEqual(self.device("/device/v2/result", {"id": second, "result": "shutdown_requested"}, token)[0], 400)
+        # An older controller's confirmation cannot act on a newly paired PC.
+        token = self.paired_token("b" * 32)
+        self.device(v2, allowed, token)
+        self.assertEqual(self.session_form("shutdown-pc", "R" * 43, extra=confirm)[0], 400)
+
     def test_confirmed_force_is_bound_to_one_recent_close(self):
         token = self.paired_token()
         v2, receipt = "/device/v2/poll", "/device/v2/result"
@@ -1091,7 +1208,7 @@ class HTTPTests(unittest.TestCase):
     def test_job_timings_are_private_separate_and_negotiated(self):
         token = self.paired_token()
         ready = {"ready": True, "allowed": ["detect-pc"]}
-        self.assertEqual(json.loads(self.device("/device/v2/poll", ready, token)[1]), {"job": None, "session_controls_v1": True})
+        self.assertEqual(json.loads(self.device("/device/v2/poll", ready, token)[1]), {"job": None, "session_controls_v1": True, "shutdown_v1": True})
         self.assertEqual(self.form("/action", "detect-pc")[0], 303)
         self.now += 1.25
         _, picked = self.device("/device/v2/poll", ready, token)

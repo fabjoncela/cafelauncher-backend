@@ -262,7 +262,7 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
   // "Pickup visible" is not the time that the Windows action started.
   function paintFeedback() {
     for (const out of document.querySelectorAll("[data-control-status]")) {
-      const note = feedback.get(out.dataset.controlStatus)?.text || "";
+      const note = feedback.get(out.dataset.controlStatus)?.text || out.dataset.lastStatus || "";
       if (out.textContent !== note) out.textContent = note;
     }
     for (const timing of document.querySelectorAll("[data-control-timing]")) {
@@ -310,6 +310,11 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
     return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
       .replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
   }
+  document.addEventListener("reset", (event) => {
+    if (event.target.closest("#session-shutdown-control")) {
+      event.target.closest("details")?.removeAttribute("open");
+    }
+  });
   document.addEventListener("submit", async (event) => {
     const form = event.target, button = event.submitter;
     const key = button?.dataset.inlineAction;
@@ -358,7 +363,8 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
       // An uncertain request isn't submitted again from this control; a later
       // refresh can still reconcile it against the same ID in Activity.
       if ((item.done || item.text === "Queued." || (wake && item.id)) && !stop) {
-        if (key === "end-cs2" && item.text === "Queued.") {
+        if (key === "shutdown-pc") form.reset();
+        if (["end-cs2", "shutdown-pc"].includes(key) && item.text === "Queued.") {
           form.closest("details")?.removeAttribute("open");
         }
         const field = form.querySelector('input[name="id"]');
@@ -524,8 +530,13 @@ PLAY_ACTIONS = {
     "logfc": "logFc",
     "rdyrepeek": "rdyrepeek",
 }
-SESSION_ACTIONS = {"close-cs2": "Close CS2", "end-cs2": "End CS2 task"}
+SESSION_ACTIONS = {"close-cs2": "Close CS2", "end-cs2": "End CS2 task",
+                   "shutdown-pc": "Shut down gaming PC"}
 SESSION_OUTCOMES = {
+    "shutdown_requested": ("Shutdown requested", "Windows accepted a normal shutdown request. The PC being off is not confirmed."),
+    "shutdown_unconfirmed": ("Shutdown outcome unknown", "Windows could not confirm acceptance. Check the PC before making another request. Cafe will not resend it."),
+    "shutdown_rejected": ("Shutdown not accepted", "Windows rejected the normal shutdown request. Cafe did not force shutdown."),
+    "shutdown_cs2_unverified": ("CS2 status unverified", "Cafe could not verify that CS2 was closed. No shutdown was requested."),
     "cs2_closed": ("CS2 closed", "Windows confirmed that CS2 closed normally. Cafe did not act on Steam or FACEIT."),
     "cs2_already_closed": ("Already closed", "Windows found no running CS2 in the agent's session."),
     "cs2_close_unconfirmed": ("CS2 didn’t close", "Windows could not confirm a normal exit. Cafe did not force the game to close."),
@@ -536,11 +547,14 @@ SESSION_OUTCOMES = {
 }
 _SESSION_SHARED = {"cs2_target_unverified", "cs2_access_denied", "not_ready", "failed"}
 SESSION_RESULTS = {
+    "shutdown-pc": {"shutdown_requested", "shutdown_unconfirmed", "shutdown_rejected",
+                    "shutdown_cs2_unverified", "blocked_cs2", "not_ready", "failed"},
     "close-cs2": _SESSION_SHARED | {"cs2_closed", "cs2_already_closed", "cs2_close_unconfirmed"},
     "end-cs2": _SESSION_SHARED | {"cs2_ended", "cs2_target_changed", "interrupted"},
 }
 SESSION_FORCE_SECONDS = 60
 SESSION_CLOSE_COOLDOWN = 12
+SHUTDOWN_COOLDOWN = 120
 
 PLAY_RESULTS = {"completed", "partial", "skipped", "interrupted", "blocked_cs2", "not_ready", "failed"}
 STEAM_BLOCKERS = {
@@ -1234,7 +1248,7 @@ class Remote:
         return row[0] if not used or used[0] == submitted else None
 
     @admitted
-    def queue_session(self, action, job_id, close_id=None):
+    def queue_session(self, action, job_id, close_id=None, *, confirmation=None):
         self.cleanup()
         if action not in SESSION_ACTIONS or not PLAY_JOB_ID.fullmatch(job_id):
             raise ValueError("Invalid session action.")
@@ -1243,6 +1257,12 @@ class Remote:
                 raise ValueError("Confirm the specific CS2 task first.")
         elif close_id is not None:
             raise ValueError("Unexpected task confirmation.")
+
+        if action == "shutdown-pc":
+            if not self.valid_shutdown_confirmation(confirmation):
+                raise ValueError("Open a fresh confirmation and explicitly confirm the normal shutdown.")
+        elif confirmation is not None:
+            raise ValueError("Unexpected shutdown confirmation.")
 
         prior = self.db.execute("SELECT j.action,f.close_id FROM job j "
                                 "LEFT JOIN job_session_force f ON f.id=j.id WHERE j.id=?", (job_id,)).fetchone()
@@ -1257,12 +1277,16 @@ class Remote:
             raise ValueError("Wait for a fresh Home Agent check-in.")
         allowed = set(self.allowed_play() or ())
         if action not in allowed or (action == "end-cs2" and "close-cs2" not in allowed):
+            if action == "shutdown-pc":
+                raise ValueError("Update the Home Agent, allow shutdown in Home PC Remote Control, unlock Windows and close CS2.")
             raise ValueError("Unlock Windows and allow this action in Home PC Remote Control.")
         if self.busy():
             raise ValueError("Wait for the pending action.")
         if action == "end-cs2" and self.session_force_candidate() != close_id:
             raise ValueError("This confirmation is no longer valid. Check CS2 on Windows or try Close CS2 first.")
         now = self.clock()
+        if action == "shutdown-pc" and self.recent_shutdown():
+            raise ValueError("A shutdown was recently requested. Check the PC before making another request.")
         if action == "close-cs2" and self.db.execute(
             "SELECT 1 FROM job WHERE action='close-cs2' AND made>? LIMIT 1", (now - SESSION_CLOSE_COOLDOWN,)
         ).fetchone():
@@ -1274,6 +1298,30 @@ class Remote:
             self.db.execute("INSERT INTO job VALUES(?,?,?,'queued',?)", (job_id, action, now, now + 12))
             if action == "end-cs2":
                 self.db.execute("INSERT INTO job_session_force VALUES(?,?)", (job_id, close_id))
+            elif action == "shutdown-pc":
+                self.db.execute("INSERT OR REPLACE INTO event VALUES('shutdown',?)", (now,))
+
+    def shutdown_confirmation(self, minute=None):
+        # Bind the checked confirmation to the current pairing, with a bounded
+        # lifetime. An old controller page cannot confirm a newly paired PC.
+        device = self.device()
+        if not device or not device[4]:
+            return ""
+        minute = int(self.clock() // 60) if minute is None else minute
+        mac = hmac.new(device[0].encode("ascii"),
+                       f"cafe-shutdown-confirmation-v1:{minute}".encode("ascii"), hashlib.sha256).hexdigest()
+        return f"{minute}.{mac}"
+
+    def valid_shutdown_confirmation(self, confirmation):
+        if not isinstance(confirmation, str) or not re.fullmatch(r"[0-9]{1,16}\.[0-9a-f]{64}", confirmation):
+            return False
+        minute = int(self.clock() // 60)
+        return any(hmac.compare_digest(confirmation, self.shutdown_confirmation(candidate))
+                   for candidate in (minute, minute - 1))
+
+    def recent_shutdown(self):
+        request = self.db.execute("SELECT value FROM event WHERE key='shutdown'").fetchone()
+        return bool(request and self.clock() - request[0] < SHUTDOWN_COOLDOWN)
 
     def poll(self, ready, allowed, *, v2=False, about=(None, None, False), play_hint=None):
         self.cleanup()
@@ -1542,6 +1590,8 @@ def describe_job(action, state, stage, reason, detail, steam, steps=None):
     if action == "do-all" and reason in STEAM_BLOCKERS:
         return " ".join(part for part in (prefix, STEAM_BLOCKERS[reason],
                                            "No FACEIT, profile, graphics, or CS2 launch steps ran.") if part), diagnostics
+    if action == "shutdown-pc" and state in {"unknown_result", "interrupted"}:
+        return "Shutdown acceptance is unknown. Loss of contact does not prove the PC is off. Check the PC; Cafe will not resend the command.", diagnostics
     if state in {"unknown_result", "interrupted"}:
         unknown = "Cafe could not confirm the outcome. Check the PC before trying again; some steps may have run."
         return (prefix + " " + unknown if prefix else unknown), diagnostics
@@ -1804,7 +1854,12 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
                 return play_blocker_text(action, play_hint)
         elif action in SESSION_ACTIONS:
             permitted = set(play_advert or ())
-            needed = {"close-cs2", "end-cs2"} if action == "end-cs2" else {"close-cs2"}
+            needed = {"close-cs2", "end-cs2"} if action == "end-cs2" else {action}
+            if action == "shutdown-pc":
+                if remote.recent_shutdown():
+                    return "A shutdown was recently requested. Check the PC before making another request."
+                if action not in permitted:
+                    return "Update the Home Agent, allow shutdown in Windows Settings, unlock Windows and close CS2."
             if not needed <= permitted:
                 return "Update the Home Agent, unlock Windows, and allow this action in Home PC Remote Control."
         elif action not in allowed:
@@ -1834,7 +1889,18 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
         elif wake["status"] == "unconfirmed":
             reach_label, reach_info = "Not confirmed", "No reply does not prove the PC is off."
     def status_slot(key):
-        note = f'<p class="inline-status" data-control-status="{esc(key)}" role="status"></p>'
+        last = ""
+        if key == "shutdown-pc":
+            previous = remote.db.execute(
+                "SELECT state,expires FROM job WHERE action='shutdown-pc' ORDER BY made DESC,rowid DESC LIMIT 1"
+            ).fetchone()
+            if previous:
+                state, expires = previous
+                if expires <= now and state in {"queued", "claimed"}:
+                    state = "expired" if state == "queued" else "unknown_result"
+                last = PREVIEW_JOB_STATES.get(state, "Status unavailable")
+        note = (f'<p class="inline-status" data-control-status="{esc(key)}" '
+                f'data-last-status="{esc(last)}" role="status">{esc(last)}</p>')
         if key not in {"wake", "stop"}:
             note += (f'<details class="time-note" data-control-timing="{esc(key)}" hidden>'
                      '<summary>Timing on this device</summary><p>Elapsed since tapping the button.</p><ul></ul></details>')
@@ -1959,10 +2025,26 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
             + session_form("end-cs2", confirmation_id=force_id) + "</details>" if force_id else "")
         if force_candidate and force_reason and not busy:
             force_details = f'<p class="control-why">End CS2 task is unavailable. {esc(force_reason)}</p>'
+        shutdown_reason = desktop_reason("shutdown-pc")
+        if shutdown_reason:
+            shutdown_control = (f'<button type="button" disabled>Shut down gaming PC</button>'
+                                f'<p class="control-why">{esc(shutdown_reason)}</p>')
+        else:
+            shutdown_control = (
+                '<details class="section"><summary>Shut down gaming PC</summary>'
+                '<p class="control-why">Save your work first. Windows will request a normal shutdown, '
+                'not force apps to close. Close this confirmation without submitting to cancel.</p>'
+                '<form method="post" action="/session-action">'
+                f'<input type="hidden" name="id" value="{secrets.token_urlsafe(32)}">'
+                f'<label><input type="checkbox" name="confirm" value="{remote.shutdown_confirmation()}" required> '
+                'I confirm that I want to shut down my gaming PC.</label>'
+                '<button type="submit" name="action" value="shutdown-pc" data-inline-action="shutdown-pc">'
+                'Confirm shutdown</button> <button type="reset">Cancel</button></form></details>')
         session_controls = f"""<section class="card section"><h2>Session controls</h2>
           <p class="muted">These controls act on your paired Windows PC, not this phone.</p>
           <div id="session-close-control" data-live>{session_form("close-cs2", close_reason)}{status_slot("close-cs2")}</div>
           <div id="session-force-control" data-live>{force_details}{status_slot("end-cs2")}</div>
+          <div id="session-shutdown-control" class="section" data-live>{shutdown_control}{status_slot("shutdown-pc")}</div>
           <div class="section"><button type="button" aria-describedby="faceit-signout-why" disabled>Sign out of FACEIT Anti-Cheat</button>
           <p id="faceit-signout-why" class="control-why">Not enabled. The installed client's sign-out control and result must be verified first.</p></div>
           </section>"""
@@ -2188,6 +2270,7 @@ class Handler(BaseHTTPRequestHandler):
                                          about=agent_about_headers(self.headers), play_hint=hint)}
             if v2:
                 payload["session_controls_v1"] = True
+                payload["shutdown_v1"] = True
                 if payload["job"] is not None:
                     payload["timing_v1"] = True
             last_wake = remote.last_wake()
@@ -2262,6 +2345,8 @@ class Handler(BaseHTTPRequestHandler):
                 expected.add("profile")
             if route == "/session-action" and data.get("action") == ["end-cs2"]:
                 expected.add("close_id")
+            if route == "/session-action" and data.get("action") == ["shutdown-pc"]:
+                expected.add("confirm")
             if set(data) != expected or any(len(v) != 1 for v in data.values()):
                 raise ValueError("Invalid form.")
             action, request_id = data["action"][0], data["id"][0]
@@ -2269,8 +2354,10 @@ class Handler(BaseHTTPRequestHandler):
                 remote.queue_play(action, request_id, data["profile"][0] if "profile" in data else None)
                 return finish("/?view=activity")
             if route == "/session-action":
-                remote.queue_session(action, request_id, data["close_id"][0] if "close_id" in data else None)
-                return finish("/?view=play#session-close-control")
+                remote.queue_session(action, request_id, data["close_id"][0] if "close_id" in data else None,
+                                     confirmation=data["confirm"][0] if "confirm" in data else None)
+                return finish("/?view=play#session-shutdown-control" if action == "shutdown-pc"
+                              else "/?view=play#session-close-control")
             if route == "/do-all-stop":
                 if action:
                     raise ValueError("Invalid stop action.")

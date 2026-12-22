@@ -10,6 +10,10 @@ Open the private Serve address at / for the Home Remote dashboard. The temporary
 
 Use **Settings → Pair a PC** to generate the one-time secret, then enter it in **Home PC Remote Control** in Cafe on the Windows PC. **Replace pairing** and **Unpair PC** have a separate confirmation screen. Updating the dashboard does not require re-pairing.
 
+## Shut down gaming PC (review only)
+
+Play > Session controls exposes a separately confirmed normal shutdown for the paired PC. It is disabled unless a ready agent checked in within 15 seconds and advertises the separately negotiated local shutdown opt-in with CS2 closed. Owner access, exact same origin, a pairing-bound expiring confirmation, an idle queue, one-time job ID and two-minute duplicate cooldown are enforced server-side. The agent checks CS2 again before acting. Windows acceptance is reported as **Shutdown requested**, not confirmed power-off. A lost claim or result, restart, or disconnected agent does not trigger another command. Activity retains the outcome; the latest retained result appears under the button. No actual shutdown or deployment is part of the fixtures.
+
 ## Start Home Agent (draft contract)
 
 The button is disabled by default. It becomes available only when the owner previously opted in on Windows and a separate start-only listener has checked in recently, is ready, and the ordinary Home Agent is not online. It does not power on the PC, sign anyone into Windows, resume a paused Agent, or run any desktop action. Without the listener, start the agent in Home PC Remote Control on Windows. This backend does not install or ship a Windows listener.
