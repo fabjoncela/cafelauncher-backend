@@ -10,7 +10,7 @@ Use the plain ASCII spelling **Cafe** for the brand everywhere, including page t
 
 ### Deployed status
 
-The private dashboard and its independent, non-root ProDesk updater are deployed. Pairing and desktop controls have been verified. On **December 18, 2026**, the owner used the phone dashboard over **4G cellular** to wake the gaming PC from a **full shutdown (S5)**. The dashboard recorded Tailscale reachability and showed **Cafe ready** after Windows sign-in.
+The private dashboard and its independent, non-root ProDesk updater are deployed. The December 23 read-only check saw private dashboard `9af79fc3df` and a fresh check-in from the paired Managed Home Agent `2026.12.23.2`. The separate Windows startup auto-update is verified on this pilot; rollback passed Windows mocks but has not been tried on the paired PC. On December 18 the owner woke the gaming PC from a full shutdown (S5) over phone cellular; the dashboard recorded Tailscale reachability and showed **Cafe ready** after Windows sign-in.
 
 ### One-time setup runbook for a new host
 
@@ -91,11 +91,11 @@ Prototype the real **Sign out** control locally with AutoHotkey v2 before adding
 2. Prefer a named [Windows UI Automation Invoke control](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-implementinginvoke) or an exposed native control with [AutoHotkey ControlClick](https://github.com/AutoHotkey/AutoHotkeyDocs/blob/v2/docs/lib/ControlClick.htm). If neither works, use [ImageSearch](https://github.com/AutoHotkey/AutoHotkeyDocs/blob/v2/docs/lib/ImageSearch.htm) only inside the verified window. Require a single clear match and recheck the window immediately before clicking. No fixed coordinates or guessing after themes, scaling, language, or a client update changes the view.
 3. Confirm a known **Sign in** state. Report **Signed out**, **Already signed out**, **Sign out button not found**, or **Sign-out couldn't be confirmed**, as supported by evidence. A disappeared window doesn't prove sign-out. Do not kill the Anti-Cheat process, stop its service or driver, clear credentials, or sign out of FACEIT in the browser.
 
-#### Shut down gaming PC (review only)
+#### Shut down gaming PC
 
-The review checkout adds a **Shut down gaming PC** control to **Play > Session controls**. Keep it out of **Do All** and off pinned shortcuts by default. Require owner-only access through private Tailscale Serve, a fresh compatible paired Home Agent, a separate Windows-side opt-in, and explicit confirmation in the dashboard. Queue one fixed action; block it if another job is pending or running, and have the agent recheck that CS2 is closed immediately before acting. Request a normal Windows shutdown, never a forced one.
+[PR #35](https://github.com/fabjoncela/cafelauncher-backend/pull/35) shipped **Shut down gaming PC** under **Play > Session controls**. It is not part of **Do All** or pinned shortcuts. It requires owner-only private Tailscale Serve access, a fresh compatible paired Home Agent, separate Windows-side opt-in and an explicit dashboard confirmation. The fixed action blocks when another job is pending or running; the agent rechecks that CS2 is closed before asking Windows for a normal shutdown, never a forced one.
 
-The v2 response advertises a separate shutdown_v1 flag; only an opted-in compatible agent that can verify CS2 is closed advertises shutdown-pc. A required owner confirmation checkbox, pairing-bound expiring confirmation value, and same-origin POST queue one fixed job, with a 12-second pickup window, 60-second claim lease, and persistent two-minute duplicate-request cooldown. The existing receipt records **Shutdown requested** only when Windows acknowledges a normal shutdown request, not when contact is lost. Missing acceptance stays unknown; neither server restart nor receipt retransmission resends the command. The latest retained shutdown result also appears under the control on reload. No merge, deploy, agent release or live shutdown is implied.
+The v2 response advertises `shutdown_v1`; a compatible agent must opt in and verify CS2 is closed to advertise `shutdown-pc`. Required owner confirmation, a pairing-bound expiring value and a same-origin POST queue one fixed job, with a 12-second pickup window, 60-second claim lease and persistent two-minute duplicate-request cooldown. Acknowledgment displays **Shutdown requested**, not **PC off**. Missing acceptance remains unknown. A server restart or repeat receipt never resends the command. The latest result appears beneath the control on reload. On the checked paired PC, the Windows permission was off; backend CI and mocked Windows tests passed, but no real shutdown was sent.
 
 #### Shared rules and test order
 
@@ -104,11 +104,11 @@ The v2 response advertises a separate shutdown_v1 flag; only an opted-in compati
 - Build graceful **Close CS2** first. Mock an already-closed game, a hung or missing window, two controllers tapping, and a game instance that restarts before a force confirmation. Test a real close only after approval and only from the CS2 menu or a practice session, not during a match.
 - Prototype **Sign out of FACEIT Anti-Cheat** locally. Test a normal and minimized client, locked Windows, active CS2, changed scaling, an already signed-out account, and a decoy window with the same label. Leave the phone action disabled unless the helper consistently verifies both the target and the result.
 
-### Planned managed Windows launcher and updater
+### Managed Windows launcher and updater
 
-Windows releases and managed-install verification are tracked in [Cs-script](https://github.com/fabjoncela/Cs-script/blob/main/context.md#managed-updater-integration-status-not-activated). The [GitHub verification pilot](https://github.com/fabjoncela/Cs-script/pull/130) validates build provenance only. It does not enable managed setup, tray auto-update, or change how the ProDesk distributes Windows code. GitHub remains the intended Windows release source; the ProDesk handles dashboard and jobs.
+Windows releases and managed-install verification belong to [Cs-script](https://github.com/fabjoncela/Cs-script/blob/main/context.md#github-attested-managed-runtime-and-home-pilot). The ProDesk handles the private dashboard and jobs; it neither serves executable updates nor decides what Windows installs. The Windows controller on the opted-in pilot verified and automatically installed the immutable Home `.2` release from GitHub when its agent started. The regular Cafe `.15` pilot is separate, and the public Web Runner update path is unchanged.
 
-See the [managed Home launcher and silent update plan](https://github.com/fabjoncela/Cs-script/blob/main/context.md#managed-home-launcher-and-silent-updates-planned). GitHub Releases will publish the matched Windows launcher and agent. The ProDesk will continue to provide the private dashboard and remote jobs, and may report the running version and update status. It will not serve executable updates or decide what Windows installs. No automatic Windows updates or migrations are active yet.
+The dashboard can report the paired agent’s authenticated build and release, not whether a silent update or rollback actually succeeded. Confirm the new build and a fresh check-in. Paired rollback, a background switch during an uninterrupted session, and broader regular Cafe rollout remain unverified. Legacy Home Starter changes are separate Windows-side review work; this dashboard does not remove the Starter or change Windows startup.
 
 ## User-initiated Sentry error reports
 
