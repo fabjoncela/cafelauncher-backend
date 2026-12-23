@@ -856,6 +856,30 @@ class HTTPTests(unittest.TestCase):
         self.assertIsNotNone(remote.db.execute("SELECT 1 FROM device_starter").fetchone())
         self.assertFalse(remote.starter_authorized(starter))
 
+    def test_dashboard_restart_preserves_only_pristine_managed_enrollment_recovery(self):
+        now = 2000
+        for used in (False, True):
+            with self.subTest(used=used), TemporaryDirectory() as temp:
+                db = Path(temp) / "fixture.sqlite"
+                before = Remote(db, lambda: None, lambda: now)
+                try:
+                    before.pair()
+                    agent = before.enroll()
+                    starter = before.enroll_starter(managed=True)
+                    if used:
+                        self.assertIsNone(before.starter_poll(False))
+                finally:
+                    before.db.close()
+                after = Remote(db, lambda: None, lambda: now)
+                try:
+                    self.assertTrue(after.authorized(agent))
+                    self.assertTrue(after.starter_authorized(starter))
+                    self.assertEqual(after.retire_unclaimed_managed_starter(), not used)
+                    self.assertEqual(after.starter_authorized(starter), used)
+                    self.assertTrue(after.authorized(agent))
+                finally:
+                    after.db.close()
+
     def test_dashboard_restart_does_not_replay_a_pending_start(self):
         now = 2000
         with TemporaryDirectory() as temp:

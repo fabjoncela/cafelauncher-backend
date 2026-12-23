@@ -924,7 +924,15 @@ class Remote:
         with self.db:
             self.db.execute("UPDATE job SET state='interrupted' WHERE state IN ('queued','claimed')")
             self.db.execute("UPDATE device SET ready=0")
-            self.db.execute("UPDATE device_starter SET heartbeat=NULL,ready=0,state='canceled'")
+            # Do not erase the distinction between a managed enrollment
+            # that never received its reply and a used receiver. Preserve
+            # only the exact pristine managed row; all used work is canceled.
+            self.db.execute("UPDATE device_starter SET heartbeat=NULL,ready=0,state='canceled' "
+                            "WHERE heartbeat IS NOT NULL OR ready<>0 OR request_id IS NOT NULL "
+                            "OR requested IS NOT NULL OR state IS NOT NULL OR NOT EXISTS ("
+                            "SELECT 1 FROM device_starter_managed AS m JOIN device AS d "
+                            "ON d.id=m.id AND d.digest=m.pairing "
+                            "WHERE m.id=device_starter.id AND m.digest=device_starter.digest)")
             self.db.execute("DELETE FROM device_play")
             self.db.execute("DELETE FROM device_play_hint")
             # A process restart cannot resume an in-memory probe.
