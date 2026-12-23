@@ -2146,6 +2146,68 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     </div><nav class="mobile-nav" aria-label="Home Remote navigation">{nav}</nav></body></html>"""
 
 
+def matching_private_starter_serve(configuration, origin, loopback_port):
+    """Accept one ordinary background Serve HTTPS route for this dashboard."""
+    if not isinstance(configuration, dict) or not 1 <= loopback_port <= 65535:
+        return False
+    url = urlsplit(origin)
+    if url.scheme != "https" or not url.hostname or url.path or url.query or url.fragment or url.username:
+        return False
+    https_port = url.port or 443
+    port_key = str(https_port)
+    endpoint = f"{url.hostname}:{https_port}"
+    tcp = configuration.get("TCP")
+    web = configuration.get("Web")
+    funnel = configuration.get("AllowFunnel", {})
+    foreground = configuration.get("Foreground", {})
+    if not all(isinstance(row, dict) for row in (tcp, web, funnel, foreground)):
+        return False
+    if any(type(value) is not bool for value in funnel.values()):
+        return False
+    # Same-port public aliases or unrecognized foreground competition cannot
+    # prove privacy. Unrelated ports are untouched.
+    if any(value and name.rsplit(":", 1)[-1] == port_key for name, value in funnel.items()):
+        return False
+    for session in foreground.values():
+        if not isinstance(session, dict):
+            return False
+        for name in ("TCP", "Web", "AllowFunnel"):
+            table = session.get(name, {})
+            if not isinstance(table, dict):
+                return False
+            if any(key.rsplit(":", 1)[-1] == port_key for key in table):
+                return False
+    if tcp.get(port_key) != {"HTTPS": True}:
+        return False
+    if set(key for key in web if key.rsplit(":", 1)[-1] == port_key) != {endpoint}:
+        return False
+    site = web.get(endpoint)
+    proxy = {"Proxy": f"http://127.0.0.1:{loopback_port}"}
+    proxy_localhost = {"Proxy": f"http://localhost:{loopback_port}"}
+    return site in ({"Handlers": {"/": proxy}}, {"Handlers": {"/": proxy_localhost}})
+
+
+def verify_private_starter_serve(origin, loopback_port):
+    """No caller-supplied command or path, discovery, mutation, or config contents."""
+    try:
+        # The narrowly bounded local Linux client reads the effective
+        # tailscaled configuration for the current installation.
+        started = time.monotonic()
+        for feature in ("serve", "funnel"):
+            result = subprocess.run(
+                ["/usr/bin/tailscale", feature, "status", "--json"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                check=True, timeout=0.8, env={"PATH": "/usr/bin:/bin", "LANG": "C"}
+            )
+            if len(result.stdout) > 131072 or not matching_private_starter_serve(
+                json.loads(result.stdout), origin, loopback_port
+            ):
+                return False
+        return time.monotonic() - started < 2.0
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
     # Loopback-only origin behind Serve. Tailscale itself injects this identity header.
     server_version = "CafeHome"
@@ -2157,6 +2219,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def owner(self):
         return self.headers.get_all("Tailscale-User-Login", []) == [self.server.owner]
+
+    def private_starter_origin(self):
+        return self.owner() and self.headers.get_all("Host", []) == [urlsplit(self.server.origin).netloc]
+
+    def local_starter_route_verified(self):
+        inspect = getattr(self.server, "verify_starter_serve", verify_private_starter_serve)
+        return inspect(self.server.origin, self.server.server_port)
 
     def send(self, status, body, content_type="text/plain; charset=utf-8", *, headers=()):
         self.send_response(status)
@@ -2248,6 +2317,34 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Invalid request body.")
         if enrollment and not data:
             payload = {"token": remote.enroll()}
+        elif self.path == "/device/starter/serve-check":
+            if set(data) != {"nonce"} or not isinstance(data["nonce"], str) or not re.fullmatch(r"[a-f0-9]{64}", data["nonce"]):
+                raise ValueError("Invalid Starter verification nonce.")
+            if not self.private_starter_origin():
+                return self.send(403, "Owner-only private route verification is unavailable.")
+            if not self.local_starter_route_verified():
+                return self.send(409, "Private Serve verification is unavailable.")
+            # The single-threaded device dispatch has already checked the
+            # current full bearer; no identity or configuration is returned.
+            # This volatile one-use witness is replaced, never persisted. It
+            # binds to the full currently paired bearer without retaining it.
+            self.server.managed_starter_serve_challenge = (
+                data["nonce"], hashlib.sha256(token.encode("ascii")).digest(), time.monotonic() + 15.0
+            )
+            payload = {"nonce": data["nonce"], "origin": self.server.origin, "private_serve": True}
+        elif self.path == "/device/starter/enroll" and set(data) == {"opt_in", "private_nonce"} and data["opt_in"] is True:
+            nonce = data["private_nonce"]
+            check = getattr(self.server, "managed_starter_serve_challenge", None)
+            if not self.private_starter_origin():
+                return self.send(403, "Owner-only private route verification is unavailable.")
+            if (not check or not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{64}", nonce)
+                    or not hmac.compare_digest(nonce, check[0]) or time.monotonic() >= check[2]
+                    or not hmac.compare_digest(hashlib.sha256(token.encode("ascii")).digest(), check[1])):
+                return self.send(409, "Starter private route approval is invalid or expired.")
+            self.server.managed_starter_serve_challenge = None
+            if not self.local_starter_route_verified():
+                return self.send(409, "Private Serve verification is unavailable.")
+            payload = {"token": remote.enroll_starter()}
         elif self.path == "/device/starter/enroll" and set(data) == {"opt_in"} and data["opt_in"] is True:
             payload = {"token": remote.enroll_starter()}
         elif self.path == "/device/starter/poll" and set(data) == {"ready"} and type(data["ready"]) is bool:
