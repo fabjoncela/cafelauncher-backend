@@ -108,7 +108,7 @@ The v2 response advertises `shutdown_v1`; a compatible agent must opt in and ver
 
 Windows releases and managed-install verification belong to [Cs-script](https://github.com/fabjoncela/Cs-script/blob/main/context.md#github-attested-managed-runtime-and-home-pilot). The ProDesk handles the private dashboard and jobs; it neither serves executable updates nor decides what Windows installs. The Windows controller on the opted-in pilot verified and automatically installed the immutable Home `.2` release from GitHub when its agent started. The regular Cafe `.15` pilot is separate, and the public Web Runner update path is unchanged.
 
-The dashboard can report the paired agent’s authenticated build and release, not whether a silent update or rollback actually succeeded. Confirm the new build and a fresh check-in. Paired rollback, a background switch during an uninterrupted session, and broader regular Cafe rollout remain unverified. Legacy Home Starter changes are separate Windows-side review work; this dashboard does not remove the Starter or change Windows startup.
+The dashboard can report the paired agent’s authenticated build and release, not whether a silent update or rollback actually succeeded. Confirm the new build and a fresh check-in. Paired rollback, a background switch during an uninterrupted session, and broader regular Cafe rollout remain unverified. Home .3 and .4 are now immutable non-Latest prereleases, but .2 was the last paired check-in observed. Home .4 includes Windows-only Starter settings that can turn off or remove an independently authenticated legacy Starter, not the paired agent. This dashboard does not remove the Starter or change Windows startup.
 
 ## User-initiated Sentry error reports
 
