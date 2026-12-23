@@ -866,6 +866,13 @@ class Remote:
             heartbeat REAL, ready INTEGER NOT NULL DEFAULT 0,
             request_id TEXT, requested REAL,
             state TEXT CHECK(state IN ('queued','claimed','canceled','observed')));
+          CREATE TABLE IF NOT EXISTS device_starter_managed (
+            id INTEGER PRIMARY KEY CHECK(id=1), pairing TEXT NOT NULL, digest TEXT NOT NULL);
+          CREATE TRIGGER IF NOT EXISTS device_starter_managed_rotation_guard
+            BEFORE INSERT ON device_starter WHEN EXISTS (
+              SELECT 1 FROM device_starter_managed AS m JOIN device AS d ON d.id=m.id
+              WHERE m.id=1 AND m.pairing=d.digest AND m.digest<>NEW.digest)
+            BEGIN SELECT RAISE(ABORT, 'Managed Starter registration must be retired first'); END;
           CREATE TABLE IF NOT EXISTS job (
             id TEXT PRIMARY KEY, action TEXT NOT NULL, made REAL NOT NULL,
             state TEXT NOT NULL, expires REAL NOT NULL);
@@ -958,6 +965,7 @@ class Remote:
         with self.db:
             self.db.execute("DELETE FROM device")
             self.db.execute("DELETE FROM device_starter")
+            self.db.execute("DELETE FROM device_starter_managed")
             self.db.execute("DELETE FROM job_result_receipt")
             self.db.execute("DELETE FROM device_play")
             self.db.execute("DELETE FROM device_play_hint")
@@ -989,13 +997,24 @@ class Remote:
         # No full-agent plaintext secret is copied to the starter store.
         return fingerprint("cafe-starter-v1:" + pairing_digest + ":" + token)
 
-    def enroll_starter(self):
+    def starter_managed(self):
+        return bool(self.db.execute("SELECT 1 FROM device_starter_managed AS m JOIN device AS d "
+                                    "ON d.id=m.id AND d.digest=m.pairing WHERE m.id=1").fetchone())
+
+    def enroll_starter(self, *, managed=False):
         # Local explicit opt-in is authenticated with the existing full-agent secret.
         # The resulting credential never passes the ordinary device endpoint gate.
         token = secrets.token_urlsafe(32)
         with self.db:
+            if self.starter_managed():
+                return None
+            pairing_digest = self.device()[0]
+            digest = self.starter_fingerprint(token, pairing_digest)
             self.db.execute("INSERT OR REPLACE INTO device_starter(id,digest) VALUES(1,?)",
-                            (self.starter_fingerprint(token, self.device()[0]),))
+                            (digest,))
+            if managed:
+                self.db.execute("INSERT OR REPLACE INTO device_starter_managed VALUES(1,?,?)",
+                                (pairing_digest, digest))
         return token
 
     def starter_authorized(self, token):
@@ -1007,6 +1026,7 @@ class Remote:
 
     def revoke_starter(self):
         with self.db:
+            self.db.execute("DELETE FROM device_starter_managed")
             self.db.execute("DELETE FROM device_starter")
 
     def full_agent_online(self):
@@ -2304,7 +2324,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/device/starter/poll":
             authorized = remote.starter_authorized(token)
         elif self.path == "/device/starter/revoke":
-            authorized = remote.starter_authorized(token) or remote.authorized(token)
+            authorized = remote.starter_authorized(token) or (not remote.starter_managed() and remote.authorized(token))
         else:
             authorized = remote.authorized(token, enrollment)
         if not authorized:
@@ -2344,9 +2364,15 @@ class Handler(BaseHTTPRequestHandler):
             self.server.managed_starter_serve_challenge = None
             if not self.local_starter_route_verified():
                 return self.send(409, "Private Serve verification is unavailable.")
-            payload = {"token": remote.enroll_starter()}
+            scoped = remote.enroll_starter(managed=True)
+            if scoped is None:
+                return self.send(409, "Retire the managed Starter before enrolling again.")
+            payload = {"token": scoped}
         elif self.path == "/device/starter/enroll" and set(data) == {"opt_in"} and data["opt_in"] is True:
-            payload = {"token": remote.enroll_starter()}
+            scoped = remote.enroll_starter()
+            if scoped is None:
+                return self.send(409, "An existing managed Starter cannot be replaced by legacy enrollment.")
+            payload = {"token": scoped}
         elif self.path == "/device/starter/poll" and set(data) == {"ready"} and type(data["ready"]) is bool:
             payload = {"start": remote.starter_poll(data["ready"])}
         elif self.path == "/device/starter/revoke" and not data:

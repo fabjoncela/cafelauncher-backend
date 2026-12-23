@@ -516,7 +516,17 @@ class HTTPTests(unittest.TestCase):
         result["private"] = True
         self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 409)
         self.assertEqual(request(check, {"nonce": nonce})[0], 200)
-        self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 200)
+        status, enrolled = request(enroll, {"opt_in": True, "private_nonce": nonce})
+        self.assertEqual(status, 200)
+        managed = json.loads(enrolled)["token"]
+        self.assertEqual(self.device(enroll, {"opt_in": True}, token)[0], 409)
+        self.assertEqual(self.device("/device/starter/revoke", {}, token)[0], 401)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, managed)[0], 200)
+        self.assertEqual(request(check, {"nonce": nonce})[0], 200)
+        self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 409)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, managed)[0], 200)
+        self.assertEqual(self.device("/device/starter/revoke", {}, managed)[0], 200)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, managed)[0], 401)
         self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 409)
         self.assertEqual(request(check, {"nonce": nonce})[0], 200)
         self.assertEqual(self.device("/device/revoke", {}, token)[0], 200)
