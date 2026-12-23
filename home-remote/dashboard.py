@@ -1017,6 +1017,20 @@ class Remote:
                                 (pairing_digest, digest))
         return token
 
+    def retire_unclaimed_managed_starter(self):
+        """Exactly the lost enrollment reply case; never retire a used receiver."""
+        with self.db:
+            if not self.starter_managed():
+                return False
+            row = self.db.execute(
+                "SELECT heartbeat,request_id,requested,state FROM device_starter WHERE id=1"
+            ).fetchone()
+            if row != (None, None, None, None):
+                return False
+            self.db.execute("DELETE FROM device_starter_managed")
+            self.db.execute("DELETE FROM device_starter")
+            return True
+
     def starter_authorized(self, token):
         device = self.device()
         row = self.db.execute("SELECT digest FROM device_starter WHERE id=1").fetchone()
@@ -2338,36 +2352,48 @@ class Handler(BaseHTTPRequestHandler):
         if enrollment and not data:
             payload = {"token": remote.enroll()}
         elif self.path == "/device/starter/serve-check":
-            if set(data) != {"nonce"} or not isinstance(data["nonce"], str) or not re.fullmatch(r"[a-f0-9]{64}", data["nonce"]):
-                raise ValueError("Invalid Starter verification nonce.")
+            fields = set(data)
+            if (fields not in ({"nonce"}, {"nonce", "intent"}) or
+                    not isinstance(data.get("nonce"), str) or not re.fullmatch(r"[a-f0-9]{64}", data["nonce"]) or
+                    ("intent" in data and data["intent"] != "retire-unclaimed")):
+                raise ValueError("Invalid Starter verification nonce or intent.")
             if not self.private_starter_origin():
                 return self.send(403, "Owner-only private route verification is unavailable.")
             if not self.local_starter_route_verified():
                 return self.send(409, "Private Serve verification is unavailable.")
-            # The single-threaded device dispatch has already checked the
-            # current full bearer; no identity or configuration is returned.
-            # This volatile one-use witness is replaced, never persisted. It
-            # binds to the full currently paired bearer without retaining it.
+            # Fixed purpose, current paired bearer, exact Serve origin and
+            # owner identity are all required. The witness is volatile.
+            intent = data.get("intent", "enroll")
             self.server.managed_starter_serve_challenge = (
-                data["nonce"], hashlib.sha256(token.encode("ascii")).digest(), time.monotonic() + 15.0
+                data["nonce"], hashlib.sha256(token.encode("ascii")).digest(), time.monotonic() + 15.0, intent
             )
             payload = {"nonce": data["nonce"], "origin": self.server.origin, "private_serve": True}
-        elif self.path == "/device/starter/enroll" and set(data) == {"opt_in", "private_nonce"} and data["opt_in"] is True:
+            if intent != "enroll":
+                payload["intent"] = intent
+        elif ((self.path == "/device/starter/enroll" and set(data) == {"opt_in", "private_nonce"} and data["opt_in"] is True)
+              or (self.path == "/device/starter/retire-unclaimed" and set(data) == {"confirm_retire_unclaimed", "private_nonce"}
+                  and data["confirm_retire_unclaimed"] is True)):
+            intent = "enroll" if self.path.endswith("/enroll") else "retire-unclaimed"
             nonce = data["private_nonce"]
             check = getattr(self.server, "managed_starter_serve_challenge", None)
             if not self.private_starter_origin():
                 return self.send(403, "Owner-only private route verification is unavailable.")
-            if (not check or not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{64}", nonce)
+            if (not check or check[3] != intent or not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{64}", nonce)
                     or not hmac.compare_digest(nonce, check[0]) or time.monotonic() >= check[2]
                     or not hmac.compare_digest(hashlib.sha256(token.encode("ascii")).digest(), check[1])):
                 return self.send(409, "Starter private route approval is invalid or expired.")
             self.server.managed_starter_serve_challenge = None
             if not self.local_starter_route_verified():
                 return self.send(409, "Private Serve verification is unavailable.")
-            scoped = remote.enroll_starter(managed=True)
-            if scoped is None:
-                return self.send(409, "Retire the managed Starter before enrolling again.")
-            payload = {"token": scoped}
+            if intent == "retire-unclaimed":
+                if not remote.retire_unclaimed_managed_starter():
+                    return self.send(409, "There is no unused managed Starter registration to retire.")
+                payload = {"retired": True}
+            else:
+                scoped = remote.enroll_starter(managed=True)
+                if scoped is None:
+                    return self.send(409, "Retire the managed Starter before enrolling again.")
+                payload = {"token": scoped}
         elif self.path == "/device/starter/enroll" and set(data) == {"opt_in"} and data["opt_in"] is True:
             scoped = remote.enroll_starter()
             if scoped is None:

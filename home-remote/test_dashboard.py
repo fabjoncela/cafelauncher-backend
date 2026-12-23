@@ -506,7 +506,7 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(inspect_calls, [(self.server.origin, self.server.server_port)])
         self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": "b" * 64})[0], 409)
         saved = self.server.managed_starter_serve_challenge
-        self.server.managed_starter_serve_challenge = (*saved[:2], time.monotonic() - 1)
+        self.server.managed_starter_serve_challenge = (*saved[:2], time.monotonic() - 1, saved[3])
         self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 409)
 
         self.assertEqual(request(check, {"nonce": nonce})[0], 200)
@@ -533,6 +533,54 @@ class HTTPTests(unittest.TestCase):
         new = self.paired_token(form_id="b" * 32)
         self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce},
                                  {**owner, "Authorization": "Bearer " + new})[0], 409)
+
+    def test_retire_only_lost_managed_enrollment_after_fresh_private_owner_confirmation(self):
+        token = self.paired_token()
+        owner = {"Tailscale-User-Login": self.server.owner, "Host": "home.test.ts.net",
+                 "Content-Type": "application/json", "Authorization": "Bearer " + token}
+        state = {"private": True}
+        self.server.verify_starter_serve = lambda origin, port: state["private"]
+
+        def post(path, data, headers=None):
+            return self.http("POST", "/device/starter/" + path, json.dumps(data), headers or owner)
+
+        enroll = {"opt_in": True, "private_nonce": "a" * 64}
+        retire = {"confirm_retire_unclaimed": True, "private_nonce": "b" * 64}
+        check = {"nonce": "b" * 64, "intent": "retire-unclaimed"}
+        self.assertEqual(post("serve-check", {"nonce": "a" * 64})[0], 200)
+        self.assertEqual(post("retire-unclaimed", {**retire, "private_nonce": "a" * 64})[0], 409)
+        status, _lost_response = post("enroll", enroll)
+        self.assertEqual(status, 200)
+        self.assertEqual(post("serve-check", {"nonce": "a" * 64})[0], 200)
+        self.assertEqual(post("enroll", enroll)[0], 409)
+        self.assertEqual(post("retire-unclaimed", retire)[0], 409)
+        self.assertEqual(post("serve-check", check, {**owner, "Host": "other.test.ts.net"})[0], 403)
+        self.assertEqual(post("serve-check", check, {**owner, "Tailscale-User-Login": "other@example.test"})[0], 403)
+        status, proof = post("serve-check", check)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(proof)["intent"], "retire-unclaimed")
+        self.assertEqual(post("enroll", {**enroll, "private_nonce": check["nonce"]})[0], 409)
+        self.assertEqual(post("retire-unclaimed", {**retire, "confirm_retire_unclaimed": False})[0], 400)
+        state["private"] = False
+        self.assertEqual(post("retire-unclaimed", retire)[0], 409)
+        state["private"] = True
+        self.assertEqual(post("retire-unclaimed", retire)[0], 409)
+        self.assertEqual(post("serve-check", check)[0], 200)
+        status, response = post("retire-unclaimed", retire)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(response), {"retired": True})
+        self.assertEqual(post("retire-unclaimed", retire)[0], 409)
+        self.assertEqual(self.device("/device/v2/poll", {"ready": False, "allowed": []}, token)[0], 200)
+        self.assertEqual(post("serve-check", {"nonce": "a" * 64})[0], 200)
+        status, new_reply = post("enroll", enroll)
+        self.assertEqual(status, 200)
+        old_scoped = json.loads(_lost_response)["token"]
+        scoped = json.loads(new_reply)["token"]
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, old_scoped)[0], 401)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, scoped)[0], 200)
+        self.assertEqual(post("serve-check", check)[0], 200)
+        self.assertEqual(post("retire-unclaimed", retire)[0], 409)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, scoped)[0], 200)
 
     def test_combined_fields_are_exact_and_saved_only_once(self):
         token = self.paired_token()
