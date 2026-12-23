@@ -30,6 +30,53 @@ def wait_for_confirmation(confirmation, expected):
         time.sleep(0.005)
     return False
 
+class StarterServePolicyTests(unittest.TestCase):
+    def test_exact_background_https_loopback_and_no_funnel(self):
+        from dashboard import matching_private_starter_serve
+
+        origin = "https://game.test.ts.net:9443"
+        endpoint = "game.test.ts.net:9443"
+        exact = {
+            "TCP": {"9443": {"HTTPS": True}},
+            "Web": {endpoint: {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8660"}}}},
+            "AllowFunnel": {"game.test.ts.net:443": True},
+        }
+        self.assertTrue(matching_private_starter_serve(exact, origin, 8660))
+        self.assertFalse(matching_private_starter_serve(exact, "https://other.test.ts.net:9443", 8660))
+        self.assertFalse(matching_private_starter_serve(exact, "https://game.test.ts.net:9443/remap", 8660))
+        self.assertFalse(matching_private_starter_serve(exact, origin, 8661))
+        for change in (
+            {"AllowFunnel": {endpoint: True}},
+            {"AllowFunnel": {"another.test.ts.net:9443": True}},
+            {"AllowFunnel": {endpoint: "false"}},
+            {"Foreground": {"session": {"TCP": {"9443": {"HTTPS": True}}}}},
+            {"Web": {endpoint: {"Handlers": {"/": {"Proxy": "http://169.254.169.254:8660"}}}}},
+            {"TCP": {"9443": {"TCPForward": "127.0.0.1:8660"}}},
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(matching_private_starter_serve({**exact, **change}, origin, 8660))
+
+    def test_fixed_local_inspection_fail_closed_when_expired_or_unavailable(self):
+        from dashboard import verify_private_starter_serve
+
+        endpoint = "game.test.ts.net:9443"
+        valid = {"TCP": {"9443": {"HTTPS": True}}, "Web": {
+            endpoint: {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8660"}}}
+        }}
+        completed = subprocess.CompletedProcess([], 0, json.dumps(valid).encode())
+        with patch("dashboard.subprocess.run", return_value=completed) as run:
+            self.assertTrue(verify_private_starter_serve(f"https://{endpoint}", 8660))
+            self.assertEqual([row.args[0] for row in run.call_args_list], [
+                ["/usr/bin/tailscale", "serve", "status", "--json"],
+                ["/usr/bin/tailscale", "funnel", "status", "--json"],
+            ])
+            self.assertTrue(all("shell" not in row.kwargs and row.kwargs["timeout"] < 1 for row in run.call_args_list))
+        with patch("dashboard.subprocess.run", side_effect=subprocess.TimeoutExpired([], 0.8)):
+            self.assertFalse(verify_private_starter_serve(f"https://{endpoint}", 8660))
+        with patch("dashboard.subprocess.run", return_value=completed):
+            with patch("dashboard.time.monotonic", side_effect=(1.0, 3.0)):
+                self.assertFalse(verify_private_starter_serve(f"https://{endpoint}", 8660))
+
 class OutcomeRenderingTests(unittest.TestCase):
     def test_confirmed_steps_survive_skipped_and_blocked_results(self):
         from dashboard import describe_job
@@ -423,6 +470,118 @@ class HTTPTests(unittest.TestCase):
         self.addCleanup(worker.join, 3)
         self.addCleanup(self.server.shutdown)
 
+    def test_managed_starter_serve_proof_is_private_exact_fresh_and_one_use(self):
+        token = self.paired_token()
+        check = "/device/starter/serve-check"
+        enroll = "/device/starter/enroll"
+        self.assertEqual(self.device(enroll, {"opt_in": True}, token)[0], 200)
+        inspect_calls = []
+        result = {"private": True}
+
+        def inspect(origin, port):
+            inspect_calls.append((origin, port))
+            return result["private"]
+
+        self.server.verify_starter_serve = inspect
+        owner = {"Tailscale-User-Login": self.server.owner, "Host": "home.test.ts.net",
+                 "Content-Type": "application/json", "Authorization": "Bearer " + token}
+        nonce = "a" * 64
+
+        def request(path, body, headers=None):
+            return self.http("POST", path, json.dumps(body), headers if headers is not None else owner)
+
+        self.assertEqual(request(check, {"nonce": nonce}, {**owner, "Host": "other.test.ts.net"})[0], 403)
+        self.assertEqual(request(check, {"nonce": nonce}, {**owner, "Tailscale-User-Login": "someone@example.test"})[0], 403)
+        self.assertEqual(request(check, {"nonce": nonce}, {**owner, "Authorization": "Bearer " + "B" * 43})[0], 401)
+        self.assertEqual(request(check, {"nonce": nonce, "command": "status"})[0], 400)
+        self.assertEqual(inspect_calls, [])
+        self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 409)
+
+        status, body = request(check, {"nonce": nonce})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {
+            "nonce": nonce, "origin": self.server.origin, "private_serve": True
+        })
+        self.assertNotIn(token, body)
+        self.assertEqual(inspect_calls, [(self.server.origin, self.server.server_port)])
+        self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": "b" * 64})[0], 409)
+        saved = self.server.managed_starter_serve_challenge
+        self.server.managed_starter_serve_challenge = (*saved[:2], time.monotonic() - 1, saved[3])
+        self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 409)
+
+        self.assertEqual(request(check, {"nonce": nonce})[0], 200)
+        result["private"] = False
+        self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 409)
+        self.assertEqual(request(check, {"nonce": nonce})[0], 409)
+        result["private"] = True
+        self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 409)
+        self.assertEqual(request(check, {"nonce": nonce})[0], 200)
+        status, enrolled = request(enroll, {"opt_in": True, "private_nonce": nonce})
+        self.assertEqual(status, 200)
+        managed = json.loads(enrolled)["token"]
+        self.assertEqual(self.device(enroll, {"opt_in": True}, token)[0], 409)
+        self.assertEqual(self.device("/device/starter/revoke", {}, token)[0], 401)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, managed)[0], 200)
+        self.assertEqual(request(check, {"nonce": nonce})[0], 200)
+        self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 409)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, managed)[0], 200)
+        self.assertEqual(self.device("/device/starter/revoke", {}, managed)[0], 200)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, managed)[0], 401)
+        self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 409)
+        self.assertEqual(request(check, {"nonce": nonce})[0], 200)
+        self.assertEqual(self.device("/device/revoke", {}, token)[0], 200)
+        new = self.paired_token(form_id="b" * 32)
+        self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce},
+                                 {**owner, "Authorization": "Bearer " + new})[0], 409)
+
+    def test_retire_only_lost_managed_enrollment_after_fresh_private_owner_confirmation(self):
+        token = self.paired_token()
+        owner = {"Tailscale-User-Login": self.server.owner, "Host": "home.test.ts.net",
+                 "Content-Type": "application/json", "Authorization": "Bearer " + token}
+        state = {"private": True}
+        self.server.verify_starter_serve = lambda origin, port: state["private"]
+
+        def post(path, data, headers=None):
+            return self.http("POST", "/device/starter/" + path, json.dumps(data), headers or owner)
+
+        enroll = {"opt_in": True, "private_nonce": "a" * 64}
+        retire = {"confirm_retire_unclaimed": True, "private_nonce": "b" * 64}
+        check = {"nonce": "b" * 64, "intent": "retire-unclaimed"}
+        self.assertEqual(post("serve-check", {"nonce": "a" * 64})[0], 200)
+        self.assertEqual(post("retire-unclaimed", {**retire, "private_nonce": "a" * 64})[0], 409)
+        status, _lost_response = post("enroll", enroll)
+        self.assertEqual(status, 200)
+        self.assertEqual(post("serve-check", {"nonce": "a" * 64})[0], 200)
+        self.assertEqual(post("enroll", enroll)[0], 409)
+        self.assertEqual(post("retire-unclaimed", retire)[0], 409)
+        self.assertEqual(post("serve-check", check, {**owner, "Host": "other.test.ts.net"})[0], 403)
+        self.assertEqual(post("serve-check", check, {**owner, "Tailscale-User-Login": "other@example.test"})[0], 403)
+        status, proof = post("serve-check", check)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(proof)["intent"], "retire-unclaimed")
+        self.assertEqual(post("enroll", {**enroll, "private_nonce": check["nonce"]})[0], 409)
+        self.assertEqual(post("retire-unclaimed", {**retire, "confirm_retire_unclaimed": False})[0], 400)
+        state["private"] = False
+        self.assertEqual(post("retire-unclaimed", retire)[0], 409)
+        state["private"] = True
+        self.assertEqual(post("retire-unclaimed", retire)[0], 409)
+        self.assertEqual(post("serve-check", check)[0], 200)
+        status, response = post("retire-unclaimed", retire)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(response), {"retired": True})
+        self.assertEqual(post("retire-unclaimed", retire)[0], 409)
+        self.assertEqual(self.device("/device/v2/poll", {"ready": False, "allowed": []}, token)[0], 200)
+        self.assertEqual(post("serve-check", {"nonce": "a" * 64})[0], 200)
+        status, new_reply = post("enroll", enroll)
+        self.assertEqual(status, 200)
+        old_scoped = json.loads(_lost_response)["token"]
+        scoped = json.loads(new_reply)["token"]
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, old_scoped)[0], 401)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, scoped)[0], 200)
+        self.assertEqual(post("serve-check", check)[0], 200)
+        self.assertEqual(post("retire-unclaimed", retire)[0], 409)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, scoped)[0], 200)
+
     def test_combined_fields_are_exact_and_saved_only_once(self):
         token = self.paired_token()
         v2 = "/device/v2/poll"
@@ -696,6 +855,30 @@ class HTTPTests(unittest.TestCase):
             remote.db.execute("UPDATE device SET digest=? WHERE id=1", ("b" * 64,))
         self.assertIsNotNone(remote.db.execute("SELECT 1 FROM device_starter").fetchone())
         self.assertFalse(remote.starter_authorized(starter))
+
+    def test_dashboard_restart_preserves_only_pristine_managed_enrollment_recovery(self):
+        now = 2000
+        for used in (False, True):
+            with self.subTest(used=used), TemporaryDirectory() as temp:
+                db = Path(temp) / "fixture.sqlite"
+                before = Remote(db, lambda: None, lambda: now)
+                try:
+                    before.pair()
+                    agent = before.enroll()
+                    starter = before.enroll_starter(managed=True)
+                    if used:
+                        self.assertIsNone(before.starter_poll(False))
+                finally:
+                    before.db.close()
+                after = Remote(db, lambda: None, lambda: now)
+                try:
+                    self.assertTrue(after.authorized(agent))
+                    self.assertTrue(after.starter_authorized(starter))
+                    self.assertEqual(after.retire_unclaimed_managed_starter(), not used)
+                    self.assertEqual(after.starter_authorized(starter), used)
+                    self.assertTrue(after.authorized(agent))
+                finally:
+                    after.db.close()
 
     def test_dashboard_restart_does_not_replay_a_pending_start(self):
         now = 2000

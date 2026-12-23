@@ -866,6 +866,13 @@ class Remote:
             heartbeat REAL, ready INTEGER NOT NULL DEFAULT 0,
             request_id TEXT, requested REAL,
             state TEXT CHECK(state IN ('queued','claimed','canceled','observed')));
+          CREATE TABLE IF NOT EXISTS device_starter_managed (
+            id INTEGER PRIMARY KEY CHECK(id=1), pairing TEXT NOT NULL, digest TEXT NOT NULL);
+          CREATE TRIGGER IF NOT EXISTS device_starter_managed_rotation_guard
+            BEFORE INSERT ON device_starter WHEN EXISTS (
+              SELECT 1 FROM device_starter_managed AS m JOIN device AS d ON d.id=m.id
+              WHERE m.id=1 AND m.pairing=d.digest AND m.digest<>NEW.digest)
+            BEGIN SELECT RAISE(ABORT, 'Managed Starter registration must be retired first'); END;
           CREATE TABLE IF NOT EXISTS job (
             id TEXT PRIMARY KEY, action TEXT NOT NULL, made REAL NOT NULL,
             state TEXT NOT NULL, expires REAL NOT NULL);
@@ -917,7 +924,15 @@ class Remote:
         with self.db:
             self.db.execute("UPDATE job SET state='interrupted' WHERE state IN ('queued','claimed')")
             self.db.execute("UPDATE device SET ready=0")
-            self.db.execute("UPDATE device_starter SET heartbeat=NULL,ready=0,state='canceled'")
+            # Do not erase the distinction between a managed enrollment
+            # that never received its reply and a used receiver. Preserve
+            # only the exact pristine managed row; all used work is canceled.
+            self.db.execute("UPDATE device_starter SET heartbeat=NULL,ready=0,state='canceled' "
+                            "WHERE heartbeat IS NOT NULL OR ready<>0 OR request_id IS NOT NULL "
+                            "OR requested IS NOT NULL OR state IS NOT NULL OR NOT EXISTS ("
+                            "SELECT 1 FROM device_starter_managed AS m JOIN device AS d "
+                            "ON d.id=m.id AND d.digest=m.pairing "
+                            "WHERE m.id=device_starter.id AND m.digest=device_starter.digest)")
             self.db.execute("DELETE FROM device_play")
             self.db.execute("DELETE FROM device_play_hint")
             # A process restart cannot resume an in-memory probe.
@@ -958,6 +973,7 @@ class Remote:
         with self.db:
             self.db.execute("DELETE FROM device")
             self.db.execute("DELETE FROM device_starter")
+            self.db.execute("DELETE FROM device_starter_managed")
             self.db.execute("DELETE FROM job_result_receipt")
             self.db.execute("DELETE FROM device_play")
             self.db.execute("DELETE FROM device_play_hint")
@@ -989,14 +1005,39 @@ class Remote:
         # No full-agent plaintext secret is copied to the starter store.
         return fingerprint("cafe-starter-v1:" + pairing_digest + ":" + token)
 
-    def enroll_starter(self):
+    def starter_managed(self):
+        return bool(self.db.execute("SELECT 1 FROM device_starter_managed AS m JOIN device AS d "
+                                    "ON d.id=m.id AND d.digest=m.pairing WHERE m.id=1").fetchone())
+
+    def enroll_starter(self, *, managed=False):
         # Local explicit opt-in is authenticated with the existing full-agent secret.
         # The resulting credential never passes the ordinary device endpoint gate.
         token = secrets.token_urlsafe(32)
         with self.db:
+            if self.starter_managed():
+                return None
+            pairing_digest = self.device()[0]
+            digest = self.starter_fingerprint(token, pairing_digest)
             self.db.execute("INSERT OR REPLACE INTO device_starter(id,digest) VALUES(1,?)",
-                            (self.starter_fingerprint(token, self.device()[0]),))
+                            (digest,))
+            if managed:
+                self.db.execute("INSERT OR REPLACE INTO device_starter_managed VALUES(1,?,?)",
+                                (pairing_digest, digest))
         return token
+
+    def retire_unclaimed_managed_starter(self):
+        """Exactly the lost enrollment reply case; never retire a used receiver."""
+        with self.db:
+            if not self.starter_managed():
+                return False
+            row = self.db.execute(
+                "SELECT heartbeat,request_id,requested,state FROM device_starter WHERE id=1"
+            ).fetchone()
+            if row != (None, None, None, None):
+                return False
+            self.db.execute("DELETE FROM device_starter_managed")
+            self.db.execute("DELETE FROM device_starter")
+            return True
 
     def starter_authorized(self, token):
         device = self.device()
@@ -1007,6 +1048,7 @@ class Remote:
 
     def revoke_starter(self):
         with self.db:
+            self.db.execute("DELETE FROM device_starter_managed")
             self.db.execute("DELETE FROM device_starter")
 
     def full_agent_online(self):
@@ -2146,6 +2188,68 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     </div><nav class="mobile-nav" aria-label="Home Remote navigation">{nav}</nav></body></html>"""
 
 
+def matching_private_starter_serve(configuration, origin, loopback_port):
+    """Accept one ordinary background Serve HTTPS route for this dashboard."""
+    if not isinstance(configuration, dict) or not 1 <= loopback_port <= 65535:
+        return False
+    url = urlsplit(origin)
+    if url.scheme != "https" or not url.hostname or url.path or url.query or url.fragment or url.username:
+        return False
+    https_port = url.port or 443
+    port_key = str(https_port)
+    endpoint = f"{url.hostname}:{https_port}"
+    tcp = configuration.get("TCP")
+    web = configuration.get("Web")
+    funnel = configuration.get("AllowFunnel", {})
+    foreground = configuration.get("Foreground", {})
+    if not all(isinstance(row, dict) for row in (tcp, web, funnel, foreground)):
+        return False
+    if any(type(value) is not bool for value in funnel.values()):
+        return False
+    # Same-port public aliases or unrecognized foreground competition cannot
+    # prove privacy. Unrelated ports are untouched.
+    if any(value and name.rsplit(":", 1)[-1] == port_key for name, value in funnel.items()):
+        return False
+    for session in foreground.values():
+        if not isinstance(session, dict):
+            return False
+        for name in ("TCP", "Web", "AllowFunnel"):
+            table = session.get(name, {})
+            if not isinstance(table, dict):
+                return False
+            if any(key.rsplit(":", 1)[-1] == port_key for key in table):
+                return False
+    if tcp.get(port_key) != {"HTTPS": True}:
+        return False
+    if set(key for key in web if key.rsplit(":", 1)[-1] == port_key) != {endpoint}:
+        return False
+    site = web.get(endpoint)
+    proxy = {"Proxy": f"http://127.0.0.1:{loopback_port}"}
+    proxy_localhost = {"Proxy": f"http://localhost:{loopback_port}"}
+    return site in ({"Handlers": {"/": proxy}}, {"Handlers": {"/": proxy_localhost}})
+
+
+def verify_private_starter_serve(origin, loopback_port):
+    """No caller-supplied command or path, discovery, mutation, or config contents."""
+    try:
+        # The narrowly bounded local Linux client reads the effective
+        # tailscaled configuration for the current installation.
+        started = time.monotonic()
+        for feature in ("serve", "funnel"):
+            result = subprocess.run(
+                ["/usr/bin/tailscale", feature, "status", "--json"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                check=True, timeout=0.8, env={"PATH": "/usr/bin:/bin", "LANG": "C"}
+            )
+            if len(result.stdout) > 131072 or not matching_private_starter_serve(
+                json.loads(result.stdout), origin, loopback_port
+            ):
+                return False
+        return time.monotonic() - started < 2.0
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
     # Loopback-only origin behind Serve. Tailscale itself injects this identity header.
     server_version = "CafeHome"
@@ -2157,6 +2261,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def owner(self):
         return self.headers.get_all("Tailscale-User-Login", []) == [self.server.owner]
+
+    def private_starter_origin(self):
+        return self.owner() and self.headers.get_all("Host", []) == [urlsplit(self.server.origin).netloc]
+
+    def local_starter_route_verified(self):
+        inspect = getattr(self.server, "verify_starter_serve", verify_private_starter_serve)
+        return inspect(self.server.origin, self.server.server_port)
 
     def send(self, status, body, content_type="text/plain; charset=utf-8", *, headers=()):
         self.send_response(status)
@@ -2235,7 +2346,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/device/starter/poll":
             authorized = remote.starter_authorized(token)
         elif self.path == "/device/starter/revoke":
-            authorized = remote.starter_authorized(token) or remote.authorized(token)
+            authorized = remote.starter_authorized(token) or (not remote.starter_managed() and remote.authorized(token))
         else:
             authorized = remote.authorized(token, enrollment)
         if not authorized:
@@ -2248,8 +2359,54 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Invalid request body.")
         if enrollment and not data:
             payload = {"token": remote.enroll()}
+        elif self.path == "/device/starter/serve-check":
+            fields = set(data)
+            if (fields not in ({"nonce"}, {"nonce", "intent"}) or
+                    not isinstance(data.get("nonce"), str) or not re.fullmatch(r"[a-f0-9]{64}", data["nonce"]) or
+                    ("intent" in data and data["intent"] != "retire-unclaimed")):
+                raise ValueError("Invalid Starter verification nonce or intent.")
+            if not self.private_starter_origin():
+                return self.send(403, "Owner-only private route verification is unavailable.")
+            if not self.local_starter_route_verified():
+                return self.send(409, "Private Serve verification is unavailable.")
+            # Fixed purpose, current paired bearer, exact Serve origin and
+            # owner identity are all required. The witness is volatile.
+            intent = data.get("intent", "enroll")
+            self.server.managed_starter_serve_challenge = (
+                data["nonce"], hashlib.sha256(token.encode("ascii")).digest(), time.monotonic() + 15.0, intent
+            )
+            payload = {"nonce": data["nonce"], "origin": self.server.origin, "private_serve": True}
+            if intent != "enroll":
+                payload["intent"] = intent
+        elif ((self.path == "/device/starter/enroll" and set(data) == {"opt_in", "private_nonce"} and data["opt_in"] is True)
+              or (self.path == "/device/starter/retire-unclaimed" and set(data) == {"confirm_retire_unclaimed", "private_nonce"}
+                  and data["confirm_retire_unclaimed"] is True)):
+            intent = "enroll" if self.path.endswith("/enroll") else "retire-unclaimed"
+            nonce = data["private_nonce"]
+            check = getattr(self.server, "managed_starter_serve_challenge", None)
+            if not self.private_starter_origin():
+                return self.send(403, "Owner-only private route verification is unavailable.")
+            if (not check or check[3] != intent or not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{64}", nonce)
+                    or not hmac.compare_digest(nonce, check[0]) or time.monotonic() >= check[2]
+                    or not hmac.compare_digest(hashlib.sha256(token.encode("ascii")).digest(), check[1])):
+                return self.send(409, "Starter private route approval is invalid or expired.")
+            self.server.managed_starter_serve_challenge = None
+            if not self.local_starter_route_verified():
+                return self.send(409, "Private Serve verification is unavailable.")
+            if intent == "retire-unclaimed":
+                if not remote.retire_unclaimed_managed_starter():
+                    return self.send(409, "There is no unused managed Starter registration to retire.")
+                payload = {"retired": True}
+            else:
+                scoped = remote.enroll_starter(managed=True)
+                if scoped is None:
+                    return self.send(409, "Retire the managed Starter before enrolling again.")
+                payload = {"token": scoped}
         elif self.path == "/device/starter/enroll" and set(data) == {"opt_in"} and data["opt_in"] is True:
-            payload = {"token": remote.enroll_starter()}
+            scoped = remote.enroll_starter()
+            if scoped is None:
+                return self.send(409, "An existing managed Starter cannot be replaced by legacy enrollment.")
+            payload = {"token": scoped}
         elif self.path == "/device/starter/poll" and set(data) == {"ready"} and type(data["ready"]) is bool:
             payload = {"start": remote.starter_poll(data["ready"])}
         elif self.path == "/device/starter/revoke" and not data:
