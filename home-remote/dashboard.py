@@ -868,6 +868,9 @@ class Remote:
             state TEXT CHECK(state IN ('queued','claimed','canceled','observed')));
           CREATE TABLE IF NOT EXISTS device_starter_managed (
             id INTEGER PRIMARY KEY CHECK(id=1), pairing TEXT NOT NULL, digest TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS device_starter_retirement (
+            id INTEGER PRIMARY KEY CHECK(id=1), pairing TEXT NOT NULL,
+            digest TEXT NOT NULL, evidence TEXT NOT NULL);
           CREATE TRIGGER IF NOT EXISTS device_starter_managed_rotation_guard
             BEFORE INSERT ON device_starter WHEN EXISTS (
               SELECT 1 FROM device_starter_managed AS m JOIN device AS d ON d.id=m.id
@@ -974,6 +977,7 @@ class Remote:
             self.db.execute("DELETE FROM device")
             self.db.execute("DELETE FROM device_starter")
             self.db.execute("DELETE FROM device_starter_managed")
+            self.db.execute("DELETE FROM device_starter_retirement")
             self.db.execute("DELETE FROM job_result_receipt")
             self.db.execute("DELETE FROM device_play")
             self.db.execute("DELETE FROM device_play_hint")
@@ -1038,6 +1042,50 @@ class Remote:
             self.db.execute("DELETE FROM device_starter_managed")
             self.db.execute("DELETE FROM device_starter")
             return True
+
+    def active_starter_retirement_scope(self, token, evidence):
+        # Both current pairing and exact scoped credential are needed.
+        # The local receipt hash is only a correlation value, not remote
+        # attestation of Windows file deletion.
+        device = self.device()
+        if (not device or not device[4] or device[1] <= self.clock()
+                or not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token)
+                or not isinstance(evidence, str) or not re.fullmatch(r"[a-f0-9]{64}", evidence)):
+            return None
+        pairing = device[0]
+        digest = self.starter_fingerprint(token, pairing)
+        row = self.db.execute("SELECT d.digest,m.pairing,m.digest FROM device_starter AS d "
+                              "LEFT JOIN device_starter_managed AS m ON m.id=d.id WHERE d.id=1").fetchone()
+        if row:
+            if row == (digest, pairing, digest):
+                return ("active", pairing, digest, evidence)
+            return None
+        # A lost success response can be acknowledged only with the same
+        # old scoped credential, full current pairing and exact evidence. No
+        # fresh registration may be touched by retrying the retired scope.
+        prior = self.db.execute("SELECT pairing,digest,evidence FROM device_starter_retirement WHERE id=1").fetchone()
+        if prior == (pairing, digest, evidence) and not self.starter_managed():
+            return ("retired", pairing, digest, evidence)
+        return None
+
+    def retire_active_managed_starter(self, token, evidence, expected_scope):
+        with self.db:
+            scope = self.active_starter_retirement_scope(token, evidence)
+            if scope is None or scope != expected_scope:
+                return None
+            if scope[0] == "retired":
+                return "already_retired"
+            heartbeat, ready, requested, state = self.db.execute(
+                "SELECT heartbeat,ready,requested,state FROM device_starter WHERE id=1").fetchone()
+            now = self.clock()
+            if ((ready and heartbeat is not None and 0 <= now - heartbeat <= STARTER_HEARTBEAT_TTL)
+                    or (state == "queued" and requested is not None and 0 <= now - requested <= STARTER_REQUEST_TTL)
+                    or (state == "claimed" and requested is not None and 0 <= now - requested <= STARTER_CONFIRM_TTL)):
+                return "busy"
+            self.db.execute("INSERT OR REPLACE INTO device_starter_retirement VALUES(1,?,?,?)", scope[1:])
+            self.db.execute("DELETE FROM device_starter_managed")
+            self.db.execute("DELETE FROM device_starter")
+            return "retired"
 
     def starter_authorized(self, token):
         device = self.device()
@@ -2359,6 +2407,46 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Invalid request body.")
         if enrollment and not data:
             payload = {"token": remote.enroll()}
+        elif self.path == "/device/starter/serve-check" and data.get("intent") == "retire-active":
+            if (set(data) != {"nonce", "intent", "retirement_digest", "starter_token"}
+                    or not isinstance(data.get("nonce"), str) or not re.fullmatch(r"[a-f0-9]{64}", data["nonce"])
+                    or not isinstance(data.get("retirement_digest"), str) or not re.fullmatch(r"[a-f0-9]{64}", data["retirement_digest"])
+                    or not isinstance(data.get("starter_token"), str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", data["starter_token"])):
+                raise ValueError("Invalid active Starter retirement verification.")
+            if not self.private_starter_origin():
+                return self.send(403, "Owner-only private route verification is unavailable.")
+            if not self.local_starter_route_verified():
+                return self.send(409, "Private Serve verification is unavailable.")
+            scope = remote.active_starter_retirement_scope(data["starter_token"], data["retirement_digest"])
+            if scope is None:
+                return self.send(409, "Current managed Starter retirement could not be verified.")
+            self.server.active_starter_retirement_challenge = (
+                data["nonce"], hashlib.sha256(token.encode("ascii")).digest(), time.monotonic() + 15.0, scope
+            )
+            payload = {"nonce": data["nonce"], "origin": self.server.origin, "private_serve": True, "intent": "retire-active"}
+        elif self.path == "/device/starter/retire-active":
+            if (set(data) != {"confirm_retire_active", "private_nonce", "retirement_digest", "starter_token"}
+                    or data["confirm_retire_active"] is not True
+                    or not isinstance(data.get("private_nonce"), str) or not re.fullmatch(r"[a-f0-9]{64}", data["private_nonce"])
+                    or not isinstance(data.get("retirement_digest"), str) or not re.fullmatch(r"[a-f0-9]{64}", data["retirement_digest"])
+                    or not isinstance(data.get("starter_token"), str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", data["starter_token"])):
+                raise ValueError("Invalid active Starter retirement confirmation.")
+            if not self.private_starter_origin():
+                return self.send(403, "Owner-only private route verification is unavailable.")
+            check = getattr(self.server, "active_starter_retirement_challenge", None)
+            if (not check or not hmac.compare_digest(data["private_nonce"], check[0]) or time.monotonic() >= check[2]
+                    or not hmac.compare_digest(hashlib.sha256(token.encode("ascii")).digest(), check[1])
+                    or not hmac.compare_digest(data["retirement_digest"], check[3][3])):
+                return self.send(409, "Starter retirement approval is invalid or expired.")
+            self.server.active_starter_retirement_challenge = None
+            if not self.local_starter_route_verified():
+                return self.send(409, "Private Serve verification is unavailable.")
+            result = remote.retire_active_managed_starter(data["starter_token"], data["retirement_digest"], check[3])
+            if result == "busy":
+                return self.send(409, "Starter activity has not expired. Retry local retirement explicitly.")
+            if result not in ("retired", "already_retired"):
+                return self.send(409, "Current managed Starter retirement could not be verified.")
+            payload = {"retired": True, "already_retired": result == "already_retired"}
         elif self.path == "/device/starter/serve-check":
             fields = set(data)
             if (fields not in ({"nonce"}, {"nonce", "intent"}) or

@@ -582,6 +582,90 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(post("retire-unclaimed", retire)[0], 409)
         self.assertEqual(self.device("/device/starter/poll", {"ready": False}, scoped)[0], 200)
 
+    def test_retire_active_starter_requires_both_scopes_and_exact_private_receipt(self):
+        agent = self.paired_token()
+        owner = {"Tailscale-User-Login": self.server.owner, "Host": "home.test.ts.net",
+                 "Content-Type": "application/json", "Authorization": "Bearer " + agent}
+        route = {"private": True}
+        self.server.verify_starter_serve = lambda origin, port: route["private"]
+        def post(path, data, headers=None):
+            return self.http("POST", "/device/starter/" + path, json.dumps(data), headers or owner)
+        self.assertEqual(post("serve-check", {"nonce": "a" * 64})[0], 200)
+        status, response = post("enroll", {"opt_in": True, "private_nonce": "a" * 64})
+        self.assertEqual(status, 200)
+        scoped = json.loads(response)["token"]
+        self.assertEqual(self.device("/device/starter/poll", {"ready": True}, scoped)[0], 200)
+        proof = "e" * 64
+        check = {"nonce": "b" * 64, "intent": "retire-active", "retirement_digest": proof, "starter_token": scoped}
+        retire = {"confirm_retire_active": True, "private_nonce": "b" * 64, "retirement_digest": proof, "starter_token": scoped}
+        self.assertEqual(post("serve-check", {**check, "starter_token": agent})[0], 409)
+        self.assertEqual(post("serve-check", check, {**owner, "Authorization": "Bearer " + scoped})[0], 401)
+        self.assertEqual(post("serve-check", check, {**owner, "Host": "other.ts.net"})[0], 403)
+        self.assertEqual(post("serve-check", check, {**owner, "Tailscale-User-Login": "wrong@example.org"})[0], 403)
+        self.assertEqual(post("retire-active", retire)[0], 409)
+        self.assertEqual(post("serve-check", {"nonce": check["nonce"], "intent": "retire-unclaimed"})[0], 200)
+        self.assertEqual(post("retire-active", retire)[0], 409)
+        self.assertEqual(post("serve-check", check)[0], 200)
+        self.assertEqual(post("retire-active", {**retire, "confirm_retire_active": False})[0], 400)
+        self.assertEqual(post("retire-active", {**retire, "retirement_digest": "f" * 64})[0], 409)
+        self.assertEqual(post("retire-active", retire)[0], 409)  # still-ready receiver
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, scoped)[0], 200)
+        self.assertEqual(post("serve-check", check)[0], 200)
+        expired = self.server.active_starter_retirement_challenge
+        self.server.active_starter_retirement_challenge = (*expired[:2], time.monotonic() - 1, expired[3])
+        self.assertEqual(post("retire-active", retire)[0], 409)
+        self.assertEqual(post("serve-check", check)[0], 200)
+        route["private"] = False
+        self.assertEqual(post("retire-active", retire)[0], 409)
+        route["private"] = True
+        self.assertEqual(post("retire-active", retire)[0], 409)
+        self.assertEqual(post("serve-check", check)[0], 200)
+        status, reply = post("retire-active", retire)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(reply), {"retired": True, "already_retired": False})
+        self.assertNotIn(scoped, reply)
+        self.assertEqual(post("retire-active", retire)[0], 409)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, scoped)[0], 401)
+        # Response loss can be recovered by explicit fresh, matching challenge only.
+        self.assertEqual(post("serve-check", {**check, "retirement_digest": "f" * 64})[0], 409)
+        check["nonce"] = retire["private_nonce"] = "c" * 64
+        self.assertEqual(post("serve-check", check)[0], 200)
+        status, reply = post("retire-active", retire)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(reply), {"retired": True, "already_retired": True})
+        # New explicit enrollment must never be affected by the old receipt.
+        self.assertEqual(post("serve-check", check)[0], 200)
+        self.assertEqual(post("serve-check", {"nonce": "d" * 64})[0], 200)
+        status, response = post("enroll", {"opt_in": True, "private_nonce": "d" * 64})
+        self.assertEqual(status, 200)
+        new_scope = json.loads(response)["token"]
+        self.assertEqual(post("retire-active", retire)[0], 409)
+        self.assertEqual(post("serve-check", check)[0], 409)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, new_scope)[0], 200)
+        self.assertEqual(self.device("/device/v2/poll", {"ready": False, "allowed": []}, agent)[0], 200)
+        self.assertEqual(self.device("/device/revoke", {}, agent)[0], 200)
+        new_agent = self.paired_token(form_id="b" * 32)
+        self.assertEqual(post("serve-check", check, {**owner, "Authorization": "Bearer " + new_agent})[0], 409)
+
+    def test_active_starter_retirement_preserves_normal_jobs_and_refuses_pending_start(self):
+        remote = Remote(":memory:", lambda: None, lambda: self.now)
+        self.addCleanup(remote.db.close)
+        remote.pair()
+        full = remote.enroll()
+        scoped = remote.enroll_starter(managed=True)
+        proof = "a" * 64
+        with remote.db:
+            remote.db.execute("INSERT INTO job(id,action,made,state,expires) VALUES(?,?,?,?,?)",
+                              ("B" * 43, "open-steam", self.now, "claimed", self.now + 60))
+            remote.db.execute("UPDATE device_starter SET requested=?,state='claimed',ready=0", (self.now,))
+        scope = remote.active_starter_retirement_scope(scoped, proof)
+        self.assertEqual(remote.retire_active_managed_starter(scoped, proof, scope), "busy")
+        self.now += 31
+        self.assertEqual(remote.retire_active_managed_starter(scoped, proof, scope), "retired")
+        self.assertEqual(remote.db.execute("SELECT action,state FROM job WHERE id=?", ("B" * 43,)).fetchone(), ("open-steam", "claimed"))
+        self.assertTrue(remote.authorized(full))
+        self.assertFalse(remote.starter_authorized(scoped))
+
     def test_combined_fields_are_exact_and_saved_only_once(self):
         token = self.paired_token()
         v2 = "/device/v2/poll"
