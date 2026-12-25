@@ -438,6 +438,24 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
     note.hidden = list.children.length > 0;
     if (latest) announced.textContent = latest;
   }
+  function armCenterExpiry(panel, elapsed = 0) {
+    for (const row of panel.querySelectorAll("[data-center-ttl]")) {
+      const remaining = Number(row.dataset.centerTtl) - elapsed;
+      const expire = () => {
+        if (!row.isConnected) return;
+        for (const value of row.querySelectorAll("strong")) value.textContent = "Unknown";
+        const names = row.dataset.component === "starter" ? ["start-agent"] :
+          ["pause-agent", "resume-agent", "restart-agent", "check-updates"];
+        for (const button of panel.querySelectorAll("button[data-center-action]")) {
+          if (names.includes(button.dataset.centerAction)) button.disabled = true;
+        }
+      };
+      if (remaining <= 0) expire();
+      else setTimeout(expire, remaining);
+    }
+  }
+  const center = document.getElementById("control-center");
+  if (center) armCenterExpiry(center, performance.now());
   async function refresh() {
     if (document.hidden || controller) return;
     controller = new AbortController();
@@ -445,6 +463,7 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
     try {
       const ids = [...new Set([...feedback.values()].filter(item => !item.done && item.id).map(item => item.id))];
       const headers = ids.length ? {"X-Cafe-Receipts": ids.join(",")} : {};
+      const began = performance.now();
       const res = await fetch(route, {
         headers, credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal
       });
@@ -464,6 +483,18 @@ HOME_REMOTE_JS = """/* Refresh display only. Forms still use their original same
         if (!incoming) continue;
         if (panel.id === "recent-jobs") {
           refreshRecentJobs(panel, incoming);
+          continue;
+        }
+        if (panel.id === "control-center") {
+          const active = document.activeElement?.dataset.centerAction;
+          const updated = document.importNode(incoming, true);
+          panel.replaceWith(updated);
+          armCenterExpiry(updated, performance.now() - began);
+          if (active) {
+            const button = [...updated.querySelectorAll("button[data-center-action]")]
+              .find(item => item.dataset.centerAction === active && !item.disabled);
+            button?.focus({preventScroll: true});
+          }
           continue;
         }
         if (panel.id === "home-status") {
@@ -530,6 +561,61 @@ PLAY_ACTIONS = {
     "logfc": "logFc",
     "rdyrepeek": "rdyrepeek",
 }
+CENTER_ACTIONS = {
+    "pause-agent": "Pause Home Agent", "resume-agent": "Resume Home Agent",
+    "restart-agent": "Restart Home Agent", "check-updates": "Check for updates",
+}
+CENTER_RESULTS = {
+    "center_confirmed": ("Confirmed", "A fresh Windows check-in confirmed the requested Agent state."),
+    "center_deferred": ("Deferred", "Windows could not meet the idle, desktop or permission checks."),
+    "center_checked": ("Checked", "Windows completed verified release discovery. See Control Center for current update status."),
+    "center_failed": ("Check failed", "Windows could not verify the update check."),
+}
+CENTER_COMPONENTS = {
+    "cafe": "Cafe", "agent": "Home Agent", "controller": "Controller", "starter": "Starter",
+}
+CENTER_VERSION = re.compile(r"[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}\.[1-9][0-9]{0,8}")
+CENTER_JOB_ID = re.compile(r"[A-Za-z0-9_-]{24,64}")
+CENTER_UPDATES = {
+    "available": "Verified update available", "no_candidate": "No newer verified release found",
+    "checking": "Checking", "failed": "Check failed",
+}
+CENTER_START_STATES = {
+    "queued": "Start requested. Waiting for Starter.",
+    "claimed": "Starter received the request. Waiting for a ready Home Agent.",
+    "observed": "Home Agent checked in ready.",
+    "canceled": "Start was not confirmed.",
+}
+
+
+def valid_center_report(data):
+    if not isinstance(data, dict) or set(data) != {"versions", "updates", "starter_version", "allowed", "receipt"}:
+        return False
+    versions, updates, allowed, receipt = (data[k] for k in ("versions", "updates", "allowed", "receipt"))
+    if not isinstance(versions, dict) or not versions.keys() <= {"cafe", "agent", "controller"}:
+        return False
+    if not all(isinstance(v, str) and CENTER_VERSION.fullmatch(v) for v in versions.values()):
+        return False
+    if (not isinstance(updates, dict) or not updates.keys() <= CENTER_COMPONENTS.keys()
+            or not all(isinstance(v, str) and v in CENTER_UPDATES for v in updates.values())):
+        return False
+    starter = data["starter_version"]
+    if "starter" in updates:
+        if not isinstance(starter, str) or not CENTER_VERSION.fullmatch(starter):
+            return False
+    elif starter is not None:
+        return False
+    if (not isinstance(allowed, list) or len(allowed) > len(CENTER_ACTIONS)
+            or not all(isinstance(a, str) and a in CENTER_ACTIONS for a in allowed)
+            or len(set(allowed)) != len(allowed)):
+        return False
+    return receipt is None or (
+        isinstance(receipt, dict) and set(receipt) == {"id", "result"}
+        and isinstance(receipt["id"], str) and CENTER_JOB_ID.fullmatch(receipt["id"])
+        and isinstance(receipt["result"], str) and receipt["result"] in CENTER_RESULTS
+    )
+
+
 SESSION_ACTIONS = {"close-cs2": "Close CS2", "end-cs2": "End CS2 task",
                    "shutdown-pc": "Shut down gaming PC"}
 SESSION_OUTCOMES = {
@@ -861,6 +947,10 @@ class Remote:
             id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL,
             deadline REAL NOT NULL, seen REAL, ready INTEGER NOT NULL DEFAULT 0,
             enrolled INTEGER NOT NULL DEFAULT 0, allowed TEXT NOT NULL DEFAULT '[]');
+          CREATE TABLE IF NOT EXISTS device_center (
+            id INTEGER PRIMARY KEY CHECK(id=1), pairing TEXT NOT NULL, report TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS starter_center (
+            id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL, version TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS device_starter (
             id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL,
             heartbeat REAL, ready INTEGER NOT NULL DEFAULT 0,
@@ -926,6 +1016,7 @@ class Remote:
         # A previous process may have handed work to an agent. Never replay it.
         with self.db:
             self.db.execute("UPDATE job SET state='interrupted' WHERE state IN ('queued','claimed')")
+            self.db.execute("DELETE FROM device_center")
             self.db.execute("UPDATE device SET ready=0")
             # Do not erase the distinction between a managed enrollment
             # that never received its reply and a used receiver. Preserve
@@ -975,6 +1066,8 @@ class Remote:
             self.confirmation.cancel()
         with self.db:
             self.db.execute("DELETE FROM device")
+            self.db.execute("DELETE FROM device_center")
+            self.db.execute("DELETE FROM starter_center")
             self.db.execute("DELETE FROM device_starter")
             self.db.execute("DELETE FROM device_starter_managed")
             self.db.execute("DELETE FROM device_starter_retirement")
@@ -1126,17 +1219,22 @@ class Remote:
         return True, ("Start not confirmed. You can retry." if recent else "Start the opted-in Home Agent.")
 
     @admitted
-    def request_starter(self):
+    def request_starter(self, *, center_scope=None, job_id=None):
+        if center_scope is not None:
+            if not self.valid_center_scope(center_scope) or not self.center_starter():
+                raise ValueError("Wait for a fresh Managed Starter check-in for this pairing.")
         available, detail = self.starter_status()
         if not available:
             raise ValueError(detail)
+        if job_id is not None:
+            self.once(job_id)
         with self.db:
             self.db.execute(
                 "UPDATE device_starter SET request_id=?,requested=?,state='queued' WHERE id=1",
                 (secrets.token_urlsafe(32), self.clock()),
             )
 
-    def starter_poll(self, ready):
+    def starter_poll(self, ready, version=None):
         now = self.clock()
         row = self.db.execute(
             "SELECT heartbeat,ready,request_id,requested,state FROM device_starter WHERE id=1"
@@ -1148,6 +1246,11 @@ class Remote:
         with self.db:
             self.db.execute("UPDATE device_starter SET heartbeat=?,ready=? WHERE id=1",
                             (now, ready and not blocked))
+            if version and self.starter_managed():
+                self.db.execute("INSERT OR REPLACE INTO starter_center SELECT id,digest,? FROM device_starter",
+                                (version,))
+            else:
+                self.db.execute("DELETE FROM starter_center")
             if state == "queued":
                 if not warm or blocked or requested is None or not 0 <= now - requested <= STARTER_REQUEST_TTL:
                     self.db.execute("UPDATE device_starter SET state='canceled' WHERE id=1")
@@ -1391,6 +1494,92 @@ class Remote:
             elif action == "shutdown-pc":
                 self.db.execute("INSERT OR REPLACE INTO event VALUES('shutdown',?)", (now,))
 
+    def center_report(self):
+        if not self.full_agent_online():
+            return {}
+        row = self.db.execute(
+            "SELECT report FROM device_center c JOIN device d ON d.id=c.id AND d.digest=c.pairing"
+        ).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def center_starter(self):
+        if not self.starter_managed():
+            return None
+        row = self.db.execute(
+            "SELECT s.heartbeat,c.version FROM device_starter s "
+            "JOIN device d ON d.id=s.id LEFT JOIN starter_center c ON c.id=s.id AND c.digest=s.digest "
+            "WHERE s.id=1 AND d.enrolled=1 AND d.deadline>?", (self.clock(),)
+        ).fetchone()
+        if row and row[0] is not None and 0 <= self.clock() - row[0] <= STARTER_HEARTBEAT_TTL:
+            return row[1], row[0]
+        return None
+
+    def center_start_status(self):
+        if not self.starter_managed():
+            return ""
+        row = self.db.execute("SELECT requested,state FROM device_starter WHERE id=1").fetchone()
+        if not row or row[0] is None or not 0 <= self.clock() - row[0] <= 300:
+            return ""
+        requested, state = row
+        if ((state == "queued" and self.clock() - requested > STARTER_REQUEST_TTL)
+                or (state == "claimed" and self.clock() - requested > STARTER_CONFIRM_TTL)):
+            state = "canceled"
+        return CENTER_START_STATES.get(state, "")
+
+    def center_scope(self, minute=None):
+        device = self.device()
+        if not device or not device[4] or device[1] <= self.clock():
+            return ""
+        minute = int(self.clock() // 60) if minute is None else minute
+        return hmac.new(device[0].encode("ascii"),
+                        f"cafe-control-center-v1:{minute}".encode("ascii"), hashlib.sha256).hexdigest()
+
+    def valid_center_scope(self, scope):
+        minute = int(self.clock() // 60)
+        return bool(re.fullmatch(r"[a-f0-9]{64}", scope) and any(
+            hmac.compare_digest(scope, self.center_scope(candidate)) for candidate in (minute, minute - 1)
+        ))
+
+    @admitted
+    def queue_center(self, action, job_id, scope):
+        self.cleanup()
+        if not self.valid_center_scope(scope):
+            raise ValueError("Refresh Control Center to use the current pairing.")
+        if action == "start-agent":
+            raise ValueError("Use the scoped Starter request.")
+        if action not in CENTER_ACTIONS or action not in self.center_report().get("allowed", ()):
+            raise ValueError("This action needs a fresh, eligible Home Agent and permission on Windows.")
+        if self.busy():
+            raise ValueError("Wait for the pending action.")
+        self.once(job_id)
+        now = self.clock()
+        with self.db:
+            self.db.execute("INSERT INTO job VALUES(?,?,?,'queued',?)", (job_id, action, now, now + 12))
+
+    def record_center_poll(self, center, ready, paused):
+        # Called inside the normal poll transaction, with current pairing already authenticated.
+        self.db.execute("DELETE FROM device_center")
+        if center is None:
+            return
+        center = dict(center)
+        receipt = center.pop("receipt")
+        self.db.execute("INSERT INTO device_center SELECT id,digest,? FROM device", (json.dumps(center),))
+        if receipt is None:
+            return
+        row = self.db.execute("SELECT action FROM job WHERE id=? AND state='claimed' AND expires>?",
+                              (receipt["id"], self.clock())).fetchone()
+        if row is None or row[0] not in CENTER_ACTIONS:
+            return
+        action, result = row[0], receipt["result"]
+        if result == "center_confirmed" and not (
+            (action == "pause-agent" and paused and not ready)
+            or (action in {"resume-agent", "restart-agent"} and ready and not paused)
+        ):
+            return
+        if result in {"center_checked", "center_failed"} and action != "check-updates":
+            return
+        self.db.execute("UPDATE job SET state=? WHERE id=?", (result, receipt["id"]))
+
     def shutdown_confirmation(self, minute=None):
         # Bind the checked confirmation to the current pairing, with a bounded
         # lifetime. An old controller page cannot confirm a newly paired PC.
@@ -1413,7 +1602,7 @@ class Remote:
         request = self.db.execute("SELECT value FROM event WHERE key='shutdown'").fetchone()
         return bool(request and self.clock() - request[0] < SHUTDOWN_COOLDOWN)
 
-    def poll(self, ready, allowed, *, v2=False, about=(None, None, False), play_hint=None):
+    def poll(self, ready, allowed, *, v2=False, about=(None, None, False), play_hint=None, center=None):
         self.cleanup()
         with self.db:
             if self.confirmation:
@@ -1422,8 +1611,11 @@ class Remote:
             basic = [action for action in allowed if action in ACTIONS]
             self.db.execute("UPDATE device SET seen=?,ready=?,deadline=?,allowed=? WHERE id=1",
                             (self.clock(), ready, self.clock() + 90 * 86400, json.dumps(basic)))
-            self.db.execute("UPDATE device_starter SET ready=0,state='observed' "
-                            "WHERE ready=1 OR state IN ('queued','claimed')")
+            self.db.execute("UPDATE device_starter SET ready=0,state=CASE "
+                            "WHEN state='claimed' AND ? AND requested BETWEEN ? AND ? THEN 'observed' "
+                            "WHEN state='queued' THEN 'canceled' ELSE state END "
+                            "WHERE ready=1 OR state IN ('queued','claimed')",
+                            (ready, self.clock() - STARTER_CONFIRM_TTL, self.clock()))
             build, release, paused = about
             if build or (paused and not ready):
                 self.db.execute("INSERT OR REPLACE INTO device_about VALUES(1,?,?,?)",
@@ -1443,6 +1635,19 @@ class Remote:
                                 "WHERE blocker<>excluded.blocker", (play_hint,))
             else:
                 self.db.execute("DELETE FROM device_play_hint")
+            self.record_center_poll(center, ready, paused)
+            queued = self.db.execute("SELECT id,action FROM job WHERE state='queued' LIMIT 1").fetchone()
+            if queued and queued[1] in CENTER_ACTIONS:
+                job_id, action = queued
+                eligible = paused and not ready if action == "resume-agent" else ready and not paused
+                if not eligible or not center or action not in center["allowed"]:
+                    self.db.execute("UPDATE job SET state='center_deferred' WHERE id=?", (job_id,))
+                    return None
+                claimed = self.clock()
+                lease = 120 if action == "check-updates" else 45
+                self.db.execute("UPDATE job SET state='claimed',expires=? WHERE id=?", (claimed + lease, job_id))
+                self.db.execute("INSERT INTO job_timing(id,claimed) VALUES(?,?)", (job_id, claimed))
+                return {"id": job_id, "action": action}
             if not ready:
                 self.db.execute("UPDATE job SET state='canceled' WHERE state='queued'")
                 return None
@@ -1557,6 +1762,8 @@ class Remote:
         action = row[0]
         advanced = action in PLAY_ACTIONS
         session = action in SESSION_ACTIONS
+        if action in CENTER_ACTIONS:
+            raise ValueError("Control Center results require a fresh check-in.")
         valid_results = SESSION_RESULTS[action] if session else PLAY_RESULTS if advanced else RESULTS
         if (((advanced or session) and not v2) or result not in valid_results):
             raise ValueError("Invalid result.")
@@ -1615,6 +1822,10 @@ a[aria-current="page"]{background:#283223}.hero,.card{padding:17px;border:1px so
 .hero{background:linear-gradient(110deg,#252d1f,#171b15);margin:18px 0 12px}.hero p{margin-top:8px}.hero h2{font-size:25px}
 #home-power{margin-bottom:12px}.pc-ready{display:inline-flex;align-items:center;min-height:44px;color:var(--accent);font-weight:680}
 #home-metrics{margin-top:14px}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:16px}
+#control-center .metrics{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:14px}
+#control-center dt{color:var(--ink);font-size:16px;font-weight:700}
+#control-center dd{font-size:13px;font-weight:400}
+#control-center .actions{margin-bottom:8px}
 dd{margin:7px 0 4px;font-weight:680;overflow-wrap:anywhere}.time-note{color:var(--muted);font-size:12px;margin-top:6px}
 .section+.section{margin-top:16px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 button{font:inherit;min-height:44px;border:1px solid #465140;border-radius:10px;padding:8px 11px}button:disabled{color:#a4ad9e;background:#232820}
@@ -1637,7 +1848,7 @@ footer{font-size:12px;color:var(--muted);padding-top:16px}
 @media(max-width:610px){.shell{display:block;padding:15px 15px calc(80px + env(safe-area-inset-bottom))}.sidebar{display:none}.mobile-nav{display:flex;position:fixed;z-index:2;bottom:0;left:0;right:0;justify-content:space-around;gap:4px;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:#171a15;border-top:1px solid var(--border)}.mobile-nav a{border-color:transparent;font-size:13px;padding:0 7px}#home-metrics{grid-template-columns:minmax(0,1fr);gap:8px}.metrics time{white-space:normal}.top .links a{font-size:13px}}
 """
 
-PREVIEW_VIEWS = {"home": "Home", "play": "Play", "activity": "Activity", "settings": "Settings"}
+PREVIEW_VIEWS = {"home": "Home", "play": "Play", "center": "Control Center", "activity": "Activity", "settings": "Settings"}
 PREVIEW_WAKE = {
     "checking": "Request sent · checking",
     "reachable": "Peer replied",
@@ -1667,6 +1878,8 @@ def describe_job(action, state, stage, reason, detail, steam, steps=None):
             diagnostics.append(f"Last report: {DO_ALL_DETAILS[detail][1]}")
     if state in {"expired", "canceled"}:
         return "Cafe did not start this request.", diagnostics
+    if action in CENTER_ACTIONS and state in CENTER_RESULTS:
+        return CENTER_RESULTS[state][1], diagnostics
     if action in SESSION_ACTIONS and state in SESSION_OUTCOMES:
         return SESSION_OUTCOMES[state][1], diagnostics
     confirmed = []
@@ -1758,10 +1971,10 @@ def preview_snapshot(remote):
     ):
         if expires <= now and state in ("queued", "claimed"):
             state = "expired" if state == "queued" else "unknown_result"
-        label = ACTIONS.get(action, PLAY_ACTIONS.get(action, SESSION_ACTIONS.get(action, "Desktop action")))
+        label = ACTIONS.get(action, PLAY_ACTIONS.get(action, SESSION_ACTIONS.get(action, CENTER_ACTIONS.get(action, "Desktop action"))))
         if action in PLAY_ACTIONS and profile in PLAY_PROFILES and type(revision) is int:
             label = f"{label} - {profile}, revision {revision}"
-        outcome = PREVIEW_JOB_STATES.get(state, "Status unavailable")
+        outcome = PREVIEW_JOB_STATES.get(state, CENTER_RESULTS.get(state, ("Status unavailable",))[0])
         summary, diagnostics = describe_job(action, state, stage, reason, detail, steam, steps)
         if revision is not None and type(revision) is int and profile in PLAY_PROFILES:
             diagnostics.append(f"Published profile revision: {revision}")
@@ -1827,7 +2040,7 @@ def render_active_job(active, fresh, now):
         return '<div id="live-job" data-live></div>'
     job_id, action, state, profile, stage, stopping, detail, seen = active
     esc = html.escape
-    title = ACTIONS.get(action, PLAY_ACTIONS.get(action, SESSION_ACTIONS.get(action, "Desktop action")))
+    title = ACTIONS.get(action, PLAY_ACTIONS.get(action, SESSION_ACTIONS.get(action, CENTER_ACTIONS.get(action, "Desktop action"))))
     if profile in PLAY_PROFILES:
         title += f" · {profile}"
     stage = stage if type(stage) is int and 0 <= stage < len(DO_ALL_STAGES) else 0
@@ -1909,8 +2122,8 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
         or (wake_age is not None and wake_age < 20)
         or (waiting_wake and data["seen"] < wake["at"] and wake["status"] in ("checking", "reachable"))
     )
-    can_start_agent, starter_note = remote.starter_status() if view == "home" else (False, "")
-    refresh_seconds = 2 if busy or starter_note.startswith("Request sent.") else 4 if waiting_wake else 12
+    can_start_agent, starter_note = remote.starter_status() if view in {"home", "center"} else (False, "")
+    refresh_seconds = 2 if busy or starter_note.startswith("Request sent.") else 4 if waiting_wake or view == "center" else 12
     refresh = '<script src="/home-remote.js" defer></script>' if not token and not confirm else ""
     fresh = data["agent"] in ("Ready", "Connected · not ready")
     build, agent_release, paused = remote.agent_about() if data["enrolled"] else (None, None, False)
@@ -1996,16 +2209,20 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
                      '<summary>Timing on this device</summary><p>Elapsed since tapping the button.</p><ul></ul></details>')
         return note
 
-    def control_form(kind, label, value="", inactive=False, *, reason="", inline=False):
+    def control_form(kind, label, value="", inactive=False, *, reason="", inline=False, scope=None):
         action_id = f"{kind}-{value or 'main'}"
         describe = f' aria-describedby="{action_id}-why"' if reason else ""
         inline_key = value or kind
         marker = f' data-inline-action="{esc(inline_key)}"' if inline else ""
+        scope_input = f'<input type="hidden" name="scope" value="{esc(scope)}">' if scope is not None else ""
+        if scope is not None:
+            marker = f' data-center-action="{esc(value)}"'
         slot = status_slot(inline_key) if inline and kind != "wake" else ""
         return (
             f'<form method="post" action="/{kind}">'
             f'<input type="hidden" name="action" value="{esc(value)}">'
             f'<input type="hidden" name="id" value="{secrets.token_urlsafe(24)}">'
+            f'{scope_input}'
             f'<button class="{kind}-button"{" disabled" if inactive else ""}{describe}{marker}>{esc(label)}</button>{slot}'
             f'{f"<p class=control-why id={action_id}-why>{esc(reason)}</p>" if reason else ""}</form>'
         )
@@ -2055,7 +2272,51 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     agent_card = f"""<h2 class="agent-title" id="agent-title">Cafe Home Agent</h2>
       <dl><dt>Status</dt><dd>{esc(agent_status)}</dd>
       <dt>Last check-in</dt><dd>{esc(checked)}</dd></dl>"""
-    if view == "home":
+    if view == "center":
+        report, starter = remote.center_report(), remote.center_starter()
+        versions = report.get("versions", {})
+        updates = report.get("updates", {})
+        health = {
+            "cafe": "Verified install" if "cafe" in versions else "Unknown",
+            "agent": (agent_status if fresh else "Unknown"),
+            "controller": "Verified in use" if report else "Unknown",
+            "starter": "Connected" if starter else "Unknown",
+        }
+        if starter and starter[0]:
+            versions = dict(versions, starter=starter[0])
+        rows = []
+        for key, label in CENTER_COMPONENTS.items():
+            expires = starter[1] + STARTER_HEARTBEAT_TTL if key == "starter" and starter else (
+                data["seen"] + 15 if key != "starter" and fresh else now
+            )
+            # Windows checks are required again on submit and at execution.
+            ttl = max(0, int((expires - now) * 1000))
+            update = updates.get(key) if key != "starter" or (
+                starter and starter[0] and starter[0] == report.get("starter_version")
+            ) else None
+            rows.append(f'<div class="card" data-component="{key}" data-center-ttl="{ttl}"><dt>{label}</dt>'
+                        f'<dd>Installed version <strong>{esc(versions.get(key, "Unknown"))}</strong></dd>'
+                        f'<dd>Health <strong>{esc(health[key])}</strong></dd>'
+                        f'<dd>Updates <strong>{esc(CENTER_UPDATES.get(update, "Unknown"))}</strong></dd></div>')
+        scope = remote.center_scope()
+        controls = []
+        for key, label in {"start-agent": "Start Home Agent", **CENTER_ACTIONS}.items():
+            if key == "start-agent":
+                reason = starter_note if not (can_start_agent and starter) else ""
+                if not starter and can_start_agent:
+                    reason = "Wait for a fresh Managed Starter check-in."
+            else:
+                reason = ""
+            inactive = bool(reason) if key == "start-agent" else busy or key not in report.get("allowed", ())
+            controls.append(control_form("center-action", label, value=key, inactive=inactive,
+                                         reason=reason, scope=scope))
+        main = (f'<section class="section" id="control-center" data-live><dl class="metrics">{"".join(rows)}</dl>'
+                f'<div class="actions">{"".join(controls)}</div>'
+                f'<p role="status">{esc(remote.center_start_status())}</p>'
+                '<p class="muted">Controls need Windows permission and an idle, unlocked PC with CS2 closed. '
+                'See Activity for results.</p>'
+                '</section>')
+    elif view == "home":
         power = ('<p class="pc-ready">PC ready</p>' if ready else
                  control_form("wake", "Power on", inactive=wake_disabled, reason=power_reason(), inline=True))
         starter = control_form("start-agent", "Start Home Agent", inactive=not can_start_agent,
@@ -2496,14 +2757,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(409, "An existing managed Starter cannot be replaced by legacy enrollment.")
             payload = {"token": scoped}
         elif self.path == "/device/starter/poll" and set(data) == {"ready"} and type(data["ready"]) is bool:
-            payload = {"start": remote.starter_poll(data["ready"])}
+            versions = self.headers.get_all("X-Cafe-Starter-Version", [])
+            version = versions[0] if len(versions) == 1 and CENTER_VERSION.fullmatch(versions[0]) else None
+            payload = {"start": remote.starter_poll(data["ready"], version)}
         elif self.path == "/device/starter/revoke" and not data:
             remote.revoke_starter()
             payload = {"ok": True}
         elif self.path in ("/device/poll", "/device/v2/poll"):
             v2 = self.path == "/device/v2/poll"
             names = V2_ACTIONS if v2 else ACTIONS
-            if (set(data) != {"ready", "allowed"} or type(data["ready"]) is not bool
+            center = data.get("center") if v2 else None
+            expected = {"ready", "allowed", "center"} if v2 and "center" in data else {"ready", "allowed"}
+            if (set(data) != expected or ("center" in expected and not valid_center_report(center))
+                    or type(data["ready"]) is not bool
                     or not isinstance(data["allowed"], list) or len(data["allowed"]) > len(names)
                     or not all(isinstance(a, str) and a in names for a in data["allowed"])):
                 raise ValueError("Invalid device poll.")
@@ -2512,8 +2778,10 @@ class Handler(BaseHTTPRequestHandler):
             hints = self.headers.get_all("X-Cafe-Play-Blocker", [])
             hint = hints[0] if v2 and len(hints) == 1 and hints[0] in PLAY_HINTS else None
             payload = {"job": remote.poll(data["ready"], data["allowed"], v2=v2,
-                                         about=agent_about_headers(self.headers), play_hint=hint)}
+                                         about=agent_about_headers(self.headers), play_hint=hint, center=center)}
             if v2:
+                if center is not None or self.headers.get_all("X-Cafe-Control-Center", []) == ["1"]:
+                    payload["control_center_v1"] = True
                 payload["session_controls_v1"] = True
                 payload["shutdown_v1"] = True
                 if payload["job"] is not None:
@@ -2561,9 +2829,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send(403, "Owner access and same-origin request required.")
             return
         route = self.path
-        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action", "/session-action", "/do-all-stop", "/preferences", "/start-agent"):
+        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action", "/session-action", "/do-all-stop", "/preferences", "/start-agent", "/center-action"):
             return self.send(404, "Not found.")
-        view = "settings" if route in ("/pair", "/revoke", "/preferences") else "play" if route in ("/play-action", "/session-action") else "home"
+        view = "settings" if route in ("/pair", "/revoke", "/preferences") else "play" if route in ("/play-action", "/session-action") else "center" if route == "/center-action" else "home"
         inline = (route in ("/action", "/play-action", "/session-action", "/wake", "/do-all-stop")
                   and self.headers.get("Accept") == "application/json")
 
@@ -2575,7 +2843,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 raise ValueError("Invalid form.")
-            max_fields = 5 if route == "/preferences" else 3 if route in ("/play-action", "/session-action") else 2
+            max_fields = 5 if route == "/preferences" else 3 if route in ("/play-action", "/session-action", "/center-action") else 2
             data = parse_qs(self.read_body(), keep_blank_values=True, max_num_fields=max_fields, strict_parsing=True)
             remote = self.server.remote
             if route == "/preferences":
@@ -2586,6 +2854,8 @@ class Handler(BaseHTTPRequestHandler):
                                         [data[k][0] for k in ("pin1", "pin2", "pin3") if data[k][0]])
                 return self.redirect("/?view=settings#quick-controls")
             expected = {"action", "id"}
+            if route == "/center-action":
+                expected.add("scope")
             if route == "/play-action" and data.get("action") != ["rdyrepeek"]:
                 expected.add("profile")
             if route == "/session-action" and data.get("action") == ["end-cs2"]:
@@ -2595,6 +2865,12 @@ class Handler(BaseHTTPRequestHandler):
             if set(data) != expected or any(len(v) != 1 for v in data.values()):
                 raise ValueError("Invalid form.")
             action, request_id = data["action"][0], data["id"][0]
+            if route == "/center-action":
+                if action == "start-agent":
+                    remote.request_starter(center_scope=data["scope"][0], job_id=request_id)
+                else:
+                    remote.queue_center(action, request_id, data["scope"][0])
+                return finish("/?view=center")
             if route == "/play-action":
                 remote.queue_play(action, request_id, data["profile"][0] if "profile" in data else None)
                 return finish("/?view=activity")

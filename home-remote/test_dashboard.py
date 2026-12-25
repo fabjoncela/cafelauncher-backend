@@ -817,6 +817,124 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         return json.loads(body)["token"]
 
+    def center_page(self):
+        return self.http("GET", "/?view=center", headers={"Tailscale-User-Login": self.server.owner})[1]
+
+    def center_action(self, action, request_id, scope, *, origin=None):
+        return self.http("POST", "/center-action", urlencode({"action": action, "id": request_id, "scope": scope}), {
+            "Tailscale-User-Login": self.server.owner, "Origin": origin or self.server.origin,
+            "Content-Type": "application/x-www-form-urlencoded",
+        })[0]
+
+    def test_center_receipts_require_fresh_state_and_jobs_are_never_redelivered(self):
+        token = self.paired_token()
+        route = "/device/v2/poll"
+        center = {"versions": {"cafe": "2026.12.24.17", "agent": "2026.12.24.17", "controller": "2026.12.24.18"},
+                  "updates": {}, "starter_version": None, "allowed": ["pause-agent", "restart-agent"], "receipt": None}
+        body = {"ready": True, "allowed": ["detect-pc"], "center": center}
+        scope = re.search(r'name="scope" value="([a-f0-9]{64})"', self.center_page())[1]
+        v2 = json.loads(self.http("POST", route, '{"ready":true,"allowed":[]}', {
+            "Authorization": "Bearer " + token, "Content-Type": "application/json", "X-Cafe-Control-Center": "1",
+        })[1])
+        self.assertTrue(v2["control_center_v1"])
+        self.assertNotIn("2026.12.24.17", self.center_page())
+        self.assertEqual(self.center_action("pause-agent", "p" * 32, scope), 400)
+        self.assertEqual(self.device(route, body, token)[0], 200)
+        self.assertIn("2026.12.24.18", self.center_page())
+        self.assertEqual(self.http("GET", "/?view=center")[0], 403)
+        self.assertEqual(self.center_action("pause-agent", "p" * 32, scope, origin="https://outside.test"), 403)
+        for local in ("unpair", "disable-startup", "uninstall", "repair"):
+            self.assertEqual(self.center_action(local, "p" * 32, scope), 400)
+
+        self.assertEqual(self.center_action("pause-agent", "p" * 32, scope), 303)
+        self.assertEqual(self.center_action("restart-agent", "r" * 32, scope), 400)
+        self.assertEqual(self.form("/action", "detect-pc", "d" * 32)[0], 400)
+        self.assertEqual(json.loads(self.device(route, body, token)[1])["job"],
+                         {"id": "p" * 32, "action": "pause-agent"})
+        self.assertIsNone(json.loads(self.device(route, body, token)[1])["job"])
+        center["receipt"] = {"id": "p" * 32, "result": "center_confirmed"}
+        self.device(route, body, token)
+        self.assertIn("Pause Home Agent", self.center_page())
+        self.assertEqual(self.center_action("restart-agent", "r" * 32, scope), 400)
+        headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                   "X-Cafe-Agent-Readiness": "paused"}
+        body.update(ready=False, allowed=[])
+        center["allowed"] = ["resume-agent"]
+        self.assertEqual(self.http("POST", route, json.dumps(body), headers)[0], 200)
+        self.assertEqual(self.center_action("resume-agent", "s" * 32, scope), 303)
+        center["receipt"] = None
+        claim = self.http("POST", route, json.dumps(body), headers)
+        self.assertEqual(json.loads(claim[1])["job"], {"id": "s" * 32, "action": "resume-agent"})
+        self.now += 46
+        self.assertNotIn("2026.12.24.17", self.center_page())
+        self.assertIsNone(json.loads(self.device(route, body, token)[1])["job"])
+        activity = self.http("GET", "/?view=activity", headers={"Tailscale-User-Login": self.server.owner})[1]
+        self.assertIn("could not confirm the outcome", activity)
+        self.assertEqual(self.center_action("resume-agent", "s" * 32, scope), 400)
+
+    def test_center_defers_changed_capability_and_rejects_old_pairing_and_untyped_reports(self):
+        token = self.paired_token()
+        route = "/device/v2/poll"
+        center = {"versions": {}, "updates": {}, "starter_version": None,
+                  "allowed": ["check-updates"], "receipt": None}
+        body = {"ready": True, "allowed": [], "center": center}
+        self.assertEqual(self.device(route, body, token)[0], 200)
+        scope = re.search(r'name="scope" value="([a-f0-9]{64})"', self.center_page())[1]
+        self.assertEqual(self.center_action("check-updates", "c" * 32, scope), 303)
+        center["allowed"] = []
+        self.assertIsNone(json.loads(self.device(route, body, token)[1])["job"])
+        activity = self.http("GET", "/?view=activity", headers={"Tailscale-User-Login": self.server.owner})[1]
+        self.assertIn("Deferred", activity)
+        for bad in ({"versions": {"cafe": "<script>"}}, {"receipt": {"id": "e" * 32, "result": "arbitrary"}},
+                    {"allowed": ["restart-agent", "restart-agent"]}, {"extra": "command"}):
+            self.assertEqual(self.device(route, dict(body, center={**center, **bad}), token)[0], 400)
+        center["allowed"] = ["check-updates"]
+        self.assertEqual(self.device(route, body, token)[0], 200)
+        self.assertEqual(self.center_action("check-updates", "u" * 32, scope), 303)
+        self.assertEqual(json.loads(self.device(route, body, token)[1])["job"]["action"], "check-updates")
+        center["receipt"] = {"id": "u" * 32, "result": "center_checked"}
+        center["updates"] = {"cafe": "available", "agent": "available"}
+        self.assertEqual(self.device(route, body, token)[0], 200)
+        self.assertIn("Verified update available", self.center_page())
+        token2 = self.paired_token("b" * 32)
+        self.assertEqual(self.device(route, body, token)[0], 401)
+        center["receipt"] = None
+        self.assertEqual(self.device(route, body, token2)[0], 200)
+        self.assertEqual(self.center_action("check-updates", "d" * 32, scope), 400)
+
+    def test_center_start_uses_only_the_managed_scoped_receiver(self):
+        token = self.paired_token()
+        poll = "/device/starter/poll"
+        old = self.starter_token(token)
+        self.assertEqual(self.device(poll, {"ready": True}, old)[0], 200)
+        scope = re.search(r'name="scope" value="([a-f0-9]{64})"', self.center_page())[1]
+        self.assertEqual(self.center_action("start-agent", "s" * 32, scope), 400)
+        self.server.verify_starter_serve = lambda *_: True
+        nonce = "b" * 64
+        owner = {"Authorization": "Bearer " + token, "Tailscale-User-Login": self.server.owner,
+                 "Host": "home.test.ts.net", "Content-Type": "application/json"}
+        self.assertEqual(self.http("POST", "/device/starter/serve-check", json.dumps({"nonce": nonce}), owner)[0], 200)
+        code, body = self.http("POST", "/device/starter/enroll",
+                               json.dumps({"opt_in": True, "private_nonce": nonce}), owner)
+        self.assertEqual(code, 200)
+        starter = json.loads(body)["token"]
+        headers = {"Authorization": "Bearer " + starter, "Content-Type": "application/json",
+                   "X-Cafe-Starter-Version": "2026.12.24.5"}
+        self.assertEqual(self.http("POST", poll, '{"ready":true}', headers)[0], 200)
+        self.assertIn("2026.12.24.5", self.center_page())
+        self.assertEqual(self.center_action("start-agent", "s" * 32, scope), 303)
+        self.assertIn("Start requested", self.center_page())
+        first = self.http("POST", poll, '{"ready":true}', headers)
+        self.assertRegex(json.loads(first[1])["start"], r"^[A-Za-z0-9_-]{43}$")
+        self.assertIsNone(json.loads(self.http("POST", poll, '{"ready":true}', headers)[1])["start"])
+        self.device("/device/v2/poll", {"ready": False, "allowed": []}, token)
+        self.assertIn("Waiting for a ready Home Agent", self.center_page())
+        self.device("/device/v2/poll", {"ready": True, "allowed": []}, token)
+        self.assertIn("Home Agent checked in ready", self.center_page())
+        self.now += 16
+        self.assertNotIn("2026.12.24.5", self.center_page())
+        self.assertEqual(self.center_action("start-agent", "s" * 32, scope), 400)
+
     def test_start_agent_is_dormant_authenticated_and_claimed_only_once(self):
         agent = self.paired_token()
         owner = {"Tailscale-User-Login": self.server.owner}
