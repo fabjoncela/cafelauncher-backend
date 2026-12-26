@@ -1068,6 +1068,38 @@ class HTTPTests(unittest.TestCase):
         self.assertIn("could not confirm the outcome", activity)
         self.assertEqual(self.center_action("resume-agent", "s" * 32, scope), 400)
 
+    def test_center_disabled_controls_explain_actual_gate_without_claiming_permission(self):
+        token = self.paired_token()
+        route = "/device/v2/poll"
+        center = {"versions": {"controller": "2026.12.26.2"}, "updates": {},
+                  "starter_version": None, "allowed": [], "receipt": None}
+        body = {"ready": True, "allowed": [], "center": center}
+
+        def form(action):
+            return next(
+                value for value in re.findall(r'<form method="post" action="/center-action">.*?</form>',
+                                              self.center_page(), re.DOTALL)
+                if f'name="action" value="{action}"' in value)
+
+        self.assertEqual(self.device(route, {"ready": True, "allowed": []}, token)[0], 200)
+        self.assertIn("has not reported compatible Control Center information", form("restart-agent"))
+        self.assertEqual(self.device(route, body, token)[0], 200)
+        disabled = form("restart-agent")
+        self.assertIn(" disabled", disabled)
+        self.assertIn('aria-describedby="center-action-restart-agent-why"', disabled)
+        self.assertIn("Not currently allowed by Windows", disabled)
+        self.assertIn("The Home Agent is not paused", form("resume-agent"))
+        self.assertNotIn("permission denied", disabled.lower())
+        center["allowed"] = ["restart-agent"]
+        self.assertEqual(self.device(route, body, token)[0], 200)
+        self.assertNotIn(" disabled", form("restart-agent"))
+        self.assertNotIn("Not currently allowed", form("restart-agent"))
+        scope = re.search(r'name="scope" value="([a-f0-9]{64})"', self.center_page())[1]
+        self.assertEqual(self.center_action("restart-agent", "z" * 32, scope), 303)
+        self.assertIn("Another job is active", form("restart-agent"))
+        self.now += 16
+        self.assertIn("Wait for a recent Home Agent check-in", form("restart-agent"))
+
     def test_center_controller_health_requires_controller_version_evidence(self):
         token = self.paired_token()
         route = "/device/v2/poll"
