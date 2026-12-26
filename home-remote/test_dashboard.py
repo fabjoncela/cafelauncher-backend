@@ -861,12 +861,15 @@ class HTTPTests(unittest.TestCase):
     def count_wake(self):
         self.wakes += 1
 
-    def http(self, method, route, body=None, headers=None):
+    def http(self, method, route, body=None, headers=None, include_headers=False):
         con = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
         try:
             con.request(method, route, body, headers or {})
             res = con.getresponse()
-            return res.status, res.read().decode()
+            body = res.read().decode()
+            if include_headers:
+                return res.status, body, res.getheader("X-Cafe-Poll-Rejection")
+            return res.status, body
         finally:
             con.close()
 
@@ -1204,6 +1207,72 @@ class HTTPTests(unittest.TestCase):
             self.assertIsNone(json.loads(reply)["job"])
             activity = self.http("GET", "/?view=activity", headers={"Tailscale-User-Login": self.server.owner})[1]
             self.assertIn("Checked", activity)
+
+    def test_authenticated_v2_poll_rejection_header_preserves_generic_body_and_claim(self):
+        token = self.paired_token()
+        route = "/device/v2/poll"
+        center = {"versions": {"cafe": "2026.12.26.6", "agent": "2026.12.26.6",
+                               "controller": "2026.12.26.6"},
+                  "updates": {}, "starter_version": None, "allowed": ["check-updates"], "receipt": None}
+        body = {"ready": True, "allowed": [], "center": center}
+        secret = "FIXTURE SECRET NOT LOGGED"
+        generic = "Invalid or expired device request."
+
+        def post(value, auth=token, content_type="application/json", raw=False, path=route):
+            return self.http("POST", path, value if raw else json.dumps(value),
+                             {"Authorization": "Bearer " + auth, "Content-Type": content_type},
+                             include_headers=True)
+
+        self.assertEqual(post(body)[0:3:2], (200, None))
+        scope = re.search(r'name="scope" value="([a-f0-9]{64})"', self.center_page())[1]
+        job = "q" * 32
+        self.assertEqual(self.center_action("check-updates", job, scope), 303)
+        self.assertEqual(json.loads(post(body)[1])["job"], {"id": job, "action": "check-updates"})
+        cases = [
+            (body, "text/plain", False, "poll_content_type"),
+            ("{", "application/json", True, "poll_body"),
+            ([], "application/json", False, "poll_body"),
+            ({**body, "extra": secret}, "application/json", False, "poll_shape"),
+            ({**body, "ready": 1}, "application/json", False, "poll_ready"),
+            ({**body, "allowed": secret}, "application/json", False, "poll_allowed_shape"),
+            ({**body, "allowed": [secret]}, "application/json", False, "poll_allowed_value"),
+            ({**body, "allowed": ["open-steam", "open-steam"]}, "application/json", False, "poll_allowed_duplicate"),
+            ({**body, "center": {**center, "updates": {"cafe": secret}}}, "application/json", False, "updates_value"),
+            # Actual native cross-runspace absence regression serialized the
+            # optional Starter version as {} instead of JSON null.
+            ({**body, "center": {**center, "updates": {"cafe": "no_candidate", "agent": "no_candidate"},
+                                 "starter_version": {}, "receipt": {"id": job, "result": "center_checked"}}},
+             "application/json", False, "starter_version_unexpected"),
+            ({**body, "center": {**center, "receipt": {"id": job, "result": secret}}}, "application/json", False, "receipt_result"),
+        ]
+        with patch("dashboard.logging.warning") as warning:
+            for value, content_type, raw, reason in cases:
+                with self.subTest(reason=reason):
+                    self.assertEqual(post(value, "z" * 43, content_type, raw)[0:3:2], (401, None))
+                    self.assertEqual(post(value, token, content_type, raw), (400, generic, reason))
+                    warning.assert_called_with("Cafe Center report rejected: %s", reason)
+            self.assertNotIn(secret, str(warning.call_args_list))
+            before = warning.call_count
+            self.assertEqual(post(cases[-1][0]), (400, generic, "receipt_result"))
+            self.assertEqual(warning.call_count, before)
+            with patch.object(self.server.remote, "poll", side_effect=ValueError(secret)):
+                self.assertEqual(post(body), (400, generic, "poll_processing"))
+            warning.assert_called_with("Cafe Center report rejected: %s", "poll_processing")
+            self.assertEqual(post({"ready": 1, "allowed": []}, path="/device/poll"), (400, generic, None))
+
+        # Rejected telemetry never supplies a successful receipt or redelivers the job.
+        activity = self.http("GET", "/?view=activity", headers={"Tailscale-User-Login": self.server.owner})[1]
+        self.assertIn("Claimed", activity)
+        self.assertNotIn(">Checked<", activity)
+        # The subsequent valid receipt may advertise current nonempty capabilities.
+        self.assertEqual(center["allowed"], ["check-updates"])
+        center["updates"] = {"cafe": "no_candidate", "agent": "no_candidate"}
+        center["receipt"] = {"id": job, "result": "center_checked"}
+        code, reply, header = post(body)
+        self.assertEqual((code, header), (200, None))
+        self.assertIsNone(json.loads(reply)["job"])
+        activity = self.http("GET", "/?view=activity", headers={"Tailscale-User-Login": self.server.owner})[1]
+        self.assertIn(">Checked<", activity)
 
     def test_center_defers_changed_capability_and_rejects_old_pairing_and_untyped_reports(self):
         token = self.paired_token()
