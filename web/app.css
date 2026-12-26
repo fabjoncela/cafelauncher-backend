@@ -172,5 +172,14 @@ select { min-width: 150px; border: 1px solid var(--border); border-radius: 7px; 
 .confirm-dialog::backdrop { background: #05080dcc; }
 .confirm-dialog p { color: var(--muted); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.recovery-dialog { margin: auto; width: min(520px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow-y: auto; border: 2px solid var(--amber); box-shadow: 0 12px 45px #000b; }
+.recovery-dialog::backdrop { background: #05080de8; }
+.recovery-dialog .eyebrow { color: var(--amber); }
+.recovery-dialog .recovery-note { color: var(--text); font-weight: 600; }
+.recovery-dialog-actions { flex-wrap: wrap; margin-top: 20px; }
+#recovery-acknowledge { color: #fff2cf; background: #6a4b13; border-color: #a97822; min-height: 44px; }
+#recovery-acknowledge:hover:not(:disabled) { background: #89631b; }
+.recovery-dialog button:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+@media (max-width: 480px) { .recovery-dialog { padding: 16px; } .recovery-dialog-actions { flex-direction: column; } .recovery-dialog-actions button { width: 100%; white-space: normal; overflow-wrap: anywhere; } }
 .secondary-button { border-color: var(--border); background: var(--raised); }
 @media (max-width: 640px) { .site-header { gap: 14px; padding-top: 25px; } .site-meta { max-width: 125px; font-size: 10px; } .action-grid { grid-template-columns: 1fr; } .action-panel, .do-all-panel, .readiness-heading-row, .recent-entry { align-items: stretch; flex-direction: column; } .action-panel h2 { min-height: 0; } .do-all-panel button { width: 100%; } .readiness-summary { flex-wrap: wrap; } .readiness-overall { margin-left: 0; } .recent-entry button { align-self: flex-start; } }
