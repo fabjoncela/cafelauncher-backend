@@ -295,9 +295,190 @@ function canRetryRecent(entry) {
   return entry.state === "SKIPPED" && entry.executionOutcomeKnown === true;
 }
 
+
+// Recent history is a closed, read-only projection of the existing same-session
+// result API. Never persist/fallback to result.data or untrusted diagnostic text.
+const recentStepNames = new Set([
+  "Runner update", "CafeLauncher action", "Check this PC", "Steam", "CS2",
+  "Steam discovery", "CS2 path discovery", "PC detection", "logFc", "rdyrepeek",
+  "Prepare launcher", "PowerShell host", "Launcher verification", "Local execution",
+  "Validate local result", "Publish result",
+  "Steam detection", "CS2 detection", "Active Steam session", "CS2 config path",
+  "Check pending profile changes and Steam/CS2 session", "Profile state",
+  "Check profile state and refresh verified snapshot", "Verify Steam and CS2 target",
+  "Steam/CS2 preflight", "Apply profile", "Apply Profile",
+  "Check graphics profile state and refresh snapshot", "Load and verify graphics helper",
+  "Apply CS2 video and NVIDIA graphics settings", "Apply game graphics", "Game Graphics",
+  "Fetch and verify profile, graphics, and CFG bundle", "Profile snapshot",
+  "Recheck Steam session and CS2 config target", "PC session recheck",
+  "Install reset baseline CFG", "Reset baseline CFG", "Install selected profile CFG", "Profile CFG",
+  "Start CS2 through Steam", "Steam launch", "Play + Exec", "Play + Settings",
+  "Logitech helper preparation (background)", "Windows mouse speed/acceleration",
+  "Desktop color settings", "NVIDIA settings", "Logitech live DPI", "CS2 profile CFG",
+  "Launch apps (without G HUB; including Mouse Pointer Options)",
+  "Check Steam session", "Steam session", "Steam and CS2 target", "Verify FACEIT session",
+  "FACEIT verification", "Check local FACEIT settings", "FACEIT website", "FACEIT Anti-Cheat",
+  "Wait for FACEIT Anti-Cheat login", "Finish FACEIT sign-in", "Do All", "Set up Repeek",
+]);
+const recentStepStates = new Set(["SUCCESS", "PARTIAL", "SKIPPED", "FAILED", "PENDING", "RUNNING"]);
+const recentEventStates = new Set(["REQUESTED", "CLAIMED", "RUNNING", "AWAITING_LOCAL_INPUT", ...terminalStates]);
+const recentOutcomeDescriptions = new Map([
+  ["COMPLETED", "The runner reported completion."],
+  ["PARTIAL", "The runner reported partial completion."],
+  ["SKIPPED", "The action was skipped."],
+  ["FAILED", "The runner reported a failure."],
+  ["CANCELED", "The action was canceled."],
+  ["EXPIRED", "The runner did not claim this action in time."],
+  ["INTERRUPTED", "The final outcome is uncertain. Check this PC before retrying."],
+]);
+// Only exact stock sentences (never arbitrary text or prefix/suffix matching).
+const recentSafeDetails = new Set([
+  "No active Steam session was found.",
+  "An active signed-in Steam account was found.",
+  "Steam is active for this Windows user.",
+  "No unique validated CS2 config path was found. No files were changed.",
+  "A unique validated CS2 config path was detected.",
+  "A unique validated CS2 config target was not found.",
+  "A current primary-backend snapshot was not verified.",
+  "The full bundle was verified at one backend revision.",
+  "The backend revision needs review in the Windows dashboard.",
+  "Pending profile changes need review before Play + Exec.",
+  "The Steam session and config target still match.",
+  "The Steam session or CS2 config target changed; no game CFG files were changed.",
+  "The baseline CFG was installed and verified.",
+  "The baseline install was not verified; Steam will not be started.",
+  "The selected profile CFG was installed and verified.",
+  "The selected CFG install was not verified; Steam will not be started.",
+  "The active Steam session changed; Steam was not started.",
+  "The selected graphics preset was read from a verified snapshot.",
+  "The graphics helper passed its pinned hash check and loaded.",
+  "The cached Logitech helper is already present and SHA-256 verified.",
+  "Background download completed; the pinned helper passed SHA-256 verification.",
+  "No profile changes were confirmed.",
+  "This stage stopped before a complete result was confirmed.",
+  "The graphics action stopped before a complete result was confirmed.",
+  "The action stopped before CafeLauncher could confirm every setting.",
+  "The sequence stopped before CafeLauncher could confirm the next step.",
+  "Do All stopped before the full sequence completed.",
+  "The FACEIT Anti-Cheat window shows a signed-in account and Connected status.",
+  "Anti-Cheat connected as the expected profile account.",
+  "No profile settings or game files were changed because FACEIT did not show a confirmed signed-in and Connected state within 10 minutes.",
+  "logFc stopped. Check Chrome or FACEIT Anti-Cheat on this PC.",
+]);
+function recentDetailStep(step) {
+  if (!step || !recentStepStates.has(step.status)) return null;
+  return {
+    name: recentStepNames.has(step.name) ? step.name : "Other runner step",
+    status: step.status,
+    detail: recentSafeDetails.has(step.detail) ? step.detail : "",
+  };
+}
+function recentEventElapsed(created, eventTime) {
+  const utc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z(?![\s\S])/;
+  if (typeof created !== "string" || typeof eventTime !== "string" ||
+      !utc.test(created) || !utc.test(eventTime)) return "";
+  const ms = Date.parse(eventTime) - Date.parse(created);
+  return Number.isFinite(ms) && ms >= 0 && ms <= 3600000 ? `+${(ms / 1000).toFixed(2)} s | ` : "";
+}
+function recentDetailProjection(entry, state) {
+  if (!state || !Object.prototype.hasOwnProperty.call(actionLabels, entry.action) || state.requestId !== entry.requestId || state.action !== entry.action ||
+      !terminalStates.has(entry.state) || state.state !== entry.state ||
+      !(state.profile === entry.profile || (state.profile === null && entry.profile === ""))) return null;
+  if (state.events != null && (!Array.isArray(state.events) || state.events.length > 64)) return null;
+  if (state.result?.steps != null && (!Array.isArray(state.result.steps) || state.result.steps.length > 32)) return null;
+  const lines = [`Outcome: ${entry.state}`, recentOutcomeDescriptions.get(entry.state)];
+  const events = Array.isArray(state.events) ? state.events : [];
+  const timeline = [];
+  for (const event of events) {
+    if (!event || !recentEventStates.has(event.state)) continue;
+    const step = recentDetailStep(event.step);
+    timeline.push(recentEventElapsed(state.createdUtc, event.createdUtc) + (step ? `${event.state} | ${step.name} | ${step.status}${step.detail ? " | " + step.detail : ""}` : event.state));
+  }
+  lines.push("", "Progress history (server-observed elapsed time, when available):", ...(timeline.length ? timeline : ["No progress details available."]));
+  const steps = (state.result?.steps || []).map(recentDetailStep).filter(Boolean);
+  lines.push("", "Result steps:", ...(steps.length ? steps.map((step) =>
+    `${step.status} | ${step.name}${step.detail ? " | " + step.detail : ""}`) : ["No result steps available."]));
+  lines.push("", "Only recognized steps and safe messages are included. Other local diagnostic details are omitted.");
+  return lines.join("\n");
+}
+async function readRecentDetail(entry, signal) {
+  if (typeof entry.requestId !== "string" || !/^[A-Za-z0-9_-]{43}(?![\s\S])/.test(entry.requestId)) return null;
+  const response = await fetch(`/v1/actions/${encodeURIComponent(entry.requestId)}`, {
+    method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error", signal,
+  });
+  if ([401, 403, 404, 410].includes(response.status)) return null;
+  if (!response.ok) throw new Error("Recent details unavailable");
+  return recentDetailProjection(entry, await response.json());
+}
+const recentDetailDisposers = new Set();
+function appendRecentDetails(item, entry) {
+  const details = document.createElement("details");
+  details.className = "recent-details";
+  const summary = document.createElement("summary");
+  summary.textContent = "View steps and result";
+  const output = document.createElement("pre");
+  output.className = "recent-detail-output";
+  output.setAttribute("aria-live", "polite");
+  const download = document.createElement("button");
+  download.type = "button";
+  download.className = "secondary-button recent-detail-download";
+  download.textContent = "Download safe log";
+  download.hidden = true;
+  let request = null;
+  let expiry = null;
+  function clear() {
+    request?.abort();
+    request = null;
+    if (expiry !== null) clearTimeout(expiry);
+    expiry = null;
+    output.textContent = "";
+    download.hidden = true;
+  }
+  recentDetailDisposers.add(clear);
+  details.addEventListener("toggle", async () => {
+    clear();
+    if (!details.open) return;
+    const controller = new AbortController();
+    request = controller;
+    output.textContent = "Loading recent action details...";
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const text = await readRecentDetail(entry, controller.signal);
+      if (request !== controller || !details.open || !details.isConnected) return;
+      output.textContent = text || "Details expired or unavailable for this browser session.";
+      download.hidden = !text;
+      // Retain only the safe projection while expanded; no browser storage/cache.
+      if (text) expiry = setTimeout(() => {
+        clear();
+        if (details.open && details.isConnected) output.textContent = "Details cleared. Close and reopen to check availability.";
+      }, 60000);
+    } catch {
+      if (request === controller && details.open && details.isConnected)
+        output.textContent = "Details unavailable. Close and reopen to try reading them again.";
+    } finally {
+      clearTimeout(timeout);
+      if (request === controller) request = null;
+    }
+  });
+  download.addEventListener("click", () => {
+    if (download.hidden || !details.open || !details.isConnected) return;
+    const blob = new Blob([output.textContent + "\n"], {type: "text/plain;charset=utf-8"});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "cafelauncher-recent-action.txt";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  details.append(summary, output, download);
+  item.append(details);
+}
+
 function renderRecentActions() {
   const list = document.querySelector("#recent-list");
   const empty = document.querySelector("#recent-empty");
+  for (const dispose of recentDetailDisposers) dispose();
+  recentDetailDisposers.clear();
   list.replaceChildren();
   const entries = loadRecentActions().slice(0, 6);
   empty.hidden = entries.length > 0;
@@ -318,11 +499,13 @@ function renderRecentActions() {
     if (canRetryRecent(entry)) {
       const retry = document.createElement("button");
       retry.type = "button";
-      retry.className = "secondary-button";
+      retry.className = "secondary-button recent-retry";
+      retry.disabled = activeRequest;
       retry.textContent = "Retry";
       retry.addEventListener("click", () => startAction(entry.action, entry.profile || null));
       item.append(retry);
     }
+    appendRecentDetails(item, entry);
     list.append(item);
   }
 }
@@ -530,7 +713,7 @@ function requestRunnerWarmupOnPageOpen() {
 
 function setActionsDisabled(disabled) {
   for (const button of actionButtons) button.disabled = disabled;
-  for (const button of document.querySelectorAll("#recent-list button")) button.disabled = disabled;
+  for (const button of document.querySelectorAll("#recent-list .recent-retry")) button.disabled = disabled;
 }
 
 const actionLabels = {
