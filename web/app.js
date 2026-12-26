@@ -32,6 +32,7 @@ const confirmDialog = document.querySelector("#confirm-dialog");
 const recentStorageKey = "cafelauncher-recent-actions";
 const terminalStates = new Set(["COMPLETED", "PARTIAL", "SKIPPED", "FAILED", "CANCELED", "EXPIRED", "INTERRUPTED"]);
 let csrfToken = "";
+let runnerReadinessMode = "off";
 let activeRequest = false;
 let latestActionState = null;
 let displayedProgressEventId = "";
@@ -666,6 +667,8 @@ async function initialize() {
       cache: "no-store",
     }));
     csrfToken = session.csrfToken;
+    runnerReadinessMode = ["explicit", "automatic"].includes(session.runnerReadinessMode) ? session.runnerReadinessMode : "off";
+    if (runnerReadinessMode !== "automatic") forgetCheckProtocol();
     startupStep = 'load-profiles';
     const schema = await readJson(await fetch("/v1/viewer-schema", { cache: "no-store" }));
     profileSelect.replaceChildren();
@@ -746,7 +749,7 @@ async function checkRecentRunnerOnPageOpen() {
     }
     updateRunnerSetupFromResponse(state, entry.requestId, response.headers.get("Date"), observedAt);
     updateReadinessFromRunner(state);
-    if (state.runnerReadinessProtocolSupported === true &&
+    if (runnerReadinessMode === "automatic" && state.runnerReadinessProtocolSupported === true &&
         document.querySelector("#runner-setup-card").dataset.state === "ready" &&
         runnerSetupFreshUntil > performance.now()) {
       knownRunnerCheckUntil = runnerSetupFreshUntil;
@@ -783,6 +786,7 @@ function requestRunnerWarmupOnPageOpen() {
 const recentCheckCapabilityKey = "cafelauncher-readiness-check-v1";
 let readinessCheckInFlight = false;
 function canAutoCheckRunner() {
+  if (runnerReadinessMode !== "automatic") return false;
   if (knownRunnerCheckUntil > performance.now()) return true;
   try { return sessionStorage.getItem(recentCheckCapabilityKey) === "1"; }
   catch { return false; }
@@ -796,6 +800,13 @@ function forgetCheckProtocol() {
 async function checkRunnerConnection(deliberate = false) {
   if (!isWindowsRunnerBrowser() || activeRequest || getPendingRequest() ||
       readinessCheckInFlight || !csrfToken || (!deliberate && !canAutoCheckRunner())) return;
+  if (runnerReadinessMode === "off") {
+    forgetCheckProtocol();
+    if (deliberate) clearRunnerSetupEvidence("Runner connection check unavailable.");
+    return;
+  }
+  const explicitOnly = runnerReadinessMode === "explicit";
+  if (explicitOnly && !deliberate) return;
   readinessCheckInFlight = true;
   const generation = ++runnerSetupEvidenceGeneration;
   const current = () => generation === runnerSetupEvidenceGeneration && !activeRequest && !getPendingRequest();
@@ -807,7 +818,8 @@ async function checkRunnerConnection(deliberate = false) {
   const deadline = setTimeout(() => controller.abort(), 20000);
   const common = {credentials:"same-origin",cache:"no-store",redirect:"error",signal:controller.signal};
   try {
-    const response = await fetch("/v1/actions/readiness/challenge", {...common, method:"POST",
+    const challengePath = explicitOnly ? "/v1/actions/readiness/challenge/explicit" : "/v1/actions/readiness/challenge";
+    const response = await fetch(challengePath, {...common, method:"POST",
       headers:{"Content-Type":"application/json","X-Cafe-CSRF":csrfToken},body:"{}"});
     const challenge = response.ok ? await response.json() : null;
     const validId = value => typeof value === "string" && /^[A-Za-z0-9_-]{43}(?![\s\S])/.test(value);
@@ -834,7 +846,8 @@ async function checkRunnerConnection(deliberate = false) {
         const age = Date.parse(result.headers.get("Date") || "") - Date.parse(state.acknowledgedUtc || "");
         if (typeof version !== "string" || !/^\d{1,9}\.\d{1,9}\.\d{1,9}(?![\s\S])/.test(version) ||
             !Number.isFinite(age) || age < -2000 || age > 20000) break;
-        rememberCheckProtocol();
+        if (!explicitOnly) rememberCheckProtocol();
+        else forgetCheckProtocol();
         runnerSetupFreshUntil = observedAt + RUNNER_SETUP_FRESH_MS - Math.max(0,age);
         if (state.state === "CONNECTED") {
           renderRunnerSetup("ready", `Runner connected · v${version}`);
@@ -860,6 +873,11 @@ function scheduleInitialRunnerCheck() {
   // existing warmup URI is awaited by initialization or profile rendering.
   const check = () => window.setTimeout(() => {
     if (activeRequest || getPendingRequest()) return;
+    if (runnerReadinessMode === "explicit") {
+      forgetCheckProtocol();
+      clearRunnerSetupEvidence("Select Check Runner connection to verify this PC.");
+      return;
+    }
     if (canAutoCheckRunner() && isWindowsRunnerBrowser() && csrfToken) void checkRunnerConnection();
     else {
       void checkRecentRunnerOnPageOpen().then(known => {

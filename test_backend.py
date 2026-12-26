@@ -530,6 +530,72 @@ class ApiTests(unittest.TestCase):
                 db.commit()
             self.assertEqual(self.request(status_path, headers=headers)[0],401)
 
+    def test_runner_readiness_explicit_stage_separates_old_auto_and_exact_version(self) -> None:
+        session, csrf = self.create_action_session()
+        other, _ = self.create_action_session()
+        browser = self.action_browser_headers(session, csrf)
+        auto = "/v1/actions/readiness/challenge"
+        explicit = auto + "/explicit"
+        ack = "/v1/actions/readiness/ack"
+        status = "/v1/actions/readiness/status"
+        def create(path, headers=browser, body=b"{}"):
+            return self.request(path, method="POST", body=body, headers=headers)
+        def acknowledge(cap, version="0.7.16"):
+            body = json.dumps({"protocolVersion": 1, "runnerVersion": version}).encode()
+            return self.request(ack, method="POST", body=body, token=cap)[0]
+        def check_headers(check_id, cookie=session):
+            return {**self.action_browser_headers(cookie), "X-Cafe-Readiness-Id": check_id}
+        flags = {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"0",
+                 "CAFELAUNCHER_RUNNER_READINESS_EXPLICIT_ENABLED":"0",
+                 "CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.16"}
+        with patch.dict(os.environ, flags):
+            self.assertEqual(create(auto)[0], 503)
+            self.assertEqual(create(explicit)[0], 503)
+            self.assertEqual(server.ApiHandler._runner_readiness_mode(), "off")
+        with patch.dict(os.environ, {**flags, "CAFELAUNCHER_RUNNER_READINESS_ENABLED":"1"}):
+            self.assertEqual(create(explicit)[0], 503)
+            old = json.loads(create(auto)[2])
+        explicit_flags = {**flags, "CAFELAUNCHER_RUNNER_READINESS_EXPLICIT_ENABLED":"1"}
+        with patch.dict(os.environ, {**explicit_flags, "CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":""}):
+            self.assertEqual(create(explicit)[0], 503)
+        with patch.dict(os.environ, {**explicit_flags, "CAFELAUNCHER_RUNNER_READINESS_ENABLED":"1"}):
+            self.assertEqual(create(auto)[0], 503)
+            self.assertEqual(create(explicit)[0], 503)
+        with patch.dict(os.environ, explicit_flags):
+            self.assertEqual(server.ApiHandler._runner_readiness_mode(), "explicit")
+            mode_result = self.request("/v1/actions/session", headers={"Origin": "https://cafelauncher.example:10000", "Sec-Fetch-Site": "same-origin"})
+            self.assertEqual(json.loads(mode_result[2])["runnerReadinessMode"], "explicit")
+            self.assertFalse(server.ApiHandler._runner_readiness_known_release("0.7.16"))
+            self.assertEqual(create(auto)[0], 503)  # stale cached JS/automatic caller
+            self.assertEqual(acknowledge(old["ackCapability"]), 404)
+            self.assertEqual(self.request(status, headers=check_headers(old["checkId"]))[0], 404)
+            self.assertEqual(create(explicit, self.action_browser_headers(session, "x"*43))[0], 403)
+            self.assertEqual(create(explicit, body=b'{"action":"detect-pc"}')[0], 422)
+            response = create(explicit)
+            self.assertEqual(response[0], 201)
+            challenge = json.loads(response[2])
+            self.assertEqual(challenge["expiresInSeconds"], 20)
+            self.assertEqual(create(explicit)[0], 429)
+            cap, check = challenge["ackCapability"], challenge["checkId"]
+            self.assertEqual(acknowledge(cap, "0.7.15"), 422)
+            self.assertEqual(self.request(status, headers=check_headers(check, other))[0], 404)
+            self.assertEqual(json.loads(self.request(status, headers=check_headers(check))[2])["state"], "PENDING")
+            self.assertEqual(acknowledge(cap), 204)
+            self.assertEqual(acknowledge(cap), 404)
+            result = json.loads(self.request(status, headers=check_headers(check))[2])
+            self.assertEqual(result["state"], "CONNECTED")
+            self.assertEqual(result["runnerVersion"], "0.7.16")
+            with server._connect() as db:
+                row = db.execute("SELECT * FROM runner_readiness_checks").fetchone()
+                self.assertNotIn(cap, tuple(row))
+                self.assertNotIn(check, tuple(row))
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0], 0)
+        with patch.dict(os.environ, {**explicit_flags, "CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.17"}):
+            self.assertEqual(self.request(status, headers=check_headers(check))[0], 404)
+        with patch.dict(os.environ, {**flags, "CAFELAUNCHER_RUNNER_READINESS_ENABLED":"1"}):
+            self.assertEqual(self.request(status, headers=check_headers(check))[0], 404)
+            self.assertEqual(create(explicit)[0], 503)
+
     def test_profile_action_pins_revision_and_rejects_stale_page(self) -> None:
         request_id, session_cookie, csrf = self.create_action("apply-graphics", "FabMode")
         headers = self.action_browser_headers(session_cookie, csrf)
