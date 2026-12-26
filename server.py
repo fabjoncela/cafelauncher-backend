@@ -259,7 +259,8 @@ def _initialize() -> None:
                 session_hash TEXT UNIQUE NOT NULL,
                 expires_at REAL NOT NULL,
                 runner_version TEXT,
-                acknowledged_utc TEXT
+                acknowledged_utc TEXT,
+                admission_mode TEXT NOT NULL DEFAULT 'automatic'
             );
             CREATE TABLE IF NOT EXISTS action_requests (
                 request_hash TEXT PRIMARY KEY,
@@ -288,6 +289,9 @@ def _initialize() -> None:
             );
             """
         )
+        readiness_columns = {row[1] for row in connection.execute("PRAGMA table_info(runner_readiness_checks)")}
+        if "admission_mode" not in readiness_columns:
+            connection.execute("ALTER TABLE runner_readiness_checks ADD COLUMN admission_mode TEXT NOT NULL DEFAULT 'automatic'")
         action_request_columns = {
             row[1] for row in connection.execute("PRAGMA table_info(action_requests)").fetchall()
         }
@@ -601,7 +605,8 @@ class ApiHandler(BaseHTTPRequestHandler):
             connection.commit()
         self._send_json(
             200,
-            {"csrfToken": csrf_value, "expiresInSeconds": ACTION_SESSION_TTL_SECONDS},
+            {"csrfToken": csrf_value, "expiresInSeconds": ACTION_SESSION_TTL_SECONDS,
+             "runnerReadinessMode": self._runner_readiness_mode()},
             headers={
                 "Set-Cookie": (
                     f"{ACTION_SESSION_COOKIE}={session_value}; Path=/v1/actions; Max-Age={ACTION_SESSION_TTL_SECONDS}; "
@@ -612,21 +617,36 @@ class ApiHandler(BaseHTTPRequestHandler):
         )
 
     @staticmethod
+    def _runner_readiness_mode() -> str:
+        automatic = os.environ.get("CAFELAUNCHER_RUNNER_READINESS_ENABLED") == "1"
+        explicit = os.environ.get("CAFELAUNCHER_RUNNER_READINESS_EXPLICIT_ENABLED") == "1"
+        if automatic and explicit:
+            return "off"  # conflicting deployment configuration fails closed
+        if explicit:
+            released = os.environ.get("CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION", "")
+            return "explicit" if re.fullmatch(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\Z", released) else "off"
+        return "automatic" if automatic else "off"
+
+    @staticmethod
     def _runner_readiness_known_release(version: object) -> bool:
         # Exact release version configured only after independently verified
         # publication of the check-only handler. No forward/legacy guesses.
         released = os.environ.get("CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION", "")
-        return (os.environ.get("CAFELAUNCHER_RUNNER_READINESS_ENABLED") == "1" and
+        return (ApiHandler._runner_readiness_mode() == "automatic" and
                 re.fullmatch(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\Z", released) is not None and
                 isinstance(version, str) and version == released)
 
-    def _runner_readiness_enabled(self) -> bool:
-        # Review-only, off unless the independently reviewed native handler
-        # and user-facing route have actually been released and approved.
-        if os.environ.get("CAFELAUNCHER_RUNNER_READINESS_ENABLED") != "1":
+    def _runner_readiness_admission(self, required_mode: str | None = None) -> str | None:
+        # Store the admission mode alongside the nonce. Other modes cannot
+        # consume an existing challenge; explicit mode also binds the approved
+        # release version for the whole handshake.
+        mode = self._runner_readiness_mode()
+        if mode == "off" or (required_mode is not None and mode != required_mode):
             self._error(503, "runner_readiness_unavailable", "Runner connection check is unavailable.")
-            return False
-        return True
+            return None
+        if mode == "explicit":
+            return "explicit:" + os.environ.get("CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION", "")
+        return "automatic"
 
     def _readiness_json(self) -> object | None:
         if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
@@ -652,8 +672,11 @@ class ApiHandler(BaseHTTPRequestHandler):
             return None
         return payload
 
-    def _create_runner_readiness(self) -> None:
-        if not self._check_action_origin() or not self._runner_readiness_enabled():
+    def _create_runner_readiness(self, mode: str = "automatic") -> None:
+        if not self._check_action_origin():
+            return
+        admission = self._runner_readiness_admission(mode)
+        if admission is None:
             return
         browser = self._action_browser_session(require_csrf=True)
         if browser is None:
@@ -674,21 +697,22 @@ class ApiHandler(BaseHTTPRequestHandler):
                 connection.rollback()
                 self._error(401, "action_session_expired", "The browser session expired.")
                 return
-            connection.execute("DELETE FROM runner_readiness_checks WHERE expires_at <= ?", (now,))
+            connection.execute("DELETE FROM runner_readiness_checks WHERE expires_at <= ? OR admission_mode != ?", (now, admission))
             if (connection.execute("SELECT 1 FROM runner_readiness_checks WHERE session_hash = ?", (session_hash,)).fetchone() or
                 connection.execute("SELECT COUNT(*) FROM runner_readiness_checks").fetchone()[0] >= MAX_RUNNER_READINESS_CHECKS):
                 connection.rollback()
                 self._error(429, "readiness_busy", "Wait before checking the Runner again.")
                 return
             expires = min(now + RUNNER_READINESS_TTL_SECONDS, float(session["expires_at"]))
-            connection.execute("INSERT INTO runner_readiness_checks (check_hash, capability_hash, session_hash, expires_at) VALUES (?, ?, ?, ?)",
-                               (self._action_hash(check_id), self._action_hash(capability), session_hash, expires))
+            connection.execute("INSERT INTO runner_readiness_checks (check_hash, capability_hash, session_hash, expires_at, admission_mode) VALUES (?, ?, ?, ?, ?)",
+                               (self._action_hash(check_id), self._action_hash(capability), session_hash, expires, admission))
             connection.commit()
         self._send_json(201, {"checkId": check_id, "ackCapability": capability,
                               "expiresInSeconds": max(0, int(expires - now))}, cache_control="no-store")
 
     def _ack_runner_readiness(self) -> None:
-        if not self._runner_readiness_enabled():
+        admission = self._runner_readiness_admission()
+        if admission is None:
             return
         # Native handler has no browser cookie and no action capability. Its
         # one-use bearer can acknowledge only this exact connection challenge.
@@ -704,14 +728,17 @@ class ApiHandler(BaseHTTPRequestHandler):
             not re.fullmatch(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\Z", payload["runnerVersion"])):
             self._error(422, "invalid_readiness_body", "Runner connection check body is invalid.")
             return
+        if admission.startswith("explicit:") and payload["runnerVersion"] != admission.removeprefix("explicit:"):
+            self._error(422, "invalid_readiness_body", "Runner connection check body is invalid.")
+            return
         with _connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             now = time.time()
             updated = connection.execute(
                 "UPDATE runner_readiness_checks SET runner_version = ?, acknowledged_utc = ? "
-                "WHERE capability_hash = ? AND expires_at > ? AND acknowledged_utc IS NULL "
+                "WHERE capability_hash = ? AND expires_at > ? AND acknowledged_utc IS NULL AND admission_mode = ? "
                 "AND session_hash IN (SELECT session_hash FROM action_sessions WHERE expires_at > ?)",
-                (payload["runnerVersion"], _utc_now(), self._action_hash(authorization[7:]), now, now),
+                (payload["runnerVersion"], _utc_now(), self._action_hash(authorization[7:]), now, admission, now),
             )
             if updated.rowcount != 1:
                 connection.rollback()
@@ -721,7 +748,10 @@ class ApiHandler(BaseHTTPRequestHandler):
         self._send_bytes(204, b"", "application/octet-stream", cache_control="no-store")
 
     def _get_runner_readiness(self) -> None:
-        if not self._check_action_origin() or not self._runner_readiness_enabled():
+        if not self._check_action_origin():
+            return
+        admission = self._runner_readiness_admission()
+        if admission is None:
             return
         browser = self._action_browser_session(require_csrf=False)
         if browser is None:
@@ -734,9 +764,9 @@ class ApiHandler(BaseHTTPRequestHandler):
         with _connect() as connection:
             row = connection.execute(
                 "SELECT runner_version, acknowledged_utc FROM runner_readiness_checks "
-                "WHERE check_hash = ? AND session_hash = ? AND expires_at > ? "
+                "WHERE check_hash = ? AND session_hash = ? AND expires_at > ? AND admission_mode = ? "
                 "AND session_hash IN (SELECT session_hash FROM action_sessions WHERE expires_at > ?)",
-                (self._action_hash(check_id), session_hash, time.time(), time.time()),
+                (self._action_hash(check_id), session_hash, time.time(), admission, time.time()),
             ).fetchone()
         if row is None:
             self._error(404, "readiness_not_found", "Runner connection check is unavailable.")
@@ -1862,6 +1892,9 @@ class ApiHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/v1/actions/readiness/challenge" and not parsed.query:
             self._create_runner_readiness()
+            return
+        if parsed.path == "/v1/actions/readiness/challenge/explicit" and not parsed.query:
+            self._create_runner_readiness("explicit")
             return
         if parsed.path == "/v1/actions/readiness/ack" and not parsed.query:
             self._ack_runner_readiness()

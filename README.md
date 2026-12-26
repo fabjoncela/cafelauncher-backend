@@ -235,6 +235,21 @@ Keep mirrored validation rules synchronized with CafeLauncher's profile and grap
 
 ### Review-only Web Runner connection acknowledgement
 
+A separate default-off acceptance stage uses
+`CAFELAUNCHER_RUNNER_READINESS_EXPLICIT_ENABLED=1` with the exact verified
+`CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION` and automatic flag off.
+Only a deliberate button requesting the distinct fixed
+`/v1/actions/readiness/challenge/explicit` route can open the check scheme;
+the old automatic challenge route remains unavailable, even from stale JS
+or storage. The current page does not automatically warm up or launch the
+check in this stage, and successful acknowledgement never stores an automatic
+capability marker. Challenges are bound to this stage and exact release,
+and still require session/CSRF, separate one-use native bearer, 20-second
+expiry and same-session status. Both flags enabled together fail closed.
+This is an all-deliberate-visitors stage, not an owner-specific authentication
+feature. Keep it off until separately approved for genuine browser acceptance;
+a successful native ACK does not itself authorize automatic rollout.
+
 The optional `CAFELAUNCHER_RUNNER_READINESS_ENABLED=1` route is **off by default**
 and must stay off until the independently reviewed compatible Windows Runner
 has been released and owner approval obtained. The existing action session

@@ -14,7 +14,7 @@ const storage=new Map();
 const browser={platform:"Win32"};
 const sandbox=vm.createContext({
   document:{activeElement:null,querySelector:s=>({"#runner-setup-card":card,"#runner-status":status,"#runner-setup-help":help,"#readiness-overall":overall,"#readiness-runner":readinessRunner,"#check-runner-connection":checkButton}[s])},
-  csrfToken:"fixture-csrf",navigator:browser,performance:{now:()=>time},activeRequest:false,getPendingRequest:()=>pending,loadRecentActions:()=>entries,
+  csrfToken:"fixture-csrf",runnerReadinessMode:"automatic",navigator:browser,performance:{now:()=>time},activeRequest:false,getPendingRequest:()=>pending,loadRecentActions:()=>entries,
   setReadiness(id,text,kind="unknown"){readinessRunner.textContent=text;readinessRunner.dataset.state=kind;},setReadinessOverall(text,kind="unknown"){overall.textContent=text;overall.dataset.state=kind;},AbortController,setTimeout,clearTimeout,encodeURIComponent,
   fetch:async(...args)=>{calls.push(args);if(reject)throw new Error("network");return typeof response==="function"?response(args):response;},
   localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},
@@ -121,3 +121,32 @@ assert.equal(location.href,"cafelauncher-check://v1/check/"+challenge.ackCapabil
 assert.equal(card.dataset.state,"ready");
 clear();storage.delete("cafelauncher-readiness-check-v1");assert.equal(sandbox.canAutoCheckRunner(),false);
 console.log("PASS: automatic connection only after exact server-known fresh compatible receipt or prior successful check.");
+
+// Explicit-only stage: stale storage and authenticated old action capability
+// do not auto-launch; deliberate request uses a different fixed endpoint.
+sandbox.runnerReadinessMode="explicit";
+storage.set("cafelauncher-readiness-check-v1","1");
+location.href="";clear();
+const explicitBefore=calls.length;
+assert.equal(sandbox.canAutoCheckRunner(),false);
+await sandbox.checkRunnerConnection(false);
+assert.equal(calls.length,explicitBefore);assert.equal(location.href,"");
+sandbox.scheduleInitialRunnerCheck();frame();timer();
+assert.equal(location.href,"");assert.equal(calls.length,explicitBefore);
+assert.equal(storage.has("cafelauncher-readiness-check-v1"),false);
+assert.match(status.textContent,/Select Check Runner connection/);
+response=args=>args[0].endsWith("/challenge/explicit")?reply(challenge):reply({checkId:challenge.checkId,state:"CONNECTED",runnerVersion:"0.7.16",acknowledgedUtc:"2026-12-26T15:59:58Z"});
+await sandbox.checkRunnerConnection(true);
+assert.equal(calls.at(-2)[0],"/v1/actions/readiness/challenge/explicit");
+assert.equal(location.href,"cafelauncher-check://v1/check/"+challenge.ackCapability);
+assert.equal(card.dataset.state,"ready");
+assert.equal(storage.has("cafelauncher-readiness-check-v1"),false);
+assert.equal(sandbox.canAutoCheckRunner(),false);
+location.href="";clear();response=reply(challenge,stamp,false);
+await sandbox.checkRunnerConnection(true);assert.equal(location.href,"");assert.equal(card.dataset.state,"unknown");
+sandbox.runnerReadinessMode="off";storage.set("cafelauncher-readiness-check-v1","1");
+const offBefore=calls.length;
+await sandbox.checkRunnerConnection(true);await sandbox.checkRunnerConnection(false);
+assert.equal(calls.length,offBefore);assert.equal(location.href,"");
+assert.equal(storage.has("cafelauncher-readiness-check-v1"),false);
+console.log("PASS: explicit-only stage refuses auto/stale marker, deliberate exact route, no marker after ACK, unavailable/off fails closed.");
