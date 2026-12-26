@@ -37,6 +37,8 @@ jobs:
         run: node tools/test_runner_setup_card.mjs
       - name: Test public selected profile preference
         run: node tools/test_profile_preference.mjs
+      - name: Test public Do All profile placement
+        run: node tools/test_do_all_profile_layout.mjs
       - name: Run private Home Remote tests
         run: python -m unittest discover -s home-remote -v
       - name: Check viewer and launcher schema parity

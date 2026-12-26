@@ -47,7 +47,16 @@ main { grid-column: 1; grid-row: 1; min-width: 0; display: grid; gap: 14px; }
 .do-all-panel p { margin-bottom: 0; }
 .do-all-panel button { flex: 0 0 auto; min-width: 140px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.profile-panel { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.profile-panel { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) minmax(0, auto); align-items: center; gap: 12px; }
+.profile-picker { display: grid; gap: 5px; min-width: 0; }
+.profile-picker select { max-width: 100%; }
+.profile-do-all { min-width: 96px; min-height: 44px; justify-self: end; }
+.profile-do-all:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.profile-panel .profile-do-all-description { grid-column: 1 / -1; margin: 0; font-size: 13px; }
+@media (max-width: 640px) {
+  .profile-panel { grid-template-columns: minmax(0, 1fr); }
+  .profile-do-all { justify-self: stretch; width: 100%; }
+}
 .readiness-heading-row, .recent-heading-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
 .readiness-heading-row p:last-child, .recent-heading-row p:last-child { margin-bottom: 0; }
 .readiness-panel { padding: 14px 18px; }
@@ -134,4 +143,4 @@ select { min-width: 150px; border: 1px solid var(--border); border-radius: 7px; 
 .confirm-dialog p { color: var(--muted); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .secondary-button { border-color: var(--border); background: var(--raised); }
-@media (max-width: 640px) { .site-header { gap: 14px; padding-top: 25px; } .site-meta { max-width: 125px; font-size: 10px; } .action-grid { grid-template-columns: 1fr; } .action-panel, .do-all-panel, .readiness-heading-row, .recent-entry { align-items: stretch; flex-direction: column; } .action-panel h2 { min-height: 0; } .do-all-panel button { width: 100%; } .readiness-summary { flex-wrap: wrap; } .readiness-overall { margin-left: 0; } .profile-panel { align-items: stretch; flex-direction: column; } .recent-entry button { align-self: flex-start; } }
+@media (max-width: 640px) { .site-header { gap: 14px; padding-top: 25px; } .site-meta { max-width: 125px; font-size: 10px; } .action-grid { grid-template-columns: 1fr; } .action-panel, .do-all-panel, .readiness-heading-row, .recent-entry { align-items: stretch; flex-direction: column; } .action-panel h2 { min-height: 0; } .do-all-panel button { width: 100%; } .readiness-summary { flex-wrap: wrap; } .readiness-overall { margin-left: 0; } .recent-entry button { align-self: flex-start; } }

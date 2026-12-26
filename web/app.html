@@ -46,24 +46,21 @@
     </section>
 
     <section class="panel profile-panel">
-      <label for="profile-select">Profile</label>
-      <select id="profile-select" disabled><option value="">Loading profiles…</option></select>
-      <div id="profile-summary" class="profile-summary" role="status" aria-live="polite">
-        <p class="profile-summary-top"><span>DPI: <strong id="profile-dpi">—</strong></span><span>Pointer: <strong id="profile-pointer">—</strong></span></p>
-        <p>CFG: <strong id="profile-cfg">—</strong></p>
-        <p>Display: <strong id="profile-display">—</strong></p>
-        <p>CS2: <strong id="profile-cs2-display">—</strong></p>
-        <p>Backend version: <strong id="profile-revision">—</strong></p>
+      <div class="profile-picker">
+        <label for="profile-select">Profile</label>
+        <select id="profile-select" disabled><option value="">Loading profiles.</option></select>
       </div>
+      <div id="profile-summary" class="profile-summary" role="status" aria-live="polite">
+        <p class="profile-summary-top"><span>DPI: <strong id="profile-dpi">-</strong></span><span>Pointer: <strong id="profile-pointer">-</strong></span></p>
+        <p>CFG: <strong id="profile-cfg">-</strong></p>
+        <p>Display: <strong id="profile-display">-</strong></p>
+        <p>CS2: <strong id="profile-cs2-display">-</strong></p>
+        <p>Backend version: <strong id="profile-revision">-</strong></p>
+      </div>
+      <button id="do-all-button" class="profile-do-all" type="button" aria-describedby="do-all-description" disabled>Do All</button>
+      <p id="do-all-description" class="profile-do-all-description">Open Steam if needed, wait for its signed-in session, and check the CS2 install. Reuse a verified FACEIT session when possible, or use logFc to verify the configured account. Finish any manual sign-in on this PC before Apply Profile, Game Graphics, and Play + Exec.</p>
     </section>
 
-    <section class="panel do-all-panel" aria-labelledby="do-all-heading">
-      <div>
-        <h2 id="do-all-heading">Do All</h2>
-        <p id="do-all-description">Open Steam if needed, wait for its signed-in session, and check the CS2 install. Reuse a verified FACEIT session when possible, or use logFc to verify the configured account. Finish any manual sign-in on this PC before Apply Profile, Game Graphics, and Play + Exec.</p>
-      </div>
-      <button id="do-all-button" type="button" aria-describedby="do-all-description" disabled>Do All</button>
-    </section>
     <section class="panel do-all-panel" aria-labelledby="logfc-heading">
       <div>
         <h2 id="logfc-heading">logFc</h2>
