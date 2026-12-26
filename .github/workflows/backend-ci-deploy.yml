@@ -40,6 +40,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run backend tests
         run: python -m unittest -v test_backend test_error_reports
+      - name: Run private editor authorization and stale-save tests
+        run: python -m unittest -v test_editor.PrivateEditorTests
       - name: Verify exact vendored editor source
         run: python -B tools/verify_editor_review_source.py --launcher-root launcher-editor-source
       - name: Exercise disposable public editor read adapter

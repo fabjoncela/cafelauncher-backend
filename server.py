@@ -55,6 +55,17 @@ EDITOR_PREVIEW_ENTRY = b"""
       <script type="module" src="/editor-review/editor-preview.mjs"></script>
 """
 
+# The owner editor is deliberately separate from the anonymous Web Runner
+# action session and from the broad launcher sync token. It is disabled unless
+# an operator explicitly configures the private origin, owner token, and
+# feature flag. The browser receives only a short-lived, scoped session cookie;
+# it never receives the sync or publish token.
+EDITOR_SESSION_COOKIE = "CafeLauncherEditorSession"
+EDITOR_SESSION_TTL_SECONDS = 15 * 60
+EDITOR_RECEIPT_TTL_SECONDS = 24 * 60 * 60
+EDITOR_REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{43}\Z")
+EDITOR_MAX_BODY_BYTES = 4 * 1024 * 1024
+
 
 def _editor_preview_review_enabled() -> bool:
     return os.environ.get("CAFE_EDITOR_PREVIEW_REVIEW") == "1"
@@ -315,6 +326,23 @@ def _initialize() -> None:
                 created_utc TEXT NOT NULL,
                 PRIMARY KEY(request_hash, event_id)
             );
+            CREATE TABLE IF NOT EXISTS editor_sessions (
+                session_hash TEXT PRIMARY KEY,
+                csrf_hash TEXT NOT NULL,
+                created_utc TEXT NOT NULL,
+                expires_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS editor_receipts (
+                session_hash TEXT NOT NULL,
+                request_hash TEXT NOT NULL,
+                request_digest TEXT NOT NULL,
+                response_json TEXT NOT NULL,
+                expires_at REAL NOT NULL,
+                created_utc TEXT NOT NULL,
+                PRIMARY KEY(session_hash, request_hash)
+            );
+            CREATE INDEX IF NOT EXISTS ix_editor_receipts_expiry
+                ON editor_receipts(expires_at);
             """
         )
         readiness_columns = {row[1] for row in connection.execute("PRAGMA table_info(runner_readiness_checks)")}
@@ -1444,9 +1472,285 @@ class ApiHandler(BaseHTTPRequestHandler):
             body = body.replace(b"@@APP_UPDATED_UTC@@", _app_page_updated_utc().encode("ascii"))
         self._send_bytes(200, body, content_type, cache_control="no-cache", headers=headers)
 
+    @staticmethod
+    def _editor_origin() -> str | None:
+        configured = os.environ.get("CAFELAUNCHER_EDITOR_ORIGIN", "").strip()
+        if not configured:
+            return None
+        try:
+            parsed = urlsplit(configured)
+            if (
+                parsed.scheme != "https" or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.path not in ("", "/") or parsed.query or parsed.fragment
+            ):
+                return None
+            port = parsed.port
+        except ValueError:
+            return None
+        host = parsed.hostname.lower()
+        authority = host if port in (None, 443) else f"{host}:{port}"
+        return f"https://{authority}"
+
+    def _editor_enabled(self) -> bool:
+        return os.environ.get("CAFELAUNCHER_EDITOR_ENABLED") == "1" and self._editor_origin() is not None
+
+    def _check_editor_origin(self) -> bool:
+        expected = self._editor_origin()
+        if not self._editor_enabled() or expected is None:
+            self._error(404, "editor_unavailable", "The private profile editor is not enabled.")
+            return False
+        origin = self.headers.get("Origin", "").rstrip("/")
+        fetch_site = self.headers.get("Sec-Fetch-Site", "")
+        expected_host = urlsplit(expected).netloc.lower()
+        if origin != expected or self.headers.get("Host", "").lower() != expected_host or (fetch_site and fetch_site != "same-origin"):
+            self._error(403, "cross_origin_request", "Editor requests must come from the private CafeLauncher origin.")
+            return False
+        return True
+
+    @staticmethod
+    def _editor_hash(value: str) -> str:
+        return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _editor_bundle_digest(profile: object, graphics: object, cfg: object) -> str:
+        return hashlib.sha256(_json_bytes({"profile": profile, "graphics": graphics, "cfg": cfg})).hexdigest()
+
+    def _editor_session(self, *, require_csrf: bool) -> str | None:
+        if not self._check_editor_origin():
+            return None
+        try:
+            cookie = SimpleCookie()
+            cookie.load(self.headers.get("Cookie", ""))
+            value = cookie[EDITOR_SESSION_COOKIE].value
+        except (CookieError, KeyError, TypeError, ValueError):
+            self._error(401, "editor_session_required", "Open the private editor and authenticate again.")
+            return None
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", value):
+            self._error(401, "editor_session_invalid", "The editor session is invalid.")
+            return None
+        session_hash = self._editor_hash(value)
+        with _connect() as connection:
+            row = connection.execute(
+                "SELECT session_hash, csrf_hash, expires_at FROM editor_sessions WHERE session_hash = ?",
+                (session_hash,),
+            ).fetchone()
+        if row is None or float(row["expires_at"]) <= time.time():
+            self._error(401, "editor_session_expired", "The private editor session expired. Authenticate again.")
+            return None
+        if require_csrf:
+            csrf = self.headers.get("X-Cafe-Editor-CSRF", "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{43}", csrf) or not hmac.compare_digest(self._editor_hash(csrf), row["csrf_hash"]):
+                self._error(403, "csrf_rejected", "Reload the private editor before retrying.")
+                return None
+        return session_hash
+
+    def _editor_authenticate(self) -> None:
+        if not self._check_editor_origin():
+            return
+        expected = os.environ.get("CAFELAUNCHER_EDITOR_OWNER_TOKEN", "")
+        supplied = self.headers.get("Authorization", "")
+        scheme, _, token = supplied.partition(" ")
+        if len(expected) < 32 or scheme.lower() != "bearer" or not token or not hmac.compare_digest(token, expected):
+            self._error(401, "unauthorized", "The private owner editor requires owner authentication.")
+            return
+        session_value = secrets.token_urlsafe(32)
+        csrf_value = secrets.token_urlsafe(32)
+        now = time.time()
+        with DB_LOCK, _connect() as connection:
+            connection.execute("DELETE FROM editor_sessions WHERE expires_at <= ?", (now,))
+            connection.execute(
+                "INSERT INTO editor_sessions(session_hash, csrf_hash, created_utc, expires_at) VALUES (?, ?, ?, ?)",
+                (self._editor_hash(session_value), self._editor_hash(csrf_value), _utc_now(), now + EDITOR_SESSION_TTL_SECONDS),
+            )
+        self._send_json(
+            200,
+            {"csrfToken": csrf_value, "expiresInSeconds": EDITOR_SESSION_TTL_SECONDS, "schema": viewer_schema()},
+            headers={
+                "Set-Cookie": f"{EDITOR_SESSION_COOKIE}={session_value}; Path=/v1/editor; Max-Age={EDITOR_SESSION_TTL_SECONDS}; Secure; HttpOnly; SameSite=Strict",
+                "Vary": "Origin",
+            },
+        )
+
+    def _editor_current(self, profile_name: str) -> dict[str, object] | None:
+        row = self._revision_row(profile_name)
+        if row is None:
+            self._error(404, "not_found", "Profile has not been published.")
+            return None
+        profile = json.loads(row["profile_json"])
+        graphics = json.loads(row["graphics_json"])
+        cfg = row["cfg_text"]
+        return {
+            "profile": profile,
+            "graphics": graphics,
+            "cfg": cfg,
+            "revision": row["revision"],
+            "createdUtc": row["created_utc"],
+            "baseDigest": self._editor_bundle_digest(profile, graphics, cfg),
+        }
+
+    def _editor_save(self, profile_name: str) -> None:
+        session_hash = self._editor_session(require_csrf=True)
+        if session_hash is None:
+            return
+        if not PROFILE_NAME.fullmatch(profile_name):
+            self._error(400, "invalid_profile_name", "Profile name is invalid.")
+            return
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            self._error(415, "unsupported_media_type", "Editor saves must use application/json.")
+            return
+        payload = self._json_body(EDITOR_MAX_BODY_BYTES)
+        if not isinstance(payload, dict):
+            self._error(400, "invalid_editor_save", "Editor save body must be a JSON object.")
+            return
+        if set(payload) != {"requestId", "expectedRevision", "baseDigest", "profile", "graphics", "cfg"}:
+            self._error(400, "invalid_editor_save", "Editor save contains unsupported or missing fields.")
+            return
+        request_id = payload["requestId"]
+        expected_revision = payload["expectedRevision"]
+        base_digest = payload["baseDigest"]
+        if not isinstance(request_id, str) or not EDITOR_REQUEST_ID.fullmatch(request_id):
+            self._error(400, "invalid_request_id", "requestId must be a random 43-character value.")
+            return
+        if type(expected_revision) is not int or expected_revision < 0:
+            self._error(400, "invalid_revision", "expectedRevision must be a non-negative integer.")
+            return
+        if not isinstance(base_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", base_digest):
+            self._error(400, "invalid_base_digest", "baseDigest must be a SHA-256 digest.")
+            return
+        request_digest = self._editor_hash(_json_bytes(payload).decode("utf-8"))
+        request_hash = self._editor_hash(request_id)
+        with DB_LOCK, _connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            receipt = connection.execute(
+                "SELECT request_digest, response_json, expires_at FROM editor_receipts WHERE session_hash = ? AND request_hash = ?",
+                (session_hash, request_hash),
+            ).fetchone()
+            if receipt is not None:
+                if float(receipt["expires_at"]) <= time.time() or receipt["request_digest"] != request_digest:
+                    connection.rollback()
+                    self._error(409, "request_reuse_conflict", "That request id was already used for a different save.")
+                    return
+                connection.commit()
+                self._send_json(200, json.loads(receipt["response_json"]), headers={"Idempotent-Replay": "true"})
+                return
+            row = connection.execute(
+                "SELECT revision, created_utc, profile_json, graphics_json, cfg_text FROM profile_revisions "
+                "WHERE profile_name = ? ORDER BY revision DESC LIMIT 1", (profile_name,),
+            ).fetchone()
+            current = row["revision"] if row is not None else 0
+            if row is None:
+                connection.rollback()
+                self._error(404, "not_found", "Profile has not been published.")
+                return
+            current_digest = self._editor_bundle_digest(json.loads(row["profile_json"]), json.loads(row["graphics_json"]), row["cfg_text"])
+            if current != expected_revision or not hmac.compare_digest(current_digest, base_digest):
+                connection.rollback()
+                self._send_json(409, {"error": "revision_conflict", "message": "Profile changed since this editor loaded it.", "currentRevision": current, "currentDigest": current_digest})
+                return
+            try:
+                profile = normalize_profile(profile_name, payload["profile"], allow_legacy_cfg_url=False)
+                graphics = normalize_graphics(profile_name, payload["graphics"], profile)
+                cfg = validate_cfg(payload["cfg"], max_bytes=MAX_CFG_BYTES)
+                profile_json = _json_bytes(profile).decode("utf-8")
+                graphics_json = _json_bytes(graphics).decode("utf-8")
+            except (ValueError, TypeError, RecursionError) as error:
+                connection.rollback()
+                self._error(422, "invalid_editor_save", str(error))
+                return
+            unchanged = row["profile_json"] == profile_json and row["graphics_json"] == graphics_json and row["cfg_text"] == cfg
+            created_utc = row["created_utc"] if unchanged else _utc_now()
+            new_revision = current
+            if not unchanged:
+                if current >= (1 << 63) - 1:
+                    connection.rollback()
+                    self._error(409, "revision_exhausted", "Profile revision capacity is exhausted.")
+                    return
+                new_revision = current + 1
+                connection.execute(
+                    "INSERT INTO profile_revisions(profile_name, revision, created_utc, profile_json, graphics_json, cfg_text) VALUES (?, ?, ?, ?, ?, ?)",
+                    (profile_name, new_revision, created_utc, profile_json, graphics_json, cfg),
+                )
+                _mark_github_mirror_dirty(connection)
+            response = {"profile": profile_name, "revision": new_revision, "createdUtc": created_utc, "unchanged": unchanged, "baseDigest": self._editor_bundle_digest(profile, graphics, cfg)}
+            connection.execute(
+                "INSERT INTO editor_receipts(session_hash, request_hash, request_digest, response_json, expires_at, created_utc) VALUES (?, ?, ?, ?, ?, ?)",
+                (session_hash, request_hash, request_digest, _json_bytes(response).decode("utf-8"), time.time() + EDITOR_RECEIPT_TTL_SECONDS, _utc_now()),
+            )
+            connection.commit()
+        self._send_json(200, response)
+
     def do_GET(self) -> None:
         parsed = urlsplit(self.path)
         parts = [unquote(part) for part in parsed.path.strip("/").split("/") if part]
+
+        if parts == ["editor"]:
+            if not self._editor_enabled():
+                self._error(404, "editor_unavailable", "The private profile editor is not enabled.")
+                return
+            try:
+                body = (Path(__file__).resolve().parent / "web" / "editor.html").read_bytes()
+            except OSError:
+                self._error(503, "editor_unavailable", "The private profile editor is unavailable.")
+                return
+            self._send_bytes(200, body, "text/html; charset=utf-8", cache_control="no-store", headers={
+                "Content-Security-Policy": "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+                "Referrer-Policy": "no-referrer",
+            })
+            return
+        if len(parts) == 2 and parts[0] == "editor" and parts[1] in {"editor.js", "editor.css"}:
+            if not self._editor_enabled():
+                self._error(404, "editor_unavailable", "The private profile editor is not enabled.")
+                return
+            try:
+                body = (Path(__file__).resolve().parent / "web" / parts[1]).read_bytes()
+            except OSError:
+                self._error(503, "editor_unavailable", "The private profile editor asset is unavailable.")
+                return
+            self._send_bytes(200, body, "text/javascript; charset=utf-8" if parts[1].endswith("js") else "text/css; charset=utf-8", cache_control="no-store", headers={"Referrer-Policy": "no-referrer"})
+            return
+        if parts == ["v1", "editor", "session"]:
+            if self._editor_session(require_csrf=False) is not None:
+                self._send_json(200, {"authenticated": True}, cache_control="no-store")
+            return
+        if len(parts) == 4 and parts[:2] == ["v1", "editor"] and parts[2] == "profiles":
+            if self._editor_session(require_csrf=False) is None:
+                return
+            profile_name = parts[3]
+            if not PROFILE_NAME.fullmatch(profile_name):
+                self._error(400, "invalid_profile_name", "Profile name is invalid.")
+                return
+            current = self._editor_current(profile_name)
+            if current is not None:
+                self._send_json(200, current, cache_control="no-store")
+            return
+        if len(parts) == 5 and parts[:2] == ["v1", "editor"] and parts[2] == "profiles" and parts[4] == "history":
+            if self._editor_session(require_csrf=False) is None:
+                return
+            profile_name = parts[3]
+            if not PROFILE_NAME.fullmatch(profile_name):
+                self._error(400, "invalid_profile_name", "Profile name is invalid.")
+                return
+            with _connect() as connection:
+                rows = connection.execute("SELECT revision, created_utc FROM profile_revisions WHERE profile_name = ? ORDER BY revision DESC LIMIT 50", (profile_name,)).fetchall()
+            self._send_json(200, {"profile": profile_name, "revisions": [{"revision": row["revision"], "createdUtc": row["created_utc"]} for row in rows]}, cache_control="no-store")
+            return
+        if len(parts) == 6 and parts[:2] == ["v1", "editor"] and parts[2] == "profiles" and parts[4] == "history":
+            if self._editor_session(require_csrf=False) is None:
+                return
+            profile_name = parts[3]
+            try:
+                revision = int(parts[5])
+            except ValueError:
+                self._error(400, "invalid_revision", "Revision must be a positive integer.")
+                return
+            row = self._revision_row(profile_name, revision)
+            if row is None:
+                self._error(404, "revision_not_found", "Profile revision was not found.")
+                return
+            self._send_json(200, {"profile": json.loads(row["profile_json"]), "graphics": json.loads(row["graphics_json"]), "cfg": row["cfg_text"], "revision": row["revision"], "createdUtc": row["created_utc"]}, cache_control="no-store")
+            return
 
         if parsed.path == "/v1/actions/readiness/status" and not parsed.query:
             self._get_runner_readiness()
@@ -1932,6 +2236,9 @@ class ApiHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlsplit(self.path)
         parts = [unquote(part) for part in parsed.path.strip("/").split("/") if part]
+        if parts == ["v1", "editor", "session"]:
+            self._editor_authenticate()
+            return
         if parsed.path == "/v1/error-reports" and not parsed.query:
             self._post_error_report()
             return
@@ -1982,6 +2289,10 @@ class ApiHandler(BaseHTTPRequestHandler):
     def do_PUT(self) -> None:
         parsed = urlsplit(self.path)
         parts = [unquote(part) for part in parsed.path.strip("/").split("/") if part]
+
+        if len(parts) == 5 and parts[:2] == ["v1", "editor"] and parts[2] == "profiles" and parts[4] == "save":
+            self._editor_save(parts[3])
+            return
 
         if len(parts) == 4 and parts[:2] == ["v1", "profiles"] and parts[3] == "sync":
             self._put_profile_sync(parts[2])

@@ -40,6 +40,32 @@ http://127.0.0.1:8090/v1/health
 
 The server requires two different tokens at startup: one for profile sync and one for artifact publishing. Each must be at least 32 characters; there are no default development tokens. Public read routes do not require a bearer token. Sync and publishing routes require the matching bearer token.
 
+## Private owner editor (review branch)
+
+The owner-only profile/CS2 editor is a separate, default-off surface at
+`/editor`. It is enabled only when `CAFELAUNCHER_EDITOR_ENABLED=1`,
+`CAFELAUNCHER_EDITOR_ORIGIN` is an exact HTTPS origin, and the separate
+`CAFELAUNCHER_EDITOR_OWNER_TOKEN` is configured. The token is accepted only by
+`POST /v1/editor/session`; subsequent calls use a short-lived Secure,
+HttpOnly, SameSite=Strict editor cookie and `X-Cafe-Editor-CSRF`. The editor
+checks both exact Origin and Host and rejects cross-site Fetch Metadata.
+
+Editor saves use the existing `validation.py` normalizers and append to the
+existing `profile_revisions` table. Each request supplies the expected revision
+and SHA-256 digest of the loaded profile/graphics/CFG bundle. A stale revision
+or digest returns 409 without writing. A request ID is one-use per editor
+session; replay returns the exact committed receipt and never appends again.
+CFG is preserved as opaque validated text, and the browser receives no FACEIT
+or other login credentials, sync token, publish token, Steam account ID, local
+path, or arbitrary command input. History restore only stages a draft. Apply
+buttons create the existing explicit Web Runner action tickets; they do not
+perform a remote apply or duplicate Windows graphics logic.
+
+Do not enable this route on the public service. It requires a separately
+authenticated private HTTPS/Tailscale deployment and owner approval. The
+public anonymous profile reads, public action sessions, sync endpoint, Home
+Remote routes, and runner release path remain separate.
+
 ## API contract
 
 ### Public reads

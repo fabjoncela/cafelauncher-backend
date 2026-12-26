@@ -1,0 +1,11 @@
+{
+  "contractVersion": 1,
+  "sourceOfTruth": "cafelauncher-backend.validation",
+  "snapshot": {"read": ["GET /v1/viewer-schema", "GET /v1/editor/profiles/{profile}", "GET /v1/editor/profiles/{profile}/history"], "fallbackIsReadOnly": true},
+  "editableProfileFields": ["PointerSpeed", "LogitechDPI", "DisableAcceleration", "ApplyNvidia", "Width", "Height", "RefreshHz", "Vibrance", "Hue", "ScalingMode", "VoicePushToTalkKey", "LaunchApps", "LaunchWebsiteEnabled"],
+  "editableGraphicsFields": ["DisplayPolicy", "RefreshPolicy", "ScalingMode", "Settings.Width", "Settings.Height", "Settings.RefreshHz", "Settings.AspectRatioMode", "Settings.Fullscreen", "Settings.MSAASamples", "Settings.ShadowQuality", "Settings.DynamicShadows", "Settings.TextureDetail", "Settings.ShaderQuality", "Settings.ParticleDetail", "Settings.AmbientOcclusion", "Settings.HDRDetail", "Settings.NvidiaReflex", "Settings.TextureFiltering", "Settings.FSRDetail", "Settings.VSync", "Settings.CMAA"],
+  "opaquePreservedFields": ["cfg"],
+  "forbiddenBrowserInputs": ["credentials", "syncToken", "publishToken", "arbitraryCfgCommands", "localPaths", "steamAccountId"],
+  "save": {"authority": "private-owner-editor-session", "method": "PUT", "path": "/v1/editor/profiles/{profile}/save", "required": ["requestId", "expectedRevision", "baseDigest", "profile", "graphics", "cfg"], "conflict": "409 revision_conflict; reload before retrying", "receipt": "requestId is one-use per editor session and replay returns the exact committed response", "appendOnly": true},
+  "apply": {"profile": "apply-profile", "graphics": "apply-graphics", "authority": "existing Web Runner action ticket; explicit confirmation; local Windows gates remain authoritative"}
+}
