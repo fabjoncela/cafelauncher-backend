@@ -262,3 +262,17 @@ existing safe warmup option. Responding is not an independent cryptographic
 attestation of the executable or proof that Steam/CS2 is ready; actions retain
 all existing checks. No raw identifiers, paths, credentials, device details, or
 result logs are added. No new action tickets, execution, or update behavior.
+
+
+**Optional first-ever automatic check, not implemented or enabled:** after the
+compatible native check-only handler is independently released and accepted,
+the owner could separately choose a single background attempt on an unknown
+Windows browser tab after first paint. That would use only the new separate
+scheme and existing short-lived one-use challenge, never the legacy action
+handler, no automatic retry, and no connected claim unless the fresh
+acknowledgement arrives. A browser may legitimately ask to open an external
+application or report no registered handler; a site cannot suppress or safely
+detect that prompt. Keep the present conservative behavior by default. The
+owner must decide whether first-visit convenience is worth the possibility of
+an external-protocol prompt on an old/uninstalled PC. No browser policy change,
+background service, local network listener, or broader permission is proposed.
