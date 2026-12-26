@@ -76,7 +76,7 @@ assert.match(html,/Deep Freeze/);
 assert.match(html,/id="runner-setup-help" open/);
 assert.match(html,/role="status" aria-live="polite">Runner connection not confirmed/);
 assert.match(css,/min-width: 1000px.*position: sticky/);
-assert.match(css,/max-width: 999px.*grid-row: 2/);
+assert.match(css,/max-width: 999px[\s\S]*?main \{ grid-column: 1; grid-row: 3/);
 assert.match(css,/\.install-panel \.runner-status \{[^}]*color: var\(--red\)/);
 assert.match(css,/\.install-panel summary:focus-visible/);
 assert.match(source,/expireRunnerSetupEvidence\(\); \}, 1000\)/);
