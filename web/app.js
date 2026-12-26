@@ -558,6 +558,7 @@ function updateReadinessFromPcCheck(state) {
 // A server-stamped runner event, not a download click or protocol launch, proves contact.
 const RUNNER_SETUP_FRESH_MS = 120000;
 let runnerSetupFreshUntil = 0;
+let runnerSetupEvidenceGeneration = 0;
 function renderRunnerSetup(kind, message) {
   const card = document.querySelector("#runner-setup-card");
   const status = document.querySelector("#runner-status");
@@ -573,12 +574,22 @@ function renderRunnerSetup(kind, message) {
   }
   status.dataset.state = kind;
   if (status.textContent !== message) status.textContent = message;
+  if (kind === "update") {
+    if (document.querySelector("#readiness-runner")) setReadiness("readiness-runner", "Update required", "warning");
+    const overall = document.querySelector("#readiness-overall");
+    if (overall?.textContent === "Runner connected") setReadinessOverall("Not checked");
+  }
 }
 function clearRunnerSetupEvidence(message = "Runner connection not confirmed.") {
+  ++runnerSetupEvidenceGeneration;
   runnerSetupFreshUntil = 0;
   renderRunnerSetup("unknown", message);
+  if (document.querySelector("#readiness-runner")) setReadiness("readiness-runner", "Connection not confirmed");
+  const overall = document.querySelector("#readiness-overall");
+  if (overall?.textContent === "Runner connected") setReadinessOverall("Not checked");
 }
 function updateRunnerSetupFromResponse(state, requestId, serverDate, observedAt = performance.now()) {
+  ++runnerSetupEvidenceGeneration;
   const version = state?.runnerVersion;
   const events = Array.isArray(state?.events) ? state.events : [];
   const lastEvent = events[events.length - 1];
@@ -610,6 +621,7 @@ function expireRunnerSetupEvidence(now = performance.now()) {
   }
 }
 function updateReadinessFromRunner(state) {
+  if (document.querySelector("#runner-setup-card").dataset.state !== "ready") return;
   if (typeof state.runnerVersion !== "string" || !state.runnerVersion) return;
   setReadiness("readiness-runner", `Connected · v${state.runnerVersion}`, "ready");
   if (document.querySelector("#readiness-overall").dataset.state === "unknown") {
@@ -667,7 +679,7 @@ async function initialize() {
     profileSelect.disabled = false;
     await refreshSelectedProfileSummary();
     setActionsDisabled(false);
-    setServiceStatus("Ready on this PC. Select an action to continue.", "ready");
+    setServiceStatus("Dashboard ready. Select an action to continue.", "ready");
     const pendingRequest = getPendingRequest();
     if (pendingRequest && /^[A-Za-z0-9_-]{43}$/.test(pendingRequest)) {
       activeRequest = true;
@@ -694,23 +706,79 @@ function newRequestId() {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
+// Browser protocol launch cannot prove that a Windows handler opened. The
+// installed warmup URI does not send a session-bound acknowledgement. Never
+// treat it, storage, browser focus, or the backend page health as Runner contact.
+function isWindowsRunnerBrowser() {
+  const platform = navigator.userAgentData?.platform || navigator.platform || "";
+  return typeof platform === "string" && /^(?:Windows|Win32|Win64)$/i.test(platform);
+}
+async function checkRecentRunnerOnPageOpen() {
+  if (activeRequest || getPendingRequest() || runnerSetupFreshUntil > performance.now()) return;
+  const generation = ++runnerSetupEvidenceGeneration;
+  const current = () => generation === runnerSetupEvidenceGeneration && !activeRequest && !getPendingRequest();
+  if (!isWindowsRunnerBrowser()) {
+    clearRunnerSetupEvidence("Runner connection not confirmed on this browser. Windows is required.");
+    return;
+  }
+  renderRunnerSetup("checking", "Checking recent Runner connection...");
+  const entry = loadRecentActions()[0];
+  if (!entry || !/^[A-Za-z0-9_-]{43}(?![\s\S])/.test(entry.requestId)) {
+    if (current()) clearRunnerSetupEvidence("Runner connection not confirmed. Run an action to check.");
+    return;
+  }
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(`/v1/actions/${encodeURIComponent(entry.requestId)}`, {
+      method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
+    });
+    const observedAt = performance.now();
+    const state = response.ok ? await response.json() : null;
+    if (!current()) return;
+    if (controller.signal.aborted || !state || state.action !== entry.action || state.state !== entry.state ||
+        !(state.profile === entry.profile || (state.profile === null && entry.profile === ""))) {
+      clearRunnerSetupEvidence();
+      return;
+    }
+    updateRunnerSetupFromResponse(state, entry.requestId, response.headers.get("Date"), observedAt);
+    updateReadinessFromRunner(state);
+  } catch {
+    if (current()) clearRunnerSetupEvidence();
+  } finally {
+    clearTimeout(deadline);
+  }
+}
 function requestRunnerWarmupOnPageOpen() {
+  if (!isWindowsRunnerBrowser() || activeRequest || getPendingRequest()) return false;
   const storageKey = "cafelauncher-runner-warmup-at";
   const now = Date.now();
   try {
     const previous = Number(localStorage.getItem(storageKey));
-    if (Number.isFinite(previous) && now - previous >= 0 && now - previous < 4 * 60 * 60 * 1000) return;
+    if (Number.isFinite(previous) && now - previous >= 0 && now - previous < 4 * 60 * 60 * 1000) return false;
     localStorage.setItem(storageKey, String(now));
   } catch {
     try {
-      if (sessionStorage.getItem(storageKey)) return;
+      if (sessionStorage.getItem(storageKey)) return false;
       sessionStorage.setItem(storageKey, "1");
     } catch { /* A tab can still try the protocol once when browser storage is disabled. */ }
   }
-  setServiceStatus("Asking CafeLauncher to prepare in the background. If your browser asks, allow it; actions remain available.", "notice");
-  window.location.href = "cafelauncher://v1/warmup";
+  try {
+    window.location.href = "cafelauncher://v1/warmup";
+    return true;
+  } catch { return false; }
 }
-
+function scheduleInitialRunnerCheck() {
+  // Give the page an initial paint first; neither status lookup nor the
+  // existing warmup URI is awaited by initialization or profile rendering.
+  const check = () => window.setTimeout(() => {
+    if (activeRequest || getPendingRequest()) return;
+    void checkRecentRunnerOnPageOpen();
+    requestRunnerWarmupOnPageOpen();
+  }, 0);
+  if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(check);
+  else check();
+}
 function setActionsDisabled(disabled) {
   for (const button of actionButtons) button.disabled = disabled;
   for (const button of document.querySelectorAll("#recent-list .recent-retry")) button.disabled = disabled;
@@ -1127,6 +1195,4 @@ document.querySelector("#clear-recent-button").addEventListener("click", () => {
 });
 renderRecentActions();
 window.setInterval(() => { updateLiveActionTimer(latestActionState); expireRunnerSetupEvidence(); }, 1000);
-initialize().then(() => {
-  if (!getPendingRequest()) requestRunnerWarmupOnPageOpen();
-});
+initialize().then(scheduleInitialRunnerCheck);

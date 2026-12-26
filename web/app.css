@@ -33,6 +33,7 @@ h2 { margin: 0 0 8px; font-size: 21px; }
 .status-link { color: var(--accent); }
 .install-panel .runner-status { margin: 0; color: var(--red); font-weight: 700; overflow-wrap: anywhere; }
 .install-panel .runner-status[data-state="ready"] { color: var(--green); }
+.install-panel .runner-status[data-state="checking"] { color: var(--muted); }
 .site-version { color: var(--text); font-weight: 700; }
 .site-updated time { display: block; }
 .dashboard-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 280px); align-items: start; gap: 18px; padding-bottom: 56px; }
