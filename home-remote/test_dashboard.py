@@ -1068,6 +1068,29 @@ class HTTPTests(unittest.TestCase):
         self.assertIn("could not confirm the outcome", activity)
         self.assertEqual(self.center_action("resume-agent", "s" * 32, scope), 400)
 
+    def test_center_lists_exact_local_opt_in_steps_without_granting_permissions(self):
+        token = self.paired_token()
+        center = {"versions": {"controller": "2026.12.26.2"}, "updates": {},
+                  "starter_version": None, "allowed": [], "receipt": None}
+        self.assertEqual(self.device("/device/v2/poll", {"ready": True, "allowed": [], "center": center}, token)[0], 200)
+        page = self.center_page()
+        guide = re.search(r'<section class="card" aria-label="One-time Windows setup"[^>]*>.*?</section>',
+                          page, re.DOTALL)[0]
+        for checkbox in ("Pause Home Agent from Control Center", "Resume Home Agent from Control Center",
+                         "Restart Home Agent from Control Center", "Check for updates from Control Center"):
+            self.assertIn(checkbox, guide)
+        self.assertIn("right-click Cafe Home Agent in the tray, choose Settings", guide)
+        self.assertIn("Save allowed actions", guide)
+        self.assertIn("separately needs an enabled, connected Managed Starter", guide)
+        self.assertIn("cannot grant Windows permissions", guide)
+        self.assertNotIn("<form", guide)
+        scope = re.search(r'name="scope" value="([a-f0-9]{64})"', page)[1]
+        self.assertEqual(self.center_action("restart-agent", "z" * 32, scope), 400)
+        self.assertIsNone(json.loads(self.device("/device/v2/poll", {"ready": True, "allowed": [], "center": center}, token)[1])["job"])
+        confirm = self.http("GET", "/?view=center&confirm=legacy-starter",
+                            headers={"Tailscale-User-Login": self.server.owner, "Host": "home.test.ts.net"})[1]
+        self.assertNotIn('id="center-windows-guide"', confirm)
+
     def test_center_disabled_controls_explain_actual_gate_without_claiming_permission(self):
         token = self.paired_token()
         route = "/device/v2/poll"

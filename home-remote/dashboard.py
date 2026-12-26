@@ -2450,6 +2450,19 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
             controls.append(control_form("center-action", label, value=key, inactive=inactive,
                                          reason=reason, scope=scope))
         registration = remote.starter_registration()
+        windows_guide = (
+            '<section class="card" aria-label="One-time Windows setup" id="center-windows-guide">'
+            '<h3>One-time Windows setup</h3>'
+            '<p>On your PC, right-click Cafe Home Agent in the tray, choose Settings, and tick only the '
+            'remote actions you want to allow:</p>'
+            '<ul><li>Pause Home Agent from Control Center</li>'
+            '<li>Resume Home Agent from Control Center</li>'
+            '<li>Restart Home Agent from Control Center</li>'
+            '<li>Check for updates from Control Center</li></ul>'
+            '<p>Press <strong>Save allowed actions</strong>. Keep Windows unlocked and close CS2 before using '
+            'these controls. Start Home Agent separately needs an enabled, connected Managed Starter. '
+            'This dashboard cannot grant Windows permissions.</p></section>'
+        ) if not confirm else ""
         legacy_action = ""
         if confirm == "legacy-starter":
             controls = []  # distinct destructive confirmation, never another remote action
@@ -2481,6 +2494,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
                 f'{legacy_action}'
                 f'<div class="actions">{"".join(controls)}</div>'
                 f'<p role="status">{esc(remote.center_start_status())}</p>'
+                f'{windows_guide}'
                 '<p class="muted">Controls need Windows permission and an idle, unlocked PC with CS2 closed. '
                 'See Activity for results.</p>'
                 '</section>')
