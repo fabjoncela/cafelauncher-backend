@@ -1238,6 +1238,11 @@ class HTTPTests(unittest.TestCase):
             ({**body, "allowed": [secret]}, "application/json", False, "poll_allowed_value"),
             ({**body, "allowed": ["open-steam", "open-steam"]}, "application/json", False, "poll_allowed_duplicate"),
             ({**body, "center": {**center, "updates": {"cafe": secret}}}, "application/json", False, "updates_value"),
+            # Actual native cross-runspace absence regression serialized the
+            # optional Starter version as {} instead of JSON null.
+            ({**body, "center": {**center, "updates": {"cafe": "no_candidate", "agent": "no_candidate"},
+                                 "starter_version": {}, "receipt": {"id": job, "result": "center_checked"}}},
+             "application/json", False, "starter_version_unexpected"),
             ({**body, "center": {**center, "receipt": {"id": job, "result": secret}}}, "application/json", False, "receipt_result"),
         ]
         with patch("dashboard.logging.warning") as warning:
