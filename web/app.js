@@ -186,10 +186,40 @@ function formatCs2Resolution(graphics) {
   return "Unavailable";
 }
 
+// Only the selected canonical profile name is persisted; never the revision,
+// credentials, action state or a user-controlled style value.
+const PROFILE_PREFERENCE_KEY = "cafelauncher-selected-profile";
+const CANONICAL_PROFILE_NAMES = new Set(["FabMode","ArliMode","BrileMode","ArmlMode","OliMode","Provmode"]);
+function listedProfile(name) {
+  return typeof name === "string" && [...profileSelect.options].some(option => option.value === name);
+}
+function updateProfileAccent() {
+  const name = profileSelect.value;
+  if (CANONICAL_PROFILE_NAMES.has(name) && listedProfile(name)) profileSelect.dataset.profileColor = name;
+  else delete profileSelect.dataset.profileColor;
+}
+function restoreSelectedProfile() {
+  try {
+    const name = localStorage.getItem(PROFILE_PREFERENCE_KEY);
+    if (CANONICAL_PROFILE_NAMES.has(name) && listedProfile(name)) profileSelect.value = name;
+  } catch { /* Browser storage may be unavailable; retain the default. */ }
+  updateProfileAccent();
+}
+function rememberSelectedProfile() {
+  const name = profileSelect.value;
+  updateProfileAccent();
+  if (!CANONICAL_PROFILE_NAMES.has(name) || !listedProfile(name)) return;
+  try { localStorage.setItem(PROFILE_PREFERENCE_KEY, name); }
+  catch { /* Selection remains usable without persistence. */ }
+}
 async function refreshSelectedProfileSummary() {
   const profileName = profileSelect.value;
   const requestNumber = ++profileSummaryRequest;
-  if (!profileName) return;
+  selectedProfileRevision = null;
+  if (!profileName) {
+    for (const element of [profileDpi, profilePointer, profileCfg, profileDisplay, profileCs2Display, profileRevisionDisplay]) element.textContent = "Unavailable";
+    return;
+  }
   profileDpi.textContent = "Loading…";
   profilePointer.textContent = "Loading…";
   profileCfg.textContent = profileCfgFiles.get(profileName) || "Unavailable";
@@ -203,7 +233,7 @@ async function refreshSelectedProfileSummary() {
     }));
     if (requestNumber !== profileSummaryRequest || profileSelect.value !== profileName) return;
     const profile = bundle.profile;
-    selectedProfileRevision = Number.isInteger(bundle.revision) && bundle.revision > 0 ? bundle.revision : null;
+    selectedProfileRevision = Number.isSafeInteger(bundle.revision) && bundle.revision > 0 ? bundle.revision : null;
     profileRevisionDisplay.textContent = selectedProfileRevision === null ? "Unavailable" : String(selectedProfileRevision);
     profileDpi.textContent = Number.isInteger(profile.LogitechDPI) ? String(profile.LogitechDPI) : "Unavailable";
     profilePointer.textContent = formatPointerSpeedLevel(profile.PointerSpeed);
@@ -445,10 +475,12 @@ async function initialize() {
       const option = document.createElement("option");
       option.value = profile.name;
       option.textContent = profile.name;
+      if (CANONICAL_PROFILE_NAMES.has(profile.name)) option.dataset.profileColor = profile.name;
       profileSelect.append(option);
       if (typeof profile.name === "string" && typeof profile.cfg === "string") profileCfgFiles.set(profile.name, profile.cfg);
     }
     if (!profileSelect.options.length) throw new Error("No CafeLauncher profiles are available.");
+    restoreSelectedProfile();
     profileSelect.disabled = false;
     await refreshSelectedProfileSummary();
     setActionsDisabled(false);
@@ -529,7 +561,7 @@ function confirmAction(action, profile) {
 
 document.querySelector("#confirm-cancel").addEventListener("click", () => confirmDialog.close("cancel"));
 document.querySelector("#confirm-accept").addEventListener("click", () => confirmDialog.close("confirm"));
-profileSelect.addEventListener("change", refreshSelectedProfileSummary);
+profileSelect.addEventListener("change", () => { rememberSelectedProfile(); void refreshSelectedProfileSummary(); });
 
 function renderResult(state) {
   latestActionState = state;
@@ -802,6 +834,25 @@ async function startAction(action, profile = null) {
   activeRequest = true;
   setActionsDisabled(true);
   profileSelect.disabled = true;
+  // An explicitly chosen recent-action Retry may reference a different
+  // profile. Select it and obtain a fresh revision before any action ticket.
+  // A slow/failed profile refresh never reuses the previous profile revision.
+  if (profile !== null) {
+    if (listedProfile(profile) && profileSelect.value !== profile) {
+      profileSelect.value = profile;
+      rememberSelectedProfile();
+      await refreshSelectedProfileSummary();
+    } else if (listedProfile(profile) && !Number.isSafeInteger(selectedProfileRevision)) {
+      await refreshSelectedProfileSummary();
+    }
+    if (!listedProfile(profile) || profileSelect.value !== profile || !Number.isSafeInteger(selectedProfileRevision) || selectedProfileRevision < 1) {
+      activeRequest = false;
+      setActionsDisabled(false);
+      profileSelect.disabled = false;
+      setServiceStatus("The selected profile revision is unavailable. Refresh and try again.", "error");
+      return;
+    }
+  }
   // Apply Profile is a one-click action, matching the local CafeLauncher dashboard.
   // Its profile routine already applies settings and launches configured apps.
   if (action !== "detect-pc" && action !== "apply-profile" && action !== "logfc" && action !== "rdyrepeek") {
@@ -847,7 +898,7 @@ async function startAction(action, profile = null) {
           revisionRefreshAttempted = true;
           setServiceStatus("The selected profile changed. Refreshing it before starting the action…", "notice");
           await refreshSelectedProfileSummary();
-          if (!Number.isInteger(selectedProfileRevision) || selectedProfileRevision < 1) throw new Error("The latest profile could not be loaded. Try again when the connection is available.");
+          if (!Number.isSafeInteger(selectedProfileRevision) || selectedProfileRevision < 1) throw new Error("The latest profile could not be loaded. Try again when the connection is available.");
           continue;
         }
         if (error.status && error.status < 500) {

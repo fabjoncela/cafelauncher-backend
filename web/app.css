@@ -96,6 +96,16 @@ main { grid-column: 1; grid-row: 1; min-width: 0; display: grid; gap: 14px; }
 .profile-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
 label { font-weight: 650; }
 select { min-width: 150px; border: 1px solid var(--border); border-radius: 7px; background: var(--raised); color: var(--text); padding: 10px; }
+/* Fixed profile-name colors, matching the desktop hue families with lighter
+   text for the dark control. Names remain visible and forced colors override. */
+#profile-select option { background: var(--raised); color: var(--text); }
+#profile-select[data-profile-color="FabMode"], #profile-select option[data-profile-color="FabMode"] { color: #9bc6ff; }
+#profile-select[data-profile-color="ArliMode"], #profile-select option[data-profile-color="ArliMode"] { color: #8ee3af; }
+#profile-select[data-profile-color="BrileMode"], #profile-select option[data-profile-color="BrileMode"] { color: #d3aff9; }
+#profile-select[data-profile-color="ArmlMode"], #profile-select option[data-profile-color="ArmlMode"] { color: #ffd09c; }
+#profile-select[data-profile-color="OliMode"], #profile-select option[data-profile-color="OliMode"] { color: #84e7ed; }
+#profile-select[data-profile-color="Provmode"], #profile-select option[data-profile-color="Provmode"] { color: #f5b6d0; }
+@media (forced-colors: active) { #profile-select[data-profile-color], #profile-select option[data-profile-color] { color: CanvasText; background: Canvas; } }
 .profile-summary { flex: 1 1 300px; min-width: 0; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; background: #101925; }
 .profile-summary p { margin: 0; color: var(--text); font-size: 14px; line-height: 1.4; }
 .profile-summary p + p { margin-top: 2px; }

@@ -35,6 +35,8 @@ jobs:
         run: python -m unittest -v test_backend test_error_reports
       - name: Test public setup card connection evidence
         run: node tools/test_runner_setup_card.mjs
+      - name: Test public selected profile preference
+        run: node tools/test_profile_preference.mjs
       - name: Run private Home Remote tests
         run: python -m unittest discover -s home-remote -v
       - name: Check viewer and launcher schema parity
