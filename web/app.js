@@ -341,12 +341,64 @@ function updateReadinessFromPcCheck(state) {
   document.querySelector("#readiness-note").textContent = "This read-only check does not apply settings. Each action runs its own required checks, and CafeLauncher checks for runner updates when it starts.";
 }
 
+// Setup-card connection evidence only. Existing action/readiness admission is unchanged.
+// A server-stamped runner event, not a download click or protocol launch, proves contact.
+const RUNNER_SETUP_FRESH_MS = 120000;
+let runnerSetupFreshUntil = 0;
+function renderRunnerSetup(kind, message) {
+  const card = document.querySelector("#runner-setup-card");
+  const status = document.querySelector("#runner-status");
+  const help = document.querySelector("#runner-setup-help");
+  if (card.dataset.state !== kind) {
+    // Don't hide a focused link/summary. Let the user finish reading help.
+    if (kind === "ready") {
+      if (!help.contains(document.activeElement)) help.open = false;
+    } else {
+      help.open = true;
+    }
+    card.dataset.state = kind;
+  }
+  status.dataset.state = kind;
+  if (status.textContent !== message) status.textContent = message;
+}
+function clearRunnerSetupEvidence(message = "Runner connection not confirmed.") {
+  runnerSetupFreshUntil = 0;
+  renderRunnerSetup("unknown", message);
+}
+function updateRunnerSetupFromResponse(state, requestId, serverDate, observedAt = performance.now()) {
+  const version = state?.runnerVersion;
+  const events = Array.isArray(state?.events) ? state.events : [];
+  const lastEvent = events[events.length - 1];
+  const serverTime = Date.parse(serverDate || "");
+  const eventTime = typeof lastEvent?.createdUtc === "string" ? Date.parse(lastEvent.createdUtc) : NaN;
+  const age = serverTime - eventTime;
+  if (!state || state.requestId !== requestId || typeof version !== "string" ||
+      !/^\d{1,9}\.\d{1,9}\.\d{1,9}(?![\s\S])/.test(version) ||
+      !Number.isFinite(age) || age < -2000 || age >= RUNNER_SETUP_FRESH_MS ||
+      !["RUNNING", "AWAITING_LOCAL_INPUT", "COMPLETED", "PARTIAL", "SKIPPED", "FAILED"].includes(state.state) ||
+      !["RUNNING", "AWAITING_LOCAL_INPUT", "COMPLETED", "PARTIAL", "SKIPPED", "FAILED"].includes(lastEvent?.state)) {
+    clearRunnerSetupEvidence(state?.state === "EXPIRED"
+      ? "Runner did not respond. Open or download CafeLauncher if needed."
+      : "Runner connection not confirmed.");
+    return;
+  }
+  runnerSetupFreshUntil = observedAt + RUNNER_SETUP_FRESH_MS - Math.max(0, age);
+  if (state.runnerUpdateRequired === true) {
+    renderRunnerSetup("update", `Runner v${version} needs an update.`);
+  } else if (state.runnerUpdateRequired === false) {
+    renderRunnerSetup("ready", `Runner connected · v${version}`);
+  } else {
+    clearRunnerSetupEvidence();
+  }
+}
+function expireRunnerSetupEvidence(now = performance.now()) {
+  if (runnerSetupFreshUntil > 0 && now >= runnerSetupFreshUntil) {
+    clearRunnerSetupEvidence("Runner connection not recently confirmed.");
+  }
+}
 function updateReadinessFromRunner(state) {
   if (typeof state.runnerVersion !== "string" || !state.runnerVersion) return;
   setReadiness("readiness-runner", `Connected · v${state.runnerVersion}`, "ready");
-  const runnerStatus = document.querySelector("#runner-status");
-  runnerStatus.textContent = `Runner ready · v${state.runnerVersion}`;
-  runnerStatus.dataset.state = "ready";
   if (document.querySelector("#readiness-overall").dataset.state === "unknown") {
     setReadinessOverall("Runner connected", "ready");
   }
@@ -654,11 +706,15 @@ async function watchRequest(requestId, action = "none") {
   while (true) {
     let state;
     try {
-      state = await readJson(await fetch(`/v1/actions/${encodeURIComponent(requestId)}`, {
+      const response = await fetch(`/v1/actions/${encodeURIComponent(requestId)}`, {
         credentials: "same-origin",
         cache: "no-store",
-      }));
+      });
+      const observedAt = performance.now();
+      state = await readJson(response);
+      updateRunnerSetupFromResponse(state, requestId, response.headers.get("Date"), observedAt);
     } catch (error) {
+      clearRunnerSetupEvidence();
       rememberDashboardError(action, "read-result");
       if (error.status && error.status < 500) {
         resultPanel.hidden = false;
@@ -836,7 +892,7 @@ document.querySelector("#clear-recent-button").addEventListener("click", () => {
   renderRecentActions();
 });
 renderRecentActions();
-window.setInterval(() => updateLiveActionTimer(latestActionState), 1000);
+window.setInterval(() => { updateLiveActionTimer(latestActionState); expireRunnerSetupEvidence(); }, 1000);
 initialize().then(() => {
   if (!getPendingRequest()) requestRunnerWarmupOnPageOpen();
 });

@@ -19,13 +19,25 @@
     </div>
     <div class="site-meta" aria-label="CafeLauncher status and version information">
       <a class="status-link" href="/status">Backend status</a>
-      <span id="runner-status" class="runner-status" data-state="unknown" role="status" aria-live="polite">Runner not checked</span>
       <span class="site-version">Version v<span id="site-version">@@APP_VERSION@@</span></span>
       <span class="site-updated">Updated <time id="site-updated" datetime="@@APP_UPDATED_UTC@@">@@APP_UPDATED_UTC@@</time></span>
     </div>
   </header>
 
-  <main>
+  <div class="dashboard-layout">
+    <aside id="runner-setup-card" class="panel install-panel" data-state="unknown" aria-labelledby="install-heading">
+      <p class="eyebrow">ONE-TIME WINDOWS SETUP</p>
+      <h2 id="install-heading">Set up this PC</h2>
+      <p id="runner-status" class="runner-status" data-state="unknown" role="status" aria-live="polite">Runner connection not confirmed.</p>
+      <details id="runner-setup-help" open>
+        <summary>Setup and download</summary>
+        <p>Download CafeLauncher, then open the downloaded file once. It installs for this Windows account and connects the website buttons. No admin rights are needed.</p>
+        <a class="install-button" href="https://github.com/fabjoncela/Cs-script/releases/latest/download/CafeLauncherWebRunner.exe">Download CafeLauncher</a>
+        <p class="install-reset-note">If this PC resets files after reboot (for example, Deep Freeze), cafe staff should install it in the saved PC image. Players then will not need to repeat setup.</p>
+      </details>
+    </aside>
+
+    <main>
     <section class="panel intro-panel">
       <p>Actions run on this Windows PC under its current user and Steam session. Keep this page open to see progress and results.</p>
       <p id="service-status" class="status-line" role="status" aria-live="polite">Connecting to CafeLauncher…</p>
@@ -87,16 +99,6 @@
       </section>
     </section>
 
-    <section class="panel install-panel" aria-labelledby="install-heading">
-      <div>
-        <p class="eyebrow">ONE-TIME WINDOWS SETUP</p>
-        <h2 id="install-heading">Set up this PC</h2>
-        <p>Download CafeLauncher, then open the downloaded file once. It installs for this Windows account and connects the website buttons. No admin rights are needed.</p>
-        <p class="install-reset-note">If this PC resets files after reboot (for example, Deep Freeze), cafe staff should install it in the saved PC image. Players then will not need to repeat setup.</p>
-      </div>
-      <a class="install-button" href="https://github.com/fabjoncela/Cs-script/releases/latest/download/CafeLauncherWebRunner.exe">Download CafeLauncher</a>
-    </section>
-
     <section id="result-panel" class="panel result-panel" aria-labelledby="result-heading" hidden>
       <div class="result-heading-row">
         <div><p class="eyebrow">ACTION RESULT</p><h2 id="result-heading">Waiting for action</h2></div>
@@ -151,7 +153,8 @@
         <p id="readiness-note" class="readiness-note">The check only reads local status. It does not apply settings or save PC paths.</p>
       </div>
     </details>
-  </main>
+    </main>
+  </div>
 
   <dialog id="confirm-dialog" class="confirm-dialog">
     <div>
