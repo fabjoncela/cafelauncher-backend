@@ -1,0 +1,33 @@
+{
+  "source": "64f848566ec5978515edf8c78e495e63de86e082",
+  "files": {
+    "browser_strict_shared_draft_review.mjs": {
+      "sourcePath": "tools/browser_strict_shared_draft_review.mjs",
+      "sha256": "21b924138a3d02b34e160df357117aa2d36c2f332018250a95f94dc0713415cd"
+    },
+    "browser_edit_profile_draft_review.mjs": {
+      "sourcePath": "tools/browser_edit_profile_draft_review.mjs",
+      "sha256": "f96a8b6cc1523cb228f0a326f5ae3804613e88e4331380248e28ab049fd4a634"
+    },
+    "browser_public_bundle_read_review.mjs": {
+      "sourcePath": "tools/browser_public_bundle_read_review.mjs",
+      "sha256": "d1b592bda2ede498a132b28c60cbe87326cdda15ed0d53e93b1ffcec0402c2a0"
+    },
+    "browser_graphics_history_draft_review.mjs": {
+      "sourcePath": "tools/browser_graphics_history_draft_review.mjs",
+      "sha256": "ea2a25372fa854b6a1d594030b0cf5c53537a64310261fb8af7d5665cf2a949b"
+    },
+    "browser_profile_editor_panel_review.mjs": {
+      "sourcePath": "tools/browser_profile_editor_panel_review.mjs",
+      "sha256": "085c3a241440516f1bd6a7f1e4f6aeb453d37016ba0ed9971cfba5246d4eb5ed"
+    },
+    "browser_cs2_graphics_panel_review.mjs": {
+      "sourcePath": "tools/browser_cs2_graphics_panel_review.mjs",
+      "sha256": "d5461c4a01d6431bdf3d93d19b4dc374f90e183139f54fd31a034ee558b34645"
+    },
+    "shared-schema-v1.json": {
+      "sourcePath": "tools/fixtures/shared-schema-v1.json",
+      "sha256": "80f1a1c197f6c0b8030e96de5b1df3f4428c5be1606cd289018a99c16da7611a"
+    }
+  }
+}

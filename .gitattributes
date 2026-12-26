@@ -1,0 +1,3 @@
+# Vendored reviewed upstream bytes are canonical LF; do not convert on checkout.
+web/editor-review/browser_*_review.mjs text eol=lf
+web/editor-review/shared-schema-v1.json text eol=lf

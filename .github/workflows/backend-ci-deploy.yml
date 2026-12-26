@@ -27,12 +27,23 @@ jobs:
         with:
           repository: fabjoncela/Cs-script
           path: launcher
+      - name: Check out exact shared editor review source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: fabjoncela/Cs-script
+          ref: 64f848566ec5978515edf8c78e495e63de86e082
+          path: launcher-editor-source
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
       - name: Run backend tests
         run: python -m unittest -v test_backend test_error_reports
+      - name: Verify exact vendored editor source
+        run: python -B tools/verify_editor_review_source.py --launcher-root launcher-editor-source
+      - name: Exercise disposable public editor read adapter
+        run: python -B tools/test_editor_preview_integration.py
       - name: Test public setup card connection evidence
         run: node tools/test_runner_setup_card.mjs
       - name: Test public background Runner connection check
