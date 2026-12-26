@@ -85,6 +85,12 @@ h2 { margin: 0 0 8px; font-size: 21px; }
 .recent-heading-row { align-items: center; }
 .recent-list { display: grid; gap: 9px; margin: 14px 0 0; padding: 0; list-style: none; }
 .recent-entry { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 12px; border: 1px solid var(--border); border-radius: 8px; background: #101925; }
+.recent-details { flex: 1 0 100%; min-width: 0; }
+.recent-entry { flex-wrap: wrap; }
+.recent-details summary { cursor: pointer; color: var(--text); font-size: 13px; }
+.recent-details summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.recent-detail-output { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 12px; padding: 10px; background: #192536; border-radius: 6px; max-height: 22rem; overflow: auto; }
+.recent-detail-download { margin-top: 6px; }
 .recent-entry-main { min-width: 0; }
 .recent-entry-title { display: block; overflow-wrap: anywhere; }
 .recent-entry-meta { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
