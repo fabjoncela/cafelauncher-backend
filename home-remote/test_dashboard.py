@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 from unittest.mock import patch
 
-from dashboard import (ACTIONS, Handler, Remote, WAKE_CHECKING, WAKE_REACHABLE,
+from dashboard import (ACTIONS, Handler, Remote, WAKE_CHECKING, WAKE_REACHABLE, center_report_rejection,
                        WAKE_UNCONFIRMED, WakeConfirmation, parse_probe_peer,
                        ping_tailscale, preview_snapshot, published_profile_revision, send_wake)
 
@@ -1146,6 +1146,64 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.device(route, body, token)[0], 200)
         self.assertIn("Health <strong>Unknown</strong>", controller_card())
         self.assertNotIn("Verified in use", controller_card())
+
+    def test_center_rejection_diagnostics_are_closed_authenticated_and_rate_limited(self):
+        token = self.paired_token()
+        route = "/device/v2/poll"
+        center = {"versions": {"cafe": "2026.12.26.2", "controller": "2026.12.26.5"},
+                  "updates": {}, "starter_version": None, "allowed": ["check-updates"], "receipt": None}
+        body = {"ready": True, "allowed": [], "center": center}
+        secret = "FIXTURE SECRET NOT LOGGED"
+        self.assertIsNone(center_report_rejection(center))
+        cases = [
+            ({"extra": secret}, "center_shape"),
+            ({"versions": {secret: "2026.12.26.2"}}, "versions_shape"),
+            ({"versions": {"cafe": secret}}, "versions_value"),
+            ({"updates": {secret: "checking"}}, "updates_shape"),
+            ({"updates": {"cafe": secret}}, "updates_value"),
+            ({"updates": {"starter": "checking"}}, "starter_version_required"),
+            ({"starter_version": secret}, "starter_version_unexpected"),
+            ({"allowed": secret}, "allowed_shape"),
+            ({"allowed": [secret]}, "allowed_value"),
+            ({"allowed": ["check-updates", "check-updates"]}, "allowed_duplicate"),
+            ({"receipt": {"extra": secret}}, "receipt_shape"),
+            ({"receipt": {"id": secret, "result": "center_checked"}}, "receipt_id"),
+            ({"receipt": {"id": "r" * 32, "result": secret}}, "receipt_result"),
+        ]
+        for change, expected in cases:
+            self.assertEqual(center_report_rejection({**center, **change}), expected)
+        with patch("dashboard.logging.warning") as warning:
+            self.assertEqual(self.device(route, body, token)[0], 200)
+            scope = re.search(r'name="scope" value="([a-f0-9]{64})"', self.center_page())[1]
+            job = "q" * 32
+            self.assertEqual(self.center_action("check-updates", job, scope), 303)
+            self.assertEqual(json.loads(self.device(route, body, token)[1])["job"],
+                             {"id": job, "action": "check-updates"})
+            bad = dict(body, center={**center, "updates": {"cafe": secret}})
+            self.assertEqual(self.device(route, bad, "z" * 43)[0], 401)
+            warning.assert_not_called()
+            code, response = self.device(route, bad, token)
+            self.assertEqual(code, 400)
+            self.assertNotIn(secret, response)
+            self.assertNotIn("updates_value", response)
+            warning.assert_called_once_with("Cafe Center report rejected: %s", "updates_value")
+            self.assertEqual(self.device(route, bad, token)[0], 400)
+            self.assertEqual(warning.call_count, 1)
+            self.server.center_rejection_log["updates_value"] -= 61
+            self.assertEqual(self.device(route, bad, token)[0], 400)
+            self.assertEqual(warning.call_count, 2)
+            self.assertEqual(self.device(route, dict(body, center={**center, "starter_version": secret}), token)[0], 400)
+            warning.assert_called_with("Cafe Center report rejected: %s", "starter_version_unexpected")
+            self.assertNotIn(secret, str(warning.call_args_list))
+            # Diagnostics reject but never consume or redeliver the claimed job.
+            center["allowed"] = []
+            center["updates"] = {"cafe": "no_candidate", "agent": "no_candidate"}
+            center["receipt"] = {"id": job, "result": "center_checked"}
+            code, reply = self.device(route, body, token)
+            self.assertEqual(code, 200)
+            self.assertIsNone(json.loads(reply)["job"])
+            activity = self.http("GET", "/?view=activity", headers={"Tailscale-User-Login": self.server.owner})[1]
+            self.assertIn("Checked", activity)
 
     def test_center_defers_changed_capability_and_rejects_old_pairing_and_untyped_reports(self):
         token = self.paired_token()
