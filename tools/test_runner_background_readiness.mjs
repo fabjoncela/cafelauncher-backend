@@ -32,7 +32,7 @@ sandbox.scheduleInitialRunnerCheck();
 assert.ok(frame);
 assert.equal(timer,null);assert.equal(calls.length,0);
 frame();assert.ok(timer);assert.equal(calls.length,0);
-timer();assert.match(status.textContent,/not confirmed/);assert.equal(calls.length,0);
+timer();await new Promise(resolve=>setImmediate(resolve));assert.match(status.textContent,/not confirmed/);assert.equal(calls.length,0);
 assert.equal(location.href,"cafelauncher://v1/warmup");
 assert.equal(card.dataset.state,"unknown");assert.equal(sandbox.requestRunnerWarmupOnPageOpen(),false);
 entries=[entry];response=reply();
@@ -104,3 +104,20 @@ await sandbox.checkRunnerConnection(true);
 assert.equal(location.href,"");assert.equal(card.dataset.state,"unknown");
 assert.doesNotMatch(source.slice(source.indexOf("// This marker"),checkEnd),/startAction\(|newRequestId\(|cafelauncher:\/\/v1\/run/);
 console.log("PASS: deliberate new check-only scheme, fresh nonce response, no old handler/modal path, unknown/disabled refuses, auto only prior successful handshake, no action.");
+
+// A separately approved release capability on a fresh authenticated result
+// allows one automatic check with no page button. No stale/unconfigured proof.
+clear();storage.delete("cafelauncher-readiness-check-v1");location.href="";entries=[entry];
+response=reply({...state,runnerReadinessProtocolSupported:true,events:[{state:"COMPLETED",createdUtc:"2026-12-26T15:50:00Z"}]});
+assert.notEqual(await run(),true);assert.equal(sandbox.canAutoCheckRunner(),false);
+response=reply(state);clear();
+assert.notEqual(await run(),true);assert.equal(sandbox.canAutoCheckRunner(),false);
+clear();response=reply({...state,runnerReadinessProtocolSupported:true});
+assert.equal(await run(),true);assert.equal(sandbox.canAutoCheckRunner(),true);
+assert.equal(location.href,""); // receipt itself never opens a protocol
+response=args=>args[0].endsWith("/challenge")?reply(challenge):reply({checkId:challenge.checkId,state:"CONNECTED",runnerVersion:"0.7.15",acknowledgedUtc:"2026-12-26T15:59:58Z"});
+await sandbox.checkRunnerConnection(false);
+assert.equal(location.href,"cafelauncher-check://v1/check/"+challenge.ackCapability);
+assert.equal(card.dataset.state,"ready");
+clear();storage.delete("cafelauncher-readiness-check-v1");assert.equal(sandbox.canAutoCheckRunner(),false);
+console.log("PASS: automatic connection only after exact server-known fresh compatible receipt or prior successful check.");

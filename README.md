@@ -248,9 +248,15 @@ header, not a raw ID in the URL; it is readable only by the existing browser
 session. Expired, malformed, cross-session and replayed checks fail closed.
 
 The first deliberate check can use the separate scheme, which the old
-cafelauncher action handler never receives. Only a successful check in the
-current tab enables automatic checks after refresh, and no connected status
-or tokens are stored. An external browser may still ask permission to open
+cafelauncher action handler never receives. A successful check in the
+current tab enables automatic checks after refresh. A second path can skip the
+initial page button when an already-authenticated action receipt proves fresh
+Runner contact and its exact version matches the separately configured
+`CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION` after a real native release.
+Both settings default off/unset; no guessed version is admitted. No connected
+status or tokens are stored. A brand-new browser with no such evidence cannot
+know whether the external handler exists; required browser/Windows prompts
+cannot be bypassed. An external browser may still ask permission to open
 the app. Unknown or old installations remain unconfirmed and retain the
 existing safe warmup option. Responding is not an independent cryptographic
 attestation of the executable or proof that Steam/CS2 is ready; actions retain

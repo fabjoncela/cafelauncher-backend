@@ -559,6 +559,7 @@ function updateReadinessFromPcCheck(state) {
 const RUNNER_SETUP_FRESH_MS = 120000;
 let runnerSetupFreshUntil = 0;
 let runnerSetupEvidenceGeneration = 0;
+let knownRunnerCheckUntil = 0;
 function renderRunnerSetup(kind, message) {
   const card = document.querySelector("#runner-setup-card");
   const status = document.querySelector("#runner-status");
@@ -582,6 +583,7 @@ function renderRunnerSetup(kind, message) {
 }
 function clearRunnerSetupEvidence(message = "Runner connection not confirmed.") {
   ++runnerSetupEvidenceGeneration;
+  knownRunnerCheckUntil = 0;
   runnerSetupFreshUntil = 0;
   renderRunnerSetup("unknown", message);
   if (document.querySelector("#readiness-runner")) setReadiness("readiness-runner", "Connection not confirmed");
@@ -590,6 +592,7 @@ function clearRunnerSetupEvidence(message = "Runner connection not confirmed.") 
 }
 function updateRunnerSetupFromResponse(state, requestId, serverDate, observedAt = performance.now()) {
   ++runnerSetupEvidenceGeneration;
+  knownRunnerCheckUntil = 0;
   const version = state?.runnerVersion;
   const events = Array.isArray(state?.events) ? state.events : [];
   const lastEvent = events[events.length - 1];
@@ -743,6 +746,12 @@ async function checkRecentRunnerOnPageOpen() {
     }
     updateRunnerSetupFromResponse(state, entry.requestId, response.headers.get("Date"), observedAt);
     updateReadinessFromRunner(state);
+    if (state.runnerReadinessProtocolSupported === true &&
+        document.querySelector("#runner-setup-card").dataset.state === "ready" &&
+        runnerSetupFreshUntil > performance.now()) {
+      knownRunnerCheckUntil = runnerSetupFreshUntil;
+      return true;
+    }
   } catch {
     if (current()) clearRunnerSetupEvidence();
   } finally {
@@ -774,6 +783,7 @@ function requestRunnerWarmupOnPageOpen() {
 const recentCheckCapabilityKey = "cafelauncher-readiness-check-v1";
 let readinessCheckInFlight = false;
 function canAutoCheckRunner() {
+  if (knownRunnerCheckUntil > performance.now()) return true;
   try { return sessionStorage.getItem(recentCheckCapabilityKey) === "1"; }
   catch { return false; }
 }
@@ -851,7 +861,13 @@ function scheduleInitialRunnerCheck() {
   const check = () => window.setTimeout(() => {
     if (activeRequest || getPendingRequest()) return;
     if (canAutoCheckRunner() && isWindowsRunnerBrowser() && csrfToken) void checkRunnerConnection();
-    else { void checkRecentRunnerOnPageOpen(); requestRunnerWarmupOnPageOpen(); }
+    else {
+      void checkRecentRunnerOnPageOpen().then(known => {
+        if (activeRequest || getPendingRequest()) return;
+        if (known && canAutoCheckRunner() && csrfToken) void checkRunnerConnection();
+        else requestRunnerWarmupOnPageOpen();
+      });
+    }
   }, 0);
   if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(check);
   else check();

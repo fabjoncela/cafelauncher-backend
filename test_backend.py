@@ -447,6 +447,33 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(json.loads(response_body)["requestId"], request_id)
         return request_id, session_cookie, csrf
 
+    def test_runner_readiness_known_release_is_explicit_exact_and_default_off(self) -> None:
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"0","CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.16"}):
+            self.assertFalse(server.ApiHandler._runner_readiness_known_release("0.7.16"))
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"1","CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":""}):
+            self.assertFalse(server.ApiHandler._runner_readiness_known_release("0.7.16"))
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"1","CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.16"}):
+            self.assertTrue(server.ApiHandler._runner_readiness_known_release("0.7.16"))
+            for invalid in ["0.7.15","0.7.17","0.7.16\n",None,16]:
+                self.assertFalse(server.ApiHandler._runner_readiness_known_release(invalid))
+
+    def test_runner_readiness_capability_only_on_configured_exact_action_receipt(self) -> None:
+        request_id, cookie, _ = self.create_action("detect-pc")
+        capability = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii").rstrip("=")
+        claim = json.dumps({"runnerVersion":"0.7.16","protocolVersion":1,"claimCapability":capability}).encode()
+        status, _, _ = self.request(f"/v1/actions/{request_id}/claim",method="POST",body=claim)
+        self.assertEqual(status,200)
+        browser = self.action_browser_headers(cookie)
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"1","CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.16"}):
+            body = json.loads(self.request(f"/v1/actions/{request_id}",headers=browser)[2])
+            self.assertIs(body["runnerReadinessProtocolSupported"],True)
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"1","CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.17"}):
+            body = json.loads(self.request(f"/v1/actions/{request_id}",headers=browser)[2])
+            self.assertNotIn("runnerReadinessProtocolSupported",body)
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"0","CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.16"}):
+            body = json.loads(self.request(f"/v1/actions/{request_id}",headers=browser)[2])
+            self.assertNotIn("runnerReadinessProtocolSupported",body)
+
     def test_runner_readiness_nonce_is_one_use_same_session_bounded_and_disarmed(self) -> None:
         session, csrf = self.create_action_session()
         other, other_csrf = self.create_action_session()

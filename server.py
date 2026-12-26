@@ -547,6 +547,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "runnerVersion": request_row["runner_version"],
                 "minimumRunnerVersion": minimum_runner_version(request_row["action"]),
                 "runnerUpdateRequired": runner_update_required,
+                # Only an explicitly configured, separately released native
+                # capability may be inferred from an existing action receipt.
+                **({"runnerReadinessProtocolSupported": True}
+                   if self._runner_readiness_known_release(request_row["runner_version"]) and not runner_update_required else {}),
                 "state": state,
                 "cancelRequested": bool(request_row["cancel_requested"]),
                 "cancelRequestedUtc": request_row["cancel_requested_utc"],
@@ -606,6 +610,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "Vary": "Origin",
             },
         )
+
+    @staticmethod
+    def _runner_readiness_known_release(version: object) -> bool:
+        # Exact release version configured only after independently verified
+        # publication of the check-only handler. No forward/legacy guesses.
+        released = os.environ.get("CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION", "")
+        return (os.environ.get("CAFELAUNCHER_RUNNER_READINESS_ENABLED") == "1" and
+                re.fullmatch(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\Z", released) is not None and
+                isinstance(version, str) and version == released)
 
     def _runner_readiness_enabled(self) -> bool:
         # Review-only, off unless the independently reviewed native handler
