@@ -2398,7 +2398,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
         health = {
             "cafe": "Verified install" if "cafe" in versions else "Unknown",
             "agent": (agent_status if fresh else "Unknown"),
-            "controller": "Verified in use" if report else "Unknown",
+            "controller": "Verified in use" if "controller" in versions else "Unknown",
             "starter": "Connected" if starter else "Unknown",
         }
         if starter and starter[0]:

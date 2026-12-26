@@ -1068,6 +1068,30 @@ class HTTPTests(unittest.TestCase):
         self.assertIn("could not confirm the outcome", activity)
         self.assertEqual(self.center_action("resume-agent", "s" * 32, scope), 400)
 
+    def test_center_controller_health_requires_controller_version_evidence(self):
+        token = self.paired_token()
+        route = "/device/v2/poll"
+        center = {"versions": {"cafe": "2026.12.26.2", "agent": "2026.12.26.2"},
+                  "updates": {}, "starter_version": None, "allowed": [], "receipt": None}
+        body = {"ready": True, "allowed": [], "center": center}
+
+        def controller_card():
+            return re.search(r'<div class="card" data-component="controller"[^>]*>.*?</div>',
+                             self.center_page(), re.DOTALL)[0]
+
+        self.assertEqual(self.device(route, body, token)[0], 200)
+        self.assertIn("Installed version <strong>Unknown</strong>", controller_card())
+        self.assertIn("Health <strong>Unknown</strong>", controller_card())
+        self.assertNotIn("Verified in use", controller_card())
+        center["versions"]["controller"] = "2026.12.26.2"
+        self.assertEqual(self.device(route, body, token)[0], 200)
+        self.assertIn("Installed version <strong>2026.12.26.2</strong>", controller_card())
+        self.assertIn("Health <strong>Verified in use</strong>", controller_card())
+        del center["versions"]["controller"]
+        self.assertEqual(self.device(route, body, token)[0], 200)
+        self.assertIn("Health <strong>Unknown</strong>", controller_card())
+        self.assertNotIn("Verified in use", controller_card())
+
     def test_center_defers_changed_capability_and_rejects_old_pairing_and_untyped_reports(self):
         token = self.paired_token()
         route = "/device/v2/poll"
