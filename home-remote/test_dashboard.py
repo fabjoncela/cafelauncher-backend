@@ -208,6 +208,73 @@ class StateTests(unittest.TestCase):
         self.now += 91 * 86400
         self.assertEqual(repo.starter_registration(), "Unknown")
 
+    def test_owner_legacy_retirement_atomic_scope_preserves_pair_jobs_preferences(self):
+        repo = self.service
+        self.assertIsNone(repo.legacy_starter_retirement_confirmation())
+        agent = self.pair()
+        self.assertIsNone(repo.legacy_starter_retirement_confirmation())
+        old = repo.enroll_starter()
+        repo.save_preferences("FabMode", ["open-cafe", "detect-pc"])
+        with repo.db:
+            repo.db.execute("INSERT INTO job(id,action,made,state,expires) VALUES(?,?,?,?,?)",
+                            ("J" * 43, "open-steam", self.now, "claimed", self.now + 60))
+        self.assertIsNone(repo.legacy_starter_retirement_confirmation())
+        with repo.db:
+            repo.db.execute("UPDATE job SET expires=? WHERE id=?", (self.now - 1, "J" * 43))
+        # Fresh but not-ready receiver is still activity. No removal form.
+        repo.starter_poll(False)
+        self.assertIsNone(repo.legacy_starter_retirement_confirmation())
+        self.now += 11
+        form_id, scope = repo.legacy_starter_retirement_confirmation()
+        # The exact row changes even when a later heartbeat is stale again.
+        repo.starter_poll(False)
+        self.now += 11
+        with self.assertRaises(ValueError):
+            repo.retire_legacy_starter(form_id, scope)
+        self.assertTrue(repo.starter_authorized(old))
+        form_id, scope = repo.legacy_starter_retirement_confirmation()
+        self.now += 121
+        with self.assertRaises(ValueError):
+            repo.retire_legacy_starter(form_id, scope)
+        self.assertTrue(repo.starter_authorized(old))
+
+        form_id, scope = repo.legacy_starter_retirement_confirmation()
+        new = repo.enroll_starter()  # changed legacy registration
+        with self.assertRaises(ValueError):
+            repo.retire_legacy_starter(form_id, scope)
+        self.assertTrue(repo.starter_authorized(new))
+        form_id, scope = repo.legacy_starter_retirement_confirmation()
+        with repo.db:
+            repo.db.execute("UPDATE device_starter SET request_id=?,requested=?,state='claimed' WHERE id=1",
+                            ("Q" * 43, self.now))
+        self.assertIsNone(repo.legacy_starter_retirement_confirmation())
+        with self.assertRaises(ValueError):
+            repo.retire_legacy_starter(form_id, scope)
+        self.now += 31
+        form_id, scope = repo.legacy_starter_retirement_confirmation()
+        self.assertRaises(ValueError, repo.retire_legacy_starter, "K" * 32, scope)
+        self.assertRaises(ValueError, repo.retire_legacy_starter, form_id, "a" * 64)
+        protected = {table: repo.db.execute("SELECT * FROM " + table).fetchall()
+                     for table in ("device", "job", "owner_preferences", "device_center",
+                                   "device_starter_managed", "device_starter_retirement")}
+        repo.retire_legacy_starter(form_id, scope)
+        self.assertEqual(repo.starter_registration(), "Absent")
+        self.assertTrue(repo.authorized(agent))
+        self.assertFalse(repo.starter_authorized(new))
+        for table, rows in protected.items():
+            self.assertEqual(repo.db.execute("SELECT * FROM " + table).fetchall(), rows)
+        self.assertRaises(ValueError, repo.retire_legacy_starter, form_id, scope)
+        self.assertEqual(repo.db.execute("SELECT id FROM used_form WHERE id=?", (form_id,)).fetchone(), (form_id,))
+        managed = repo.enroll_starter(managed=True)
+        self.assertIsNotNone(managed)
+        self.assertIsNone(repo.legacy_starter_retirement_confirmation())
+        self.assertRaises(ValueError, repo.retire_legacy_starter, form_id, scope)
+        self.assertTrue(repo.starter_authorized(managed))
+        with repo.db:
+            repo.db.execute("UPDATE device_starter_managed SET digest=? WHERE id=1", ("b" * 64,))
+        self.assertEqual(repo.starter_registration(), "Unknown")
+        self.assertIsNone(repo.legacy_starter_retirement_confirmation())
+
     def test_legacy_power_pin_disappears_without_resetting_preferences(self):
         self.assertEqual(self.service.preferences(), (None, ("open-steam", "do-all")))
         old_pins = json.dumps(["wake", "open-cafe", "detect-pc"])
@@ -917,6 +984,37 @@ class HTTPTests(unittest.TestCase):
             "Tailscale-User-Login": self.server.owner, "Origin": origin or self.server.origin,
             "Content-Type": "application/x-www-form-urlencoded",
         })[0]
+
+    def test_owner_legacy_retirement_requires_exact_private_confirmation_not_unpair(self):
+        token = self.paired_token()
+        legacy = self.starter_token(token)
+        owner = {"Tailscale-User-Login": self.server.owner, "Host": "home.test.ts.net"}
+        view = "/?view=center&confirm=legacy-starter"
+        route = "/retire-legacy-starter"
+        self.assertIn("Remove legacy Starter registration", self.center_page())
+        self.assertEqual(self.http("GET", view)[0], 403)
+        self.assertEqual(self.http("GET", view, headers={**owner, "Host": "other.test.ts.net"})[0], 403)
+        code, page = self.http("GET", view, headers=owner)
+        self.assertEqual(code, 200)
+        self.assertIn("Confirm removal of old Starter registration", page)
+        self.assertNotIn(legacy, page)
+        self.assertNotIn(token, page)
+        form = re.search(r'<form method="post" action="/retire-legacy-starter">(.*?)</form>', page)[1]
+        request_id = re.search(r'name="id" value="([A-Za-z0-9_-]{24,64})"', form)[1]
+        scope = re.search(r'name="scope" value="([a-f0-9]{64})"', form)[1]
+        data = {"id": request_id, "scope": scope, "confirm": "remove-legacy-starter"}
+        headers = {**owner, "Origin": self.server.origin, "Content-Type": "application/x-www-form-urlencoded"}
+        self.assertEqual(self.http("POST", route, urlencode(data), {**headers, "Origin": "https://outside.test"})[0], 403)
+        self.assertEqual(self.http("POST", route, urlencode(data), {**headers, "Host": "other.test.ts.net"})[0], 403)
+        self.assertEqual(self.http("POST", route, urlencode({**data, "confirm": "no"}), headers)[0], 400)
+        self.assertEqual(self.http("POST", route, urlencode({**data, "scope": "a" * 64}), headers)[0], 400)
+        self.assertIn("Starter registration: <strong>Legacy</strong>", self.center_page())
+        self.assertEqual(self.http("POST", route, urlencode(data), headers)[0], 303)
+        self.assertIn("Starter registration: <strong>Absent</strong>", self.center_page())
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, legacy)[0], 401)
+        self.assertEqual(self.device("/device/v2/poll", {"ready": True, "allowed": ["detect-pc"]}, token)[0], 200)
+        self.assertEqual(self.http("POST", route, urlencode(data), headers)[0], 400)
+        self.assertNotIn('action="/retire-legacy-starter"', self.http("GET", view, headers=owner)[1])
 
     def test_center_receipts_require_fresh_state_and_jobs_are_never_redelivered(self):
         token = self.paired_token()

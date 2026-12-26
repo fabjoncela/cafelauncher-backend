@@ -8,6 +8,7 @@ import http.client
 import html
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -1129,6 +1130,88 @@ class Remote:
             return row[0] if row and row[0] in {"Absent", "Legacy", "Managed", "Unknown"} else "Unknown"
         except sqlite3.Error:
             return "Unknown"
+
+    def _legacy_starter_retirement_record(self):
+        # Read only, fixed legacy classification and current pairing.
+        # A fresh receiver, active job, pending request or ambiguous record
+        # must not be retired by this recovery action.
+        if self.starter_registration() != "Legacy" or self.busy():
+            return None
+        row = self.db.execute(
+            "SELECT d.digest,s.digest,s.heartbeat,s.ready,s.request_id,s.requested,s.state "
+            "FROM device d JOIN device_starter s ON s.id=d.id "
+            "WHERE d.id=1 AND NOT EXISTS (SELECT 1 FROM device_starter_managed WHERE id=1)"
+        ).fetchone()
+        if not row:
+            return None
+        pair, starter, heartbeat, ready, request_id, requested, state = row
+        if (not isinstance(pair, str) or not re.fullmatch(r"[a-f0-9]{64}", pair)
+                or not isinstance(starter, str) or not re.fullmatch(r"[a-f0-9]{64}", starter)
+                or type(ready) is not int or ready not in (0, 1)):
+            return None
+        now = self.clock()
+        for stamp in (heartbeat, requested):
+            if stamp is not None and (type(stamp) not in (int, float)
+                    or not math.isfinite(stamp) or not 0 <= stamp <= now):
+                return None
+        if heartbeat is not None and now - heartbeat <= STARTER_HEARTBEAT_TTL:
+            return None
+        if state is None:
+            if request_id is not None or requested is not None:
+                return None
+        elif (state not in ("queued", "claimed", "canceled", "observed")
+              or not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", request_id)
+              or requested is None):
+            return None
+        if state in ("queued", "claimed") and now - requested <= STARTER_CONFIRM_TTL:
+            return None
+        return row
+
+    @staticmethod
+    def _legacy_starter_retirement_scope(record, form_id, minute):
+        # The opaque MAC binds the exact old row, current pairing, distinct
+        # operation and one-time form ID. Never expose underlying digests.
+        payload = json.dumps(["legacy-starter-retirement-v1", form_id, minute, *record[1:]],
+                             separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+        return hmac.new(record[0].encode("ascii"), payload.encode("ascii"), hashlib.sha256).hexdigest()
+
+    def legacy_starter_retirement_confirmation(self):
+        try:
+            record = self._legacy_starter_retirement_record()
+            if record:
+                form_id = secrets.token_urlsafe(24)
+                return form_id, self._legacy_starter_retirement_scope(record, form_id, int(self.clock() // 60))
+        except sqlite3.Error:
+            pass
+        return None
+
+    @admitted
+    def retire_legacy_starter(self, form_id, scope):
+        if (not isinstance(form_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", form_id)
+                or not isinstance(scope, str) or not re.fullmatch(r"[a-f0-9]{64}", scope)):
+            raise ValueError("Invalid legacy Starter removal confirmation.")
+        try:
+            with self.db:
+                # Recheck exact current pairing/row and blockers atomically
+                # with consuming this one form and deleting only that row.
+                self.db.execute("BEGIN IMMEDIATE")
+                record = self._legacy_starter_retirement_record()
+                minute = int(self.clock() // 60)
+                if not record or not any(hmac.compare_digest(
+                        scope, self._legacy_starter_retirement_scope(record, form_id, candidate))
+                        for candidate in (minute, minute - 1)):
+                    raise ValueError("Legacy Starter registration changed or is unavailable. Nothing was removed.")
+                if not self.db.execute("INSERT OR IGNORE INTO used_form VALUES(?,?)",
+                                       (form_id, self.clock())).rowcount:
+                    raise ValueError("This removal confirmation has already been used.")
+                if self.db.execute(
+                        "DELETE FROM device_starter WHERE id=1 AND digest=? "
+                        "AND NOT EXISTS (SELECT 1 FROM device_starter_managed WHERE id=1) "
+                        "AND EXISTS (SELECT 1 FROM device WHERE id=1 AND digest=?)",
+                        (record[1], record[0])).rowcount != 1:
+                    raise ValueError("Legacy Starter registration changed. Nothing was removed.")
+        except sqlite3.Error as exc:
+            raise ValueError("Legacy Starter removal could not be verified. Check the registration before retrying.") from exc
 
     def enroll_starter(self, *, managed=False):
         # Local explicit opt-in is authenticated with the existing full-agent secret.
@@ -2346,8 +2429,35 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
             inactive = bool(reason) if key == "start-agent" else busy or key not in report.get("allowed", ())
             controls.append(control_form("center-action", label, value=key, inactive=inactive,
                                          reason=reason, scope=scope))
+        registration = remote.starter_registration()
+        legacy_action = ""
+        if confirm == "legacy-starter":
+            controls = []  # distinct destructive confirmation, never another remote action
+            proof = remote.legacy_starter_retirement_confirmation()
+            if proof:
+                form_id, scope = proof
+                legacy_action = (
+                    '<section class="card" aria-label="Confirm legacy Starter registration removal">'
+                    '<h3>Remove the old legacy Starter registration only?</h3>'
+                    '<p>This removes phone Start Agent access for the old receiver on the dashboard. '
+                    'It does not unpair the PC, stop the Home Agent, change Windows settings, startup, jobs, '
+                    'or install/enable a new Starter. Only proceed if the old receiver is already off or removed.</p>'
+                    '<form method="post" action="/retire-legacy-starter">'
+                    f'<input type="hidden" name="id" value="{esc(form_id)}">'
+                    f'<input type="hidden" name="scope" value="{esc(scope)}">'
+                    '<button type="submit" name="confirm" value="remove-legacy-starter">Confirm removal of old Starter registration</button>'
+                    '</form><div class="links"><a href="/?view=center">Cancel</a></div></section>'
+                )
+            else:
+                legacy_action = ('<p class="muted">Legacy Starter removal is unavailable. '
+                                 'Check the registration and wait for any receiver or job activity to finish.</p>'
+                                 '<div class="links"><a href="/?view=center">Back to Control Center</a></div>')
+        elif registration == "Legacy":
+            legacy_action = ('<div class="links"><a href="/?view=center&amp;confirm=legacy-starter">'
+                             'Remove legacy Starter registration</a></div>')
         main = (f'<section class="section" id="control-center" data-live><dl class="metrics">{"".join(rows)}</dl>'
-                f'<p class="muted" id="starter-registration">Starter registration: <strong>{esc(remote.starter_registration())}</strong>. Registration is not receiver readiness.</p>'
+                f'<p class="muted" id="starter-registration">Starter registration: <strong>{esc(registration)}</strong>. Registration is not receiver readiness.</p>'
+                f'{legacy_action}'
                 f'<div class="actions">{"".join(controls)}</div>'
                 f'<p role="status">{esc(remote.center_start_status())}</p>'
                 '<p class="muted">Controls need Windows permission and an idle, unlocked PC with CS2 closed. '
@@ -2672,6 +2782,10 @@ class Handler(BaseHTTPRequestHandler):
         if path != "/":
             return self.send(404, "Not found.")
         view = "home" if not query else next((key for key in PREVIEW_VIEWS if query == "view=" + key), None)
+        if query == "view=center&confirm=legacy-starter":
+            if not self.private_starter_origin():
+                return self.send(403, "Owner-only private route required.")
+            return self.page(view="center", confirm="legacy-starter")
         if query in ("view=settings&confirm=pair", "view=settings&confirm=revoke"):
             return self.page(view="settings", confirm=query.split("=")[-1])
         if view is None:
@@ -2866,9 +2980,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send(403, "Owner access and same-origin request required.")
             return
         route = self.path
-        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action", "/session-action", "/do-all-stop", "/preferences", "/start-agent", "/center-action"):
+        if route not in ("/pair", "/revoke", "/wake", "/action", "/play-action", "/session-action", "/do-all-stop", "/preferences", "/start-agent", "/center-action", "/retire-legacy-starter"):
             return self.send(404, "Not found.")
-        view = "settings" if route in ("/pair", "/revoke", "/preferences") else "play" if route in ("/play-action", "/session-action") else "center" if route == "/center-action" else "home"
+        view = "settings" if route in ("/pair", "/revoke", "/preferences") else "play" if route in ("/play-action", "/session-action") else "center" if route in ("/center-action", "/retire-legacy-starter") else "home"
         inline = (route in ("/action", "/play-action", "/session-action", "/wake", "/do-all-stop")
                   and self.headers.get("Accept") == "application/json")
 
@@ -2880,7 +2994,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.headers.get_content_type() != "application/x-www-form-urlencoded":
                 raise ValueError("Invalid form.")
-            max_fields = 5 if route == "/preferences" else 3 if route in ("/play-action", "/session-action", "/center-action") else 2
+            max_fields = 5 if route == "/preferences" else 3 if route in ("/play-action", "/session-action", "/center-action", "/retire-legacy-starter") else 2
             data = parse_qs(self.read_body(), keep_blank_values=True, max_num_fields=max_fields, strict_parsing=True)
             remote = self.server.remote
             if route == "/preferences":
@@ -2890,6 +3004,14 @@ class Handler(BaseHTTPRequestHandler):
                 remote.save_preferences(data["profile"][0] or None,
                                         [data[k][0] for k in ("pin1", "pin2", "pin3") if data[k][0]])
                 return self.redirect("/?view=settings#quick-controls")
+            if route == "/retire-legacy-starter":
+                if not self.private_starter_origin():
+                    return self.send(403, "Owner-only private route required.")
+                if (set(data) != {"id", "scope", "confirm"} or any(len(v) != 1 for v in data.values())
+                        or data["confirm"] != ["remove-legacy-starter"]):
+                    raise ValueError("Invalid legacy Starter removal confirmation.")
+                remote.retire_legacy_starter(data["id"][0], data["scope"][0])
+                return self.redirect("/?view=center")
             expected = {"action", "id"}
             if route == "/center-action":
                 expected.add("scope")
