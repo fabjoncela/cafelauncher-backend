@@ -2455,7 +2455,8 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
         elif registration == "Legacy":
             legacy_action = ('<div class="links"><a href="/?view=center&amp;confirm=legacy-starter">'
                              'Remove legacy Starter registration</a></div>')
-        main = (f'<section class="section" id="control-center" data-live><dl class="metrics">{"".join(rows)}</dl>'
+        live_attr = "" if confirm == "legacy-starter" else " data-live"
+        main = (f'<section class="section" id="control-center"{live_attr}><dl class="metrics">{"".join(rows)}</dl>'
                 f'<p class="muted" id="starter-registration">Starter registration: <strong>{esc(registration)}</strong>. Registration is not receiver readiness.</p>'
                 f'{legacy_action}'
                 f'<div class="actions">{"".join(controls)}</div>'

@@ -991,12 +991,18 @@ class HTTPTests(unittest.TestCase):
         owner = {"Tailscale-User-Login": self.server.owner, "Host": "home.test.ts.net"}
         view = "/?view=center&confirm=legacy-starter"
         route = "/retire-legacy-starter"
-        self.assertIn("Remove legacy Starter registration", self.center_page())
+        normal_page = self.center_page()
+        self.assertIn("Remove legacy Starter registration", normal_page)
+        self.assertIn('id="control-center" data-live', normal_page)
+        self.assertIn('<script src="/home-remote.js" defer></script>', normal_page)
         self.assertEqual(self.http("GET", view)[0], 403)
         self.assertEqual(self.http("GET", view, headers={**owner, "Host": "other.test.ts.net"})[0], 403)
         code, page = self.http("GET", view, headers=owner)
         self.assertEqual(code, 200)
         self.assertIn("Confirm removal of old Starter registration", page)
+        self.assertIn('id="control-center"><dl', page)
+        self.assertNotIn('id="control-center" data-live', page)
+        self.assertNotIn('<script src="/home-remote.js"', page)
         self.assertNotIn(legacy, page)
         self.assertNotIn(token, page)
         form = re.search(r'<form method="post" action="/retire-legacy-starter">(.*?)</form>', page)[1]
