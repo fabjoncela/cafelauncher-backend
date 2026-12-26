@@ -131,6 +131,83 @@ class StateTests(unittest.TestCase):
     def wake(self):
         self.wakes += 1
 
+    def test_managed_starter_create_only_preserves_existing_registration_and_read_only_classification(self):
+        repo = self.service
+        self.assertEqual(repo.starter_registration(), "Unknown")
+        self.pair()
+        self.assertEqual(repo.starter_registration(), "Absent")
+        device = repo.db.execute("SELECT digest,deadline FROM device WHERE id=1").fetchone()
+        for bad_deadline in ("not-a-time", b"deadline", float("inf")):
+            with self.subTest(bad_deadline=bad_deadline), repo.db:
+                repo.db.execute("UPDATE device SET deadline=? WHERE id=1", (bad_deadline,))
+                self.assertEqual(repo.starter_registration(), "Unknown")
+        with repo.db:
+            repo.db.execute("UPDATE device SET deadline=?,digest=? WHERE id=1", (device[1], device[0].encode()))
+            self.assertEqual(repo.starter_registration(), "Unknown")
+            repo.db.execute("UPDATE device SET digest=? WHERE id=1", (device[0],))
+        self.assertEqual(repo.starter_registration(), "Absent")
+        legacy = repo.enroll_starter()
+        self.assertEqual(repo.starter_registration(), "Legacy")
+        legacy_digest = repo.db.execute("SELECT digest FROM device_starter WHERE id=1").fetchone()[0]
+        with repo.db:
+            repo.db.execute("UPDATE device_starter SET digest=? WHERE id=1", (legacy_digest.encode(),))
+            self.assertEqual(repo.starter_registration(), "Unknown")
+            repo.db.execute("UPDATE device_starter SET digest=? WHERE id=1", (legacy_digest,))
+        with repo.db:
+            repo.db.execute("UPDATE device_starter SET heartbeat=?,ready=1,request_id=?,requested=?,state='claimed' WHERE id=1",
+                            (self.now, "F" * 43, self.now))
+        def rows():
+            return (repo.db.execute("SELECT * FROM device_starter").fetchall(),
+                    repo.db.execute("SELECT * FROM device_starter_managed").fetchall())
+        old = rows()
+        changes = repo.db.total_changes
+        self.assertIsNone(repo.enroll_starter(managed=True))
+        self.assertEqual(repo.starter_registration(), "Legacy")
+        self.assertEqual(rows(), old)
+        self.assertEqual(repo.db.total_changes, changes)
+        self.assertTrue(repo.starter_authorized(legacy))
+
+        # Explicit fixture-only retirement; ordinary legacy enrollment retains
+        # its original behavior, but managed enrollment never replaces a row.
+        repo.revoke_starter()
+        managed = repo.enroll_starter(managed=True)
+        self.assertIsNotNone(managed)
+        repo.starter_poll(False)
+        self.assertEqual(repo.starter_registration(), "Managed")
+        metadata = repo.db.execute("SELECT pairing,digest FROM device_starter_managed WHERE id=1").fetchone()
+        with repo.db:
+            for index in (0, 1):
+                bad = list(metadata)
+                bad[index] = bad[index].encode()
+                repo.db.execute("UPDATE device_starter_managed SET pairing=?,digest=? WHERE id=1", bad)
+                self.assertEqual(repo.starter_registration(), "Unknown")
+            repo.db.execute("UPDATE device_starter_managed SET pairing=?,digest=? WHERE id=1", metadata)
+        old = rows()
+        changes = repo.db.total_changes
+        self.assertIsNone(repo.enroll_starter(managed=True))
+        self.assertIsNone(repo.enroll_starter())
+        self.assertEqual(repo.starter_registration(), "Managed")
+        self.assertEqual(rows(), old)
+        self.assertEqual(repo.db.total_changes, changes)
+        self.assertTrue(repo.starter_authorized(managed))
+
+        # Orphaned/malformed/inconsistent records are never treated as absent
+        # and cannot authorize replacement by managed enrollment.
+        with repo.db:
+            repo.db.execute("UPDATE device_starter_managed SET digest=? WHERE id=1", ("e" * 64,))
+        old = rows()
+        self.assertEqual(repo.starter_registration(), "Unknown")
+        self.assertIsNone(repo.enroll_starter(managed=True))
+        self.assertEqual(rows(), old)
+        with repo.db:
+            repo.db.execute("DELETE FROM device_starter")
+        old = rows()
+        self.assertEqual(repo.starter_registration(), "Unknown")
+        self.assertIsNone(repo.enroll_starter(managed=True))
+        self.assertEqual(rows(), old)
+        self.now += 91 * 86400
+        self.assertEqual(repo.starter_registration(), "Unknown")
+
     def test_legacy_power_pin_disappears_without_resetting_preferences(self):
         self.assertEqual(self.service.preferences(), (None, ("open-steam", "do-all")))
         old_pins = json.dumps(["wake", "open-cafe", "detect-pc"])
@@ -474,7 +551,12 @@ class HTTPTests(unittest.TestCase):
         token = self.paired_token()
         check = "/device/starter/serve-check"
         enroll = "/device/starter/enroll"
-        self.assertEqual(self.device(enroll, {"opt_in": True}, token)[0], 200)
+        legacy_status, legacy_body = self.device(enroll, {"opt_in": True}, token)
+        self.assertEqual(legacy_status, 200)
+        legacy = json.loads(legacy_body)["token"]
+        self.assertIn('Starter registration: <strong>Legacy</strong>', self.center_page())
+        self.assertNotIn(legacy, self.center_page())
+        self.assertIsNone(getattr(self.server, "managed_starter_serve_challenge", None))
         inspect_calls = []
         result = {"private": True}
 
@@ -516,9 +598,19 @@ class HTTPTests(unittest.TestCase):
         result["private"] = True
         self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 409)
         self.assertEqual(request(check, {"nonce": nonce})[0], 200)
+        self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce})[0], 409)
+        self.assertEqual(self.device("/device/starter/poll", {"ready": False}, legacy)[0], 200)
+        self.assertIn('Starter registration: <strong>Legacy</strong>', self.center_page())
+        self.assertEqual(self.device("/device/starter/revoke", {}, legacy)[0], 200)
+        self.assertIn('Starter registration: <strong>Absent</strong>', self.center_page())
+        self.assertEqual(request(check, {"nonce": nonce})[0], 200)
         status, enrolled = request(enroll, {"opt_in": True, "private_nonce": nonce})
         self.assertEqual(status, 200)
         managed = json.loads(enrolled)["token"]
+        self.assertIn('Starter registration: <strong>Managed</strong>', self.center_page())
+        self.assertNotIn(managed, self.center_page())
+        self.assertNotIn(token, self.center_page())
+        self.assertEqual(self.http("GET", "/?view=center")[0], 403)
         self.assertEqual(self.device(enroll, {"opt_in": True}, token)[0], 409)
         self.assertEqual(self.device("/device/starter/revoke", {}, token)[0], 401)
         self.assertEqual(self.device("/device/starter/poll", {"ready": False}, managed)[0], 200)
@@ -913,6 +1005,13 @@ class HTTPTests(unittest.TestCase):
         nonce = "b" * 64
         owner = {"Authorization": "Bearer " + token, "Tailscale-User-Login": self.server.owner,
                  "Host": "home.test.ts.net", "Content-Type": "application/json"}
+        self.assertEqual(self.http("POST", "/device/starter/serve-check", json.dumps({"nonce": nonce}), owner)[0], 200)
+        code, body = self.http("POST", "/device/starter/enroll",
+                               json.dumps({"opt_in": True, "private_nonce": nonce}), owner)
+        self.assertEqual(code, 409)
+        self.assertEqual(self.device(poll, {"ready": True}, old)[0], 200)
+        self.assertEqual(self.device("/device/starter/revoke", {}, old)[0], 200)
+        self.assertEqual(self.device(poll, {"ready": True}, old)[0], 401)
         self.assertEqual(self.http("POST", "/device/starter/serve-check", json.dumps({"nonce": nonce}), owner)[0], 200)
         code, body = self.http("POST", "/device/starter/enroll",
                                json.dumps({"opt_in": True, "private_nonce": nonce}), owner)

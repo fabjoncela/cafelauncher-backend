@@ -1106,20 +1106,56 @@ class Remote:
         return bool(self.db.execute("SELECT 1 FROM device_starter_managed AS m JOIN device AS d "
                                     "ON d.id=m.id AND d.digest=m.pairing WHERE m.id=1").fetchone())
 
+    def starter_registration(self):
+        # Owner-visible classification only. No bearer, digest, request,
+        # heartbeat or proof details leave the database. A registration is
+        # not receiver readiness, and ambiguous or expired state is Unknown.
+        try:
+            row = self.db.execute(
+                "SELECT CASE WHEN typeof(d.enrolled)='integer' AND d.enrolled=1 "
+                "AND typeof(d.deadline) IN ('integer','real') AND d.deadline>? AND d.deadline<253402300800 "
+                "AND typeof(d.digest)='text' AND length(d.digest)=64 AND d.digest NOT GLOB '*[^a-f0-9]*' THEN "
+                "CASE WHEN s.id IS NULL AND m.id IS NULL THEN 'Absent' "
+                "WHEN s.id IS NOT NULL AND typeof(s.digest)='text' AND length(s.digest)=64 "
+                "AND s.digest NOT GLOB '*[^a-f0-9]*' THEN "
+                "CASE WHEN m.id IS NULL THEN 'Legacy' "
+                "WHEN typeof(m.pairing)='text' AND typeof(m.digest)='text' "
+                "AND m.pairing=d.digest AND m.digest=s.digest THEN 'Managed' "
+                "ELSE 'Unknown' END ELSE 'Unknown' END ELSE 'Unknown' END "
+                "FROM device AS d LEFT JOIN device_starter AS s ON s.id=d.id "
+                "LEFT JOIN device_starter_managed AS m ON m.id=d.id WHERE d.id=1",
+                (self.clock(),),
+            ).fetchone()
+            return row[0] if row and row[0] in {"Absent", "Legacy", "Managed", "Unknown"} else "Unknown"
+        except sqlite3.Error:
+            return "Unknown"
+
     def enroll_starter(self, *, managed=False):
         # Local explicit opt-in is authenticated with the existing full-agent secret.
         # The resulting credential never passes the ordinary device endpoint gate.
-        token = secrets.token_urlsafe(32)
-        with self.db:
-            if self.starter_managed():
-                return None
-            pairing_digest = self.device()[0]
-            digest = self.starter_fingerprint(token, pairing_digest)
-            self.db.execute("INSERT OR REPLACE INTO device_starter(id,digest) VALUES(1,?)",
-                            (digest,))
+        # Managed enrollment is create-only: even an old nonmanaged or
+        # inconsistent registration must be retired through its own route.
+        try:
+            with self.db:
+                if self.starter_managed():
+                    return None
+                if managed and (self.db.execute("SELECT 1 FROM device_starter WHERE id=1").fetchone()
+                                or self.db.execute("SELECT 1 FROM device_starter_managed WHERE id=1").fetchone()):
+                    return None
+                token = secrets.token_urlsafe(32)
+                pairing_digest = self.device()[0]
+                digest = self.starter_fingerprint(token, pairing_digest)
+                if managed:
+                    self.db.execute("INSERT INTO device_starter(id,digest) VALUES(1,?)", (digest,))
+                    self.db.execute("INSERT INTO device_starter_managed VALUES(1,?,?)", (pairing_digest, digest))
+                else:
+                    self.db.execute("INSERT OR REPLACE INTO device_starter(id,digest) VALUES(1,?)", (digest,))
+        except sqlite3.IntegrityError:
             if managed:
-                self.db.execute("INSERT OR REPLACE INTO device_starter_managed VALUES(1,?,?)",
-                                (pairing_digest, digest))
+                # A concurrent/inconsistent existing row must never be
+                # replaced; the transaction rolls back both inserts.
+                return None
+            raise
         return token
 
     def retire_unclaimed_managed_starter(self):
@@ -2311,6 +2347,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
             controls.append(control_form("center-action", label, value=key, inactive=inactive,
                                          reason=reason, scope=scope))
         main = (f'<section class="section" id="control-center" data-live><dl class="metrics">{"".join(rows)}</dl>'
+                f'<p class="muted" id="starter-registration">Starter registration: <strong>{esc(remote.starter_registration())}</strong>. Registration is not receiver readiness.</p>'
                 f'<div class="actions">{"".join(controls)}</div>'
                 f'<p role="status">{esc(remote.center_start_status())}</p>'
                 '<p class="muted">Controls need Windows permission and an idle, unlocked PC with CS2 closed. '
@@ -2749,7 +2786,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 scoped = remote.enroll_starter(managed=True)
                 if scoped is None:
-                    return self.send(409, "Retire the managed Starter before enrolling again.")
+                    return self.send(409, "An existing Starter registration must be retired before managed enrollment.")
                 payload = {"token": scoped}
         elif self.path == "/device/starter/enroll" and set(data) == {"opt_in"} and data["opt_in"] is True:
             scoped = remote.enroll_starter()
