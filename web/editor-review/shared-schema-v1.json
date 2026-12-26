@@ -1,0 +1,2168 @@
+{
+  "contractVersion": 1,
+  "scope": "Review-only canonical profile/graphics/CFG validation fixture; no write or runtime authority.",
+  "backendSource": "5141f649bdf00789d9bf5d8ea76e31d2e6d6fd96",
+  "catalogue": {
+    "profileFields": [
+      "ApplyNvidia",
+      "CfgDownloadUrl",
+      "DisableAcceleration",
+      "Height",
+      "Hue",
+      "LaunchApps",
+      "LaunchWebsiteEnabled",
+      "LaunchWebsiteUrl",
+      "LogitechDPI",
+      "PointerSpeed",
+      "ProfileName",
+      "RefreshHz",
+      "ScalingMode",
+      "SchemaVersion",
+      "Vibrance",
+      "VoicePushToTalkKey",
+      "Width"
+    ],
+    "profileCfgFiles": {
+      "FabMode": "fab.cfg",
+      "ArliMode": "arli.cfg",
+      "BrileMode": "brile.cfg",
+      "ArmlMode": "arml.cfg",
+      "OliMode": "oli.cfg",
+      "Provmode": "prov.cfg"
+    },
+    "profileDefaults": {
+      "FabMode": {
+        "PointerSpeed": 10,
+        "LogitechDPI": 800,
+        "DisableAcceleration": true,
+        "ApplyNvidia": true,
+        "Width": 1920,
+        "Height": 1080,
+        "RefreshHz": 360,
+        "Vibrance": 75,
+        "Hue": -1,
+        "ScalingMode": 2,
+        "VoicePushToTalkKey": "",
+        "LaunchApps": true,
+        "LaunchWebsiteEnabled": true,
+        "LaunchWebsiteUrl": "https://metastack.gg/"
+      },
+      "ArliMode": {
+        "PointerSpeed": 10,
+        "LogitechDPI": 800,
+        "DisableAcceleration": true,
+        "ApplyNvidia": true,
+        "Width": 1920,
+        "Height": 1080,
+        "RefreshHz": 360,
+        "Vibrance": 75,
+        "Hue": -1,
+        "ScalingMode": 2,
+        "VoicePushToTalkKey": "",
+        "LaunchApps": true,
+        "LaunchWebsiteEnabled": true,
+        "LaunchWebsiteUrl": "https://metastack.gg/"
+      },
+      "BrileMode": {
+        "PointerSpeed": 10,
+        "LogitechDPI": 800,
+        "DisableAcceleration": true,
+        "ApplyNvidia": true,
+        "Width": 1920,
+        "Height": 1080,
+        "RefreshHz": 360,
+        "Vibrance": 75,
+        "Hue": -1,
+        "ScalingMode": 2,
+        "VoicePushToTalkKey": "",
+        "LaunchApps": true,
+        "LaunchWebsiteEnabled": true,
+        "LaunchWebsiteUrl": "https://metastack.gg/"
+      },
+      "ArmlMode": {
+        "PointerSpeed": 10,
+        "LogitechDPI": 800,
+        "DisableAcceleration": true,
+        "ApplyNvidia": true,
+        "Width": 1920,
+        "Height": 1080,
+        "RefreshHz": 360,
+        "Vibrance": 75,
+        "Hue": -1,
+        "ScalingMode": 2,
+        "VoicePushToTalkKey": "",
+        "LaunchApps": true,
+        "LaunchWebsiteEnabled": true,
+        "LaunchWebsiteUrl": "https://metastack.gg/"
+      },
+      "OliMode": {
+        "PointerSpeed": 10,
+        "LogitechDPI": 800,
+        "DisableAcceleration": true,
+        "ApplyNvidia": true,
+        "Width": 1920,
+        "Height": 1080,
+        "RefreshHz": 360,
+        "Vibrance": 75,
+        "Hue": -1,
+        "ScalingMode": 2,
+        "VoicePushToTalkKey": "",
+        "LaunchApps": true,
+        "LaunchWebsiteEnabled": true,
+        "LaunchWebsiteUrl": "https://metastack.gg/"
+      },
+      "Provmode": {
+        "PointerSpeed": 8,
+        "LogitechDPI": 350,
+        "DisableAcceleration": true,
+        "ApplyNvidia": true,
+        "Width": 1920,
+        "Height": 1080,
+        "RefreshHz": 300,
+        "Vibrance": 75,
+        "Hue": -1,
+        "ScalingMode": 2,
+        "VoicePushToTalkKey": "",
+        "LaunchApps": true,
+        "LaunchWebsiteEnabled": true,
+        "LaunchWebsiteUrl": "https://metastack.gg/"
+      }
+    },
+    "profileNumericRules": {
+      "PointerSpeed": [
+        1,
+        20
+      ],
+      "LogitechDPI": [
+        100,
+        25600
+      ],
+      "Width": [
+        640,
+        7680
+      ],
+      "Height": [
+        480,
+        4320
+      ],
+      "RefreshHz": [
+        30,
+        600
+      ],
+      "Vibrance": [
+        0,
+        100
+      ],
+      "Hue": [
+        -1,
+        359
+      ],
+      "ScalingMode": [
+        2,
+        3,
+        5
+      ]
+    },
+    "profileBooleanFields": [
+      "DisableAcceleration",
+      "ApplyNvidia",
+      "LaunchApps",
+      "LaunchWebsiteEnabled"
+    ],
+    "graphicsRules": {
+      "Width": [
+        "range",
+        640,
+        7680
+      ],
+      "Height": [
+        "range",
+        480,
+        4320
+      ],
+      "RefreshHz": [
+        "range",
+        24,
+        600
+      ],
+      "AspectRatioMode": [
+        "enum",
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      "Fullscreen": [
+        "enum",
+        [
+          0,
+          1
+        ]
+      ],
+      "MSAASamples": [
+        "enum",
+        [
+          0,
+          2,
+          4,
+          8,
+          16
+        ]
+      ],
+      "ShadowQuality": [
+        "enum",
+        [
+          0,
+          1,
+          2,
+          3
+        ]
+      ],
+      "DynamicShadows": [
+        "enum",
+        [
+          0,
+          1
+        ]
+      ],
+      "TextureDetail": [
+        "enum",
+        [
+          0,
+          1,
+          2,
+          3
+        ]
+      ],
+      "ShaderQuality": [
+        "enum",
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      "ParticleDetail": [
+        "enum",
+        [
+          0,
+          1,
+          2,
+          3
+        ]
+      ],
+      "AmbientOcclusion": [
+        "enum",
+        [
+          0,
+          1,
+          2,
+          3
+        ]
+      ],
+      "HDRDetail": [
+        "enum",
+        [
+          -1,
+          0,
+          1,
+          2,
+          3
+        ]
+      ],
+      "NvidiaReflex": [
+        "enum",
+        [
+          0,
+          1,
+          2
+        ]
+      ],
+      "TextureFiltering": [
+        "enum",
+        [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      ],
+      "FSRDetail": [
+        "enum",
+        [
+          0,
+          1,
+          2,
+          3,
+          4
+        ]
+      ],
+      "VSync": [
+        "enum",
+        [
+          0,
+          1
+        ]
+      ],
+      "CMAA": [
+        "enum",
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    "requiredGraphicsSettings": [
+      "AmbientOcclusion",
+      "AspectRatioMode",
+      "CMAA",
+      "DynamicShadows",
+      "FSRDetail",
+      "Fullscreen",
+      "HDRDetail",
+      "MSAASamples",
+      "NvidiaReflex",
+      "ParticleDetail",
+      "ShaderQuality",
+      "ShadowQuality",
+      "TextureDetail",
+      "TextureFiltering",
+      "VSync"
+    ],
+    "viewerSchema": {
+      "version": 1,
+      "profiles": [
+        {
+          "name": "FabMode",
+          "cfg": "fab.cfg"
+        },
+        {
+          "name": "ArliMode",
+          "cfg": "arli.cfg"
+        },
+        {
+          "name": "BrileMode",
+          "cfg": "brile.cfg"
+        },
+        {
+          "name": "ArmlMode",
+          "cfg": "arml.cfg"
+        },
+        {
+          "name": "OliMode",
+          "cfg": "oli.cfg"
+        },
+        {
+          "name": "Provmode",
+          "cfg": "prov.cfg"
+        }
+      ],
+      "sections": [
+        {
+          "id": "profile",
+          "title": "Launcher settings",
+          "eyebrow": "PROFILE",
+          "source": "profile",
+          "omit": [
+            "SchemaVersion",
+            "ProfileName",
+            "CfgDownloadUrl"
+          ],
+          "fieldOverrides": {
+            "Width": {
+              "label": "Desktop Resolution Width",
+              "unit": " px"
+            },
+            "Height": {
+              "label": "Desktop Resolution Height",
+              "unit": " px"
+            },
+            "RefreshHz": {
+              "label": "Display Refresh Rate",
+              "unit": " Hz"
+            },
+            "ScalingMode": {
+              "label": "NVIDIA Scaling Mode"
+            }
+          }
+        },
+        {
+          "id": "graphicsPolicy",
+          "title": "Graphics policy",
+          "eyebrow": "CS2 DISPLAY",
+          "source": "graphics",
+          "omit": [
+            "SchemaVersion",
+            "ProfileName",
+            "Settings"
+          ],
+          "fieldOverrides": {
+            "ScalingMode": {
+              "label": "CS2 Scaling Mode",
+              "group": "Graphics policy"
+            }
+          }
+        },
+        {
+          "id": "graphicsSettings",
+          "title": "Graphics values",
+          "eyebrow": "CS2 DISPLAY",
+          "source": "graphics.Settings",
+          "omit": [],
+          "fieldOverrides": {
+            "Width": {
+              "label": "CS2 Resolution Width",
+              "unit": " px"
+            },
+            "Height": {
+              "label": "CS2 Resolution Height",
+              "unit": " px"
+            },
+            "RefreshHz": {
+              "label": "CS2 Refresh Rate",
+              "unit": " Hz"
+            }
+          }
+        }
+      ],
+      "groups": [
+        "Mouse",
+        "NVIDIA and display",
+        "Display",
+        "Voice",
+        "CS2 config",
+        "Launch actions",
+        "Graphics policy",
+        "Frame pacing",
+        "Presets",
+        "Metadata"
+      ],
+      "fields": {
+        "SchemaVersion": {
+          "label": "Schema Version",
+          "group": "Metadata"
+        },
+        "ProfileName": {
+          "label": "Profile Name",
+          "group": "Metadata"
+        },
+        "PointerSpeed": {
+          "label": "Windows Pointer Speed",
+          "group": "Mouse"
+        },
+        "LogitechDPI": {
+          "label": "Logitech DPI",
+          "group": "Mouse"
+        },
+        "DisableAcceleration": {
+          "label": "Disable Pointer Acceleration",
+          "group": "Mouse"
+        },
+        "ApplyNvidia": {
+          "label": "Apply NVIDIA Settings",
+          "group": "NVIDIA and display"
+        },
+        "Width": {
+          "label": "Resolution Width",
+          "group": "Display",
+          "unit": " px"
+        },
+        "Height": {
+          "label": "Resolution Height",
+          "group": "Display",
+          "unit": " px"
+        },
+        "RefreshHz": {
+          "label": "Refresh Rate",
+          "group": "Display",
+          "unit": " Hz"
+        },
+        "Vibrance": {
+          "label": "Digital Vibrance",
+          "group": "NVIDIA and display",
+          "unit": "%"
+        },
+        "Hue": {
+          "label": "NVIDIA Hue",
+          "group": "NVIDIA and display",
+          "values": {
+            "-1": "Driver default"
+          },
+          "unit": "\u00b0"
+        },
+        "ScalingMode": {
+          "label": "Scaling Mode",
+          "group": "NVIDIA and display",
+          "values": {
+            "2": "Stretch to fill",
+            "5": "Keep aspect ratio",
+            "3": "Center without scaling"
+          }
+        },
+        "VoicePushToTalkKey": {
+          "label": "Voice Push-to-Talk Key",
+          "group": "Voice"
+        },
+        "CfgDownloadUrl": {
+          "label": "CFG Download URL",
+          "group": "CS2 config"
+        },
+        "LaunchApps": {
+          "label": "Launch Apps",
+          "group": "Launch actions"
+        },
+        "LaunchWebsiteEnabled": {
+          "label": "Launch Website",
+          "group": "Launch actions"
+        },
+        "LaunchWebsiteUrl": {
+          "label": "Website URL",
+          "group": "Launch actions"
+        },
+        "DisplayPolicy": {
+          "label": "Display Policy",
+          "group": "Graphics policy",
+          "values": {
+            "ApplyPreset": "Apply saved preset",
+            "PreserveCurrent": "Preserve current display"
+          }
+        },
+        "RefreshPolicy": {
+          "label": "Refresh Policy",
+          "group": "Graphics policy",
+          "values": {
+            "Highest": "Highest supported",
+            "Exact": "Use specific Hz"
+          }
+        },
+        "AspectRatioMode": {
+          "label": "Aspect Ratio",
+          "group": "Display",
+          "values": {
+            "0": "4:3",
+            "1": "16:9",
+            "2": "16:10"
+          }
+        },
+        "Fullscreen": {
+          "label": "Display Mode",
+          "group": "Display",
+          "values": {
+            "0": "Windowed",
+            "1": "Fullscreen"
+          }
+        },
+        "MSAASamples": {
+          "label": "Multisampling Anti-Aliasing",
+          "group": "Presets",
+          "values": {
+            "0": "Disabled",
+            "2": "2\u00d7 MSAA",
+            "4": "4\u00d7 MSAA",
+            "8": "8\u00d7 MSAA",
+            "16": "16\u00d7 MSAA"
+          }
+        },
+        "ShadowQuality": {
+          "label": "Global Shadow Quality",
+          "group": "Presets",
+          "values": {
+            "0": "Low",
+            "1": "Medium",
+            "2": "High",
+            "3": "Very High"
+          }
+        },
+        "DynamicShadows": {
+          "label": "Dynamic Shadows",
+          "group": "Presets",
+          "values": {
+            "0": "Sun Only",
+            "1": "All"
+          }
+        },
+        "TextureDetail": {
+          "label": "Model / Texture Detail",
+          "group": "Presets",
+          "values": {
+            "0": "Low",
+            "1": "Medium",
+            "2": "High",
+            "3": "Very High"
+          }
+        },
+        "ShaderQuality": {
+          "label": "Shader Detail",
+          "group": "Presets",
+          "values": {
+            "0": "Low",
+            "1": "High",
+            "2": "Very High"
+          }
+        },
+        "ParticleDetail": {
+          "label": "Particle Detail",
+          "group": "Presets",
+          "values": {
+            "0": "Low",
+            "1": "Medium",
+            "2": "High",
+            "3": "Very High"
+          }
+        },
+        "AmbientOcclusion": {
+          "label": "Ambient Occlusion",
+          "group": "Presets",
+          "values": {
+            "0": "Disabled",
+            "1": "Legacy value 1",
+            "2": "Medium",
+            "3": "High"
+          }
+        },
+        "HDRDetail": {
+          "label": "High Dynamic Range",
+          "group": "Presets",
+          "values": {
+            "-1": "Quality",
+            "0": "Legacy value 0",
+            "1": "Legacy value 1",
+            "2": "Legacy value 2",
+            "3": "Performance"
+          }
+        },
+        "NvidiaReflex": {
+          "label": "NVIDIA Reflex Low Latency",
+          "group": "Frame pacing",
+          "values": {
+            "0": "Disabled",
+            "1": "Enabled",
+            "2": "Enabled + Boost"
+          }
+        },
+        "TextureFiltering": {
+          "label": "Texture Filtering",
+          "group": "Presets",
+          "values": {
+            "0": "Bilinear",
+            "1": "Trilinear",
+            "2": "Anisotropic 2\u00d7",
+            "3": "Anisotropic 4\u00d7",
+            "4": "Anisotropic 8\u00d7",
+            "5": "Anisotropic 16\u00d7"
+          }
+        },
+        "FSRDetail": {
+          "label": "FidelityFX Super Resolution",
+          "group": "Presets",
+          "values": {
+            "0": "Disabled",
+            "1": "Performance",
+            "2": "Balanced",
+            "3": "Quality",
+            "4": "Ultra Quality"
+          }
+        },
+        "VSync": {
+          "label": "Vertical Sync",
+          "group": "Frame pacing",
+          "values": {
+            "0": "Disabled",
+            "1": "Enabled"
+          }
+        },
+        "CMAA": {
+          "label": "CMAA2",
+          "group": "Presets",
+          "values": {
+            "0": "Disabled",
+            "1": "Enabled"
+          }
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "profile-defaults-FabMode",
+      "kind": "profile",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/fab.cfg"
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "FabMode",
+          "ScalingMode": 2,
+          "CfgDownloadUrl": "/v1/cfg/fab.cfg",
+          "PointerSpeed": 10,
+          "LogitechDPI": 800,
+          "DisableAcceleration": true,
+          "ApplyNvidia": true,
+          "Width": 1920,
+          "Height": 1080,
+          "RefreshHz": 360,
+          "Vibrance": 75,
+          "Hue": -1,
+          "VoicePushToTalkKey": "",
+          "LaunchApps": true,
+          "LaunchWebsiteEnabled": true,
+          "LaunchWebsiteUrl": "https://metastack.gg/"
+        }
+      }
+    },
+    {
+      "id": "graphics-defaults-FabMode",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "FabMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 2,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 2,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1280,
+            "Height": 960
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "profile-defaults-ArliMode",
+      "kind": "profile",
+      "profile": "ArliMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "ArliMode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/arli.cfg"
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "ArliMode",
+          "ScalingMode": 2,
+          "CfgDownloadUrl": "/v1/cfg/arli.cfg",
+          "PointerSpeed": 10,
+          "LogitechDPI": 800,
+          "DisableAcceleration": true,
+          "ApplyNvidia": true,
+          "Width": 1920,
+          "Height": 1080,
+          "RefreshHz": 360,
+          "Vibrance": 75,
+          "Hue": -1,
+          "VoicePushToTalkKey": "",
+          "LaunchApps": true,
+          "LaunchWebsiteEnabled": true,
+          "LaunchWebsiteUrl": "https://metastack.gg/"
+        }
+      }
+    },
+    {
+      "id": "graphics-defaults-ArliMode",
+      "kind": "graphics",
+      "profile": "ArliMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "ArliMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "ArliMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 2,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 2,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1280,
+            "Height": 960
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "profile-defaults-BrileMode",
+      "kind": "profile",
+      "profile": "BrileMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "BrileMode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/brile.cfg"
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "BrileMode",
+          "ScalingMode": 2,
+          "CfgDownloadUrl": "/v1/cfg/brile.cfg",
+          "PointerSpeed": 10,
+          "LogitechDPI": 800,
+          "DisableAcceleration": true,
+          "ApplyNvidia": true,
+          "Width": 1920,
+          "Height": 1080,
+          "RefreshHz": 360,
+          "Vibrance": 75,
+          "Hue": -1,
+          "VoicePushToTalkKey": "",
+          "LaunchApps": true,
+          "LaunchWebsiteEnabled": true,
+          "LaunchWebsiteUrl": "https://metastack.gg/"
+        }
+      }
+    },
+    {
+      "id": "graphics-defaults-BrileMode",
+      "kind": "graphics",
+      "profile": "BrileMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "BrileMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "BrileMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 2,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 2,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1920,
+            "Height": 1080
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "profile-defaults-ArmlMode",
+      "kind": "profile",
+      "profile": "ArmlMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "ArmlMode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/arml.cfg"
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "ArmlMode",
+          "ScalingMode": 2,
+          "CfgDownloadUrl": "/v1/cfg/arml.cfg",
+          "PointerSpeed": 10,
+          "LogitechDPI": 800,
+          "DisableAcceleration": true,
+          "ApplyNvidia": true,
+          "Width": 1920,
+          "Height": 1080,
+          "RefreshHz": 360,
+          "Vibrance": 75,
+          "Hue": -1,
+          "VoicePushToTalkKey": "",
+          "LaunchApps": true,
+          "LaunchWebsiteEnabled": true,
+          "LaunchWebsiteUrl": "https://metastack.gg/"
+        }
+      }
+    },
+    {
+      "id": "graphics-defaults-ArmlMode",
+      "kind": "graphics",
+      "profile": "ArmlMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "ArmlMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "ArmlMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 2,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 2,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1280,
+            "Height": 960
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "profile-defaults-OliMode",
+      "kind": "profile",
+      "profile": "OliMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "OliMode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/oli.cfg"
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "OliMode",
+          "ScalingMode": 2,
+          "CfgDownloadUrl": "/v1/cfg/oli.cfg",
+          "PointerSpeed": 10,
+          "LogitechDPI": 800,
+          "DisableAcceleration": true,
+          "ApplyNvidia": true,
+          "Width": 1920,
+          "Height": 1080,
+          "RefreshHz": 360,
+          "Vibrance": 75,
+          "Hue": -1,
+          "VoicePushToTalkKey": "",
+          "LaunchApps": true,
+          "LaunchWebsiteEnabled": true,
+          "LaunchWebsiteUrl": "https://metastack.gg/"
+        }
+      }
+    },
+    {
+      "id": "graphics-defaults-OliMode",
+      "kind": "graphics",
+      "profile": "OliMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "OliMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "OliMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 2,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 2,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1280,
+            "Height": 960
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "profile-defaults-Provmode",
+      "kind": "profile",
+      "profile": "Provmode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "Provmode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/prov.cfg"
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "Provmode",
+          "ScalingMode": 2,
+          "CfgDownloadUrl": "/v1/cfg/prov.cfg",
+          "PointerSpeed": 8,
+          "LogitechDPI": 350,
+          "DisableAcceleration": true,
+          "ApplyNvidia": true,
+          "Width": 1920,
+          "Height": 1080,
+          "RefreshHz": 300,
+          "Vibrance": 75,
+          "Hue": -1,
+          "VoicePushToTalkKey": "",
+          "LaunchApps": true,
+          "LaunchWebsiteEnabled": true,
+          "LaunchWebsiteUrl": "https://metastack.gg/"
+        }
+      }
+    },
+    {
+      "id": "graphics-defaults-Provmode",
+      "kind": "graphics",
+      "profile": "Provmode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "Provmode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "Provmode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 2,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 2,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1280,
+            "Height": 960
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-canonical-legacy-enums",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 16,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": -1,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0,
+          "Width": 1920,
+          "Height": 1080,
+          "RefreshHz": 360
+        },
+        "DisplayPolicy": "PreserveCurrent",
+        "RefreshPolicy": "Exact",
+        "ScalingMode": 5
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "FabMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Exact",
+          "ScalingMode": 5,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 16,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": -1,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1920,
+            "Height": 1080,
+            "RefreshHz": 360
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-fallback-scaling",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "FabMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 3,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 2,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1280,
+            "Height": 960
+          }
+        }
+      },
+      "profileScaling": 3
+    },
+    {
+      "id": "graphics-string",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": "4",
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "legacyWindows": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "FabMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 2,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 4,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1280,
+            "Height": 960
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-bool",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": true,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-float",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2.0,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-out-of-range",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0,
+          "Width": 639
+        }
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-unknown",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0,
+          "FutureField": 1
+        }
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "legacyWindows": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "FabMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 2,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 2,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1280,
+            "Height": 960
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-null",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": null,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-enum",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 3,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-missing-required",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-width-alone",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0,
+          "Width": 1280
+        }
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-exact-no-refresh",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        },
+        "RefreshPolicy": "Exact"
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-wrong-profile",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "OliMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-wrong-schema",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 2,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "legacyWindows": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "FabMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 2,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 2,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1280,
+            "Height": 960
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-missing-schema",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        }
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "legacyWindows": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "FabMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 2,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 2,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1280,
+            "Height": 960
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-unknown-top",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        },
+        "FutureField": 1
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "legacyWindows": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "FabMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 2,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 2,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1280,
+            "Height": 960
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "graphics-bad-display-policy",
+      "kind": "graphics",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "Settings": {
+          "AspectRatioMode": 0,
+          "Fullscreen": 1,
+          "MSAASamples": 2,
+          "ShadowQuality": 2,
+          "DynamicShadows": 1,
+          "TextureDetail": 1,
+          "ShaderQuality": 0,
+          "ParticleDetail": 1,
+          "AmbientOcclusion": 0,
+          "HDRDetail": 3,
+          "NvidiaReflex": 2,
+          "TextureFiltering": 3,
+          "FSRDetail": 0,
+          "VSync": 0,
+          "CMAA": 0
+        },
+        "DisplayPolicy": "Other"
+      },
+      "expected": {
+        "status": "reject"
+      },
+      "legacyWindows": {
+        "status": "accept",
+        "value": {
+          "SchemaVersion": 1,
+          "ProfileName": "FabMode",
+          "DisplayPolicy": "ApplyPreset",
+          "RefreshPolicy": "Highest",
+          "ScalingMode": 2,
+          "Settings": {
+            "AspectRatioMode": 0,
+            "Fullscreen": 1,
+            "MSAASamples": 2,
+            "ShadowQuality": 2,
+            "DynamicShadows": 1,
+            "TextureDetail": 1,
+            "ShaderQuality": 0,
+            "ParticleDetail": 1,
+            "AmbientOcclusion": 0,
+            "HDRDetail": 3,
+            "NvidiaReflex": 2,
+            "TextureFiltering": 3,
+            "FSRDetail": 0,
+            "VSync": 0,
+            "CMAA": 0,
+            "Width": 1280,
+            "Height": 960
+          }
+        }
+      },
+      "profileScaling": 2
+    },
+    {
+      "id": "profile-string",
+      "kind": "profile",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/fab.cfg",
+        "LogitechDPI": "800"
+      },
+      "expected": {
+        "status": "reject"
+      }
+    },
+    {
+      "id": "profile-bool-as-int",
+      "kind": "profile",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/fab.cfg",
+        "PointerSpeed": true
+      },
+      "expected": {
+        "status": "reject"
+      }
+    },
+    {
+      "id": "profile-bad-boolean",
+      "kind": "profile",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/fab.cfg",
+        "DisableAcceleration": 1
+      },
+      "expected": {
+        "status": "reject"
+      }
+    },
+    {
+      "id": "profile-deprecated-sensitivity",
+      "kind": "profile",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/fab.cfg",
+        "CS2Sensitivity": 2
+      },
+      "expected": {
+        "status": "reject"
+      }
+    },
+    {
+      "id": "profile-unsupported-field",
+      "kind": "profile",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/fab.cfg",
+        "FutureField": 1
+      },
+      "expected": {
+        "status": "reject"
+      }
+    },
+    {
+      "id": "profile-invalid-scaling",
+      "kind": "profile",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "ScalingMode": 4,
+        "CfgDownloadUrl": "/v1/cfg/fab.cfg"
+      },
+      "expected": {
+        "status": "reject"
+      }
+    },
+    {
+      "id": "profile-cfg-url-mismatch",
+      "kind": "profile",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/oli.cfg"
+      },
+      "expected": {
+        "status": "reject"
+      }
+    },
+    {
+      "id": "profile-negative-dpi",
+      "kind": "profile",
+      "profile": "FabMode",
+      "input": {
+        "SchemaVersion": 1,
+        "ProfileName": "FabMode",
+        "ScalingMode": 2,
+        "CfgDownloadUrl": "/v1/cfg/fab.cfg",
+        "LogitechDPI": 99
+      },
+      "expected": {
+        "status": "reject"
+      }
+    },
+    {
+      "id": "cfg-valid-opaque",
+      "kind": "cfg",
+      "profile": "FabMode",
+      "input": "// preserve this exact text\nsensitivity \"1.25\"\nbind \"r\" \"+reload\"\n",
+      "expected": {
+        "status": "accept",
+        "value": "// preserve this exact text\nsensitivity \"1.25\"\nbind \"r\" \"+reload\"\n"
+      },
+      "windowsSensitivityObservation": {
+        "status": "accept",
+        "value": "1.25"
+      }
+    },
+    {
+      "id": "cfg-missing",
+      "kind": "cfg",
+      "profile": "FabMode",
+      "input": "// no sensitivity\n",
+      "expected": {
+        "status": "reject"
+      },
+      "windowsSensitivityObservation": {
+        "status": "reject"
+      }
+    },
+    {
+      "id": "cfg-duplicate",
+      "kind": "cfg",
+      "profile": "FabMode",
+      "input": "sensitivity \"1\"\nsensitivity \"2\"\n",
+      "expected": {
+        "status": "reject"
+      },
+      "windowsSensitivityObservation": {
+        "status": "reject"
+      }
+    },
+    {
+      "id": "cfg-zero",
+      "kind": "cfg",
+      "profile": "FabMode",
+      "input": "sensitivity \"0\"\n",
+      "expected": {
+        "status": "reject"
+      },
+      "windowsSensitivityObservation": {
+        "status": "reject"
+      }
+    },
+    {
+      "id": "cfg-too-high",
+      "kind": "cfg",
+      "profile": "FabMode",
+      "input": "sensitivity \"20.1\"\n",
+      "expected": {
+        "status": "reject"
+      },
+      "windowsSensitivityObservation": {
+        "status": "reject"
+      }
+    },
+    {
+      "id": "cfg-nul",
+      "kind": "cfg",
+      "profile": "FabMode",
+      "input": "sensitivity \"1\"\n\u0000",
+      "expected": {
+        "status": "reject"
+      },
+      "legacyWindows": {
+        "status": "accept",
+        "value": "1"
+      },
+      "windowsSensitivityObservation": {
+        "status": "accept",
+        "value": "1"
+      }
+    }
+  ]
+}

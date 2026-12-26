@@ -31,6 +31,34 @@ from validation import PROFILE_CFG_FILES, normalize_graphics, normalize_profile,
 
 
 APP_VERSION = "0.1.1"
+# Source-review only; never infer editor auth or permission from this flag.
+EDITOR_PREVIEW_ASSETS = {
+    "editor-preview.mjs": "text/javascript; charset=utf-8",
+    "browser_strict_shared_draft_review.mjs": "text/javascript; charset=utf-8",
+    "browser_edit_profile_draft_review.mjs": "text/javascript; charset=utf-8",
+    "browser_public_bundle_read_review.mjs": "text/javascript; charset=utf-8",
+    "browser_graphics_history_draft_review.mjs": "text/javascript; charset=utf-8",
+    "browser_profile_editor_panel_review.mjs": "text/javascript; charset=utf-8",
+    "browser_cs2_graphics_panel_review.mjs": "text/javascript; charset=utf-8",
+    "shared-schema-v1.json": "application/json; charset=utf-8",
+}
+EDITOR_PREVIEW_ENTRY = b"""
+      <section id="editor-review" aria-label="Read-only editor preview">
+        <button id="editor-review-open" type="button" class="secondary-button">Preview Edit Profile / CS2 Settings (review only)</button>
+        <p id="editor-review-status" role="status" aria-live="polite">Nothing is saved or applied.</p>
+        <div id="editor-review-panels" hidden>
+          <button id="editor-review-close" type="button" class="secondary-button">Close previews</button>
+          <div id="editor-review-profile"></div>
+          <div id="editor-review-cs2"></div>
+        </div>
+      </section>
+      <script type="module" src="/editor-review/editor-preview.mjs"></script>
+"""
+
+
+def _editor_preview_review_enabled() -> bool:
+    return os.environ.get("CAFE_EDITOR_PREVIEW_REVIEW") == "1"
+
 MIN_WEB_ACTION_RUNNER_VERSION = "0.7.11"
 MIN_LOGFC_RUNNER_VERSION = "0.7.12"
 MIN_RDYREPEEK_RUNNER_VERSION = "0.7.13"
@@ -1410,6 +1438,8 @@ class ApiHandler(BaseHTTPRequestHandler):
             )
             headers["X-Frame-Options"] = "DENY"
         if filename == "app.html":
+            body = body.replace(b"<!-- EDITOR_PREVIEW_REVIEW_ENTRY -->",
+                                EDITOR_PREVIEW_ENTRY if _editor_preview_review_enabled() else b"")
             body = body.replace(b"@@APP_VERSION@@", html.escape(APP_VERSION).encode("ascii"))
             body = body.replace(b"@@APP_UPDATED_UTC@@", _app_page_updated_utc().encode("ascii"))
         self._send_bytes(200, body, content_type, cache_control="no-cache", headers=headers)
@@ -1448,6 +1478,21 @@ class ApiHandler(BaseHTTPRequestHandler):
 
         if len(parts) == 4 and parts[:2] == ["v1", "actions"] and parts[3] == "control":
             self._get_action_control(parts[2])
+            return
+
+        if len(parts) == 2 and parts[0] == "editor-review":
+            content_type = EDITOR_PREVIEW_ASSETS.get(parts[1])
+            if (not _editor_preview_review_enabled() or content_type is None or parsed.query
+                    or parsed.path != "/editor-review/" + parts[1]):
+                self._error(404, "not_found", "Preview asset was not found.")
+                return
+            try:
+                body = (Path(__file__).resolve().parent / "web" / "editor-review" / parts[1]).read_bytes()
+            except OSError:
+                self._error(503, "viewer_unavailable", "Preview asset is unavailable.")
+                return
+            self._send_bytes(200, body, content_type, cache_control="no-store",
+                             headers={"Referrer-Policy": "no-referrer"})
             return
 
         if not parts:

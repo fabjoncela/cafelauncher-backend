@@ -756,6 +756,44 @@ class ApiTests(unittest.TestCase):
         }
         return self.request("/v1/profiles/FabMode/sync", method="PUT", body=json.dumps(payload).encode(), token=token)
 
+    def test_editor_preview_is_default_off_and_read_only(self) -> None:
+        with patch.dict(os.environ):
+            os.environ.pop("CAFE_EDITOR_PREVIEW_REVIEW", None)
+            status, headers, page = self.request("/?editor-preview=1")
+            self.assertEqual(status, 200)
+            self.assertNotIn(b"editor-review-open", page)
+            self.assertNotIn(b"EDITOR_PREVIEW_REVIEW_ENTRY", page)
+            for asset in server.EDITOR_PREVIEW_ASSETS:
+                self.assertEqual(self.request("/editor-review/"+asset)[0], 404)
+        self.assertEqual(self.put_bundle(0, token="sync-token-"+"s"*40)[0], 200)
+        changed = graphics_payload()
+        changed["Settings"]["MSAASamples"] = 4
+        self.assertEqual(self.put_bundle(1, token="sync-token-"+"s"*40, graphics=changed)[0], 200)
+        with server._connect() as connection:
+            before = tuple(connection.execute("SELECT COUNT(*) FROM profile_revisions").fetchone()) + tuple(connection.execute("SELECT COUNT(*) FROM action_requests").fetchone())
+        with patch.dict(os.environ, {"CAFE_EDITOR_PREVIEW_REVIEW": "1"}):
+            status, headers, page = self.request("/")
+            self.assertEqual(status, 200)
+            self.assertIn(b"editor-review-open", page)
+            self.assertIn(b'src="/editor-review/editor-preview.mjs"', page)
+            self.assertIn("form-action 'none'", headers["Content-Security-Policy"])
+            self.assertIn(b'id="do-all-button"', page)
+            for asset, content_type in server.EDITOR_PREVIEW_ASSETS.items():
+                status, meta, body = self.request("/editor-review/"+asset)
+                self.assertEqual(status, 200)
+                self.assertEqual(meta["Content-Type"], content_type)
+                self.assertEqual(meta["Cache-Control"], "no-store")
+                self.assertEqual(body, (Path(__file__).parent/"web"/"editor-review"/asset).read_bytes())
+            for path in ("/editor-review/source-manifest.json", "/editor-review/unknown.mjs",
+                         "/editor-review/%65ditor-preview.mjs", "/editor-review/editor-preview.mjs?x=1"):
+                self.assertEqual(self.request(path)[0], 404)
+            for method in ("POST", "PUT"):
+                self.assertGreaterEqual(self.request("/editor-review/editor-preview.mjs", method=method, body=b"{}")[0], 400)
+            self.assertEqual(self.request("/v1/profiles/FabMode/bundle")[1]["X-Profile-Revision"], "2")
+        with server._connect() as connection:
+            after = tuple(connection.execute("SELECT COUNT(*) FROM profile_revisions").fetchone()) + tuple(connection.execute("SELECT COUNT(*) FROM action_requests").fetchone())
+        self.assertEqual(before, after)
+
     def test_web_app_status_page_and_profile_viewer_are_served(self) -> None:
         status, headers, home = self.request("/")
         self.assertEqual(status, 200)
