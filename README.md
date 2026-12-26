@@ -232,3 +232,47 @@ Keep mirrored validation rules synchronized with CafeLauncher's profile and grap
 - The app logs request method/path/status but not authorization headers or request bodies.
 - The API binds to loopback locally and in deployment; Tailscale Funnel provides the public HTTPS entry point. Do not expose the API listener directly to the internet.
 - Keep backups private. Do not commit `data/`, `.env`, or any real token.
+
+### Review-only Web Runner connection acknowledgement
+
+The optional `CAFELAUNCHER_RUNNER_READINESS_ENABLED=1` route is **off by default**
+and must stay off until the independently reviewed compatible Windows Runner
+has been released and owner approval obtained. The existing action session
+cookie and CSRF authorize creation of a separate 20-second challenge. Two
+independently random values are returned: a session-scoped check identifier and
+a one-use native acknowledgement capability; only hashes are retained. One
+challenge per session and 256 total active challenges are admitted. The native
+check-only URI carries the capability to the fixed HTTPS acknowledgement route;
+it cannot claim, cancel or execute any action. Status uses a fixed path and a
+header, not a raw ID in the URL; it is readable only by the existing browser
+session. Expired, malformed, cross-session and replayed checks fail closed.
+
+The first deliberate check can use the separate scheme, which the old
+cafelauncher action handler never receives. A successful check in the
+current tab enables automatic checks after refresh. A second path can skip the
+initial page button when an already-authenticated action receipt proves fresh
+Runner contact and its exact version matches the separately configured
+`CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION` after a real native release.
+Both settings default off/unset; no guessed version is admitted. No connected
+status or tokens are stored. A brand-new browser with no such evidence cannot
+know whether the external handler exists; required browser/Windows prompts
+cannot be bypassed. An external browser may still ask permission to open
+the app. Unknown or old installations remain unconfirmed and retain the
+existing safe warmup option. Responding is not an independent cryptographic
+attestation of the executable or proof that Steam/CS2 is ready; actions retain
+all existing checks. No raw identifiers, paths, credentials, device details, or
+result logs are added. No new action tickets, execution, or update behavior.
+
+
+**Optional first-ever automatic check, not implemented or enabled:** after the
+compatible native check-only handler is independently released and accepted,
+the owner could separately choose a single background attempt on an unknown
+Windows browser tab after first paint. That would use only the new separate
+scheme and existing short-lived one-use challenge, never the legacy action
+handler, no automatic retry, and no connected claim unless the fresh
+acknowledgement arrives. A browser may legitimately ask to open an external
+application or report no registered handler; a site cannot suppress or safely
+detect that prompt. Keep the present conservative behavior by default. The
+owner must decide whether first-visit convenience is worth the possibility of
+an external-protocol prompt on an old/uninstalled PC. No browser policy change,
+background service, local network listener, or broader permission is proposed.

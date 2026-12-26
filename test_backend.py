@@ -447,6 +447,89 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(json.loads(response_body)["requestId"], request_id)
         return request_id, session_cookie, csrf
 
+    def test_runner_readiness_known_release_is_explicit_exact_and_default_off(self) -> None:
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"0","CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.16"}):
+            self.assertFalse(server.ApiHandler._runner_readiness_known_release("0.7.16"))
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"1","CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":""}):
+            self.assertFalse(server.ApiHandler._runner_readiness_known_release("0.7.16"))
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"1","CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.16"}):
+            self.assertTrue(server.ApiHandler._runner_readiness_known_release("0.7.16"))
+            for invalid in ["0.7.15","0.7.17","0.7.16\n",None,16]:
+                self.assertFalse(server.ApiHandler._runner_readiness_known_release(invalid))
+
+    def test_runner_readiness_capability_only_on_configured_exact_action_receipt(self) -> None:
+        request_id, cookie, _ = self.create_action("detect-pc")
+        capability = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii").rstrip("=")
+        claim = json.dumps({"runnerVersion":"0.7.16","protocolVersion":1,"claimCapability":capability}).encode()
+        status, _, _ = self.request(f"/v1/actions/{request_id}/claim",method="POST",body=claim)
+        self.assertEqual(status,200)
+        browser = self.action_browser_headers(cookie)
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"1","CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.16"}):
+            body = json.loads(self.request(f"/v1/actions/{request_id}",headers=browser)[2])
+            self.assertIs(body["runnerReadinessProtocolSupported"],True)
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"1","CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.17"}):
+            body = json.loads(self.request(f"/v1/actions/{request_id}",headers=browser)[2])
+            self.assertNotIn("runnerReadinessProtocolSupported",body)
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"0","CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.16"}):
+            body = json.loads(self.request(f"/v1/actions/{request_id}",headers=browser)[2])
+            self.assertNotIn("runnerReadinessProtocolSupported",body)
+
+    def test_runner_readiness_nonce_is_one_use_same_session_bounded_and_disarmed(self) -> None:
+        session, csrf = self.create_action_session()
+        other, other_csrf = self.create_action_session()
+        browser = self.action_browser_headers(session, csrf)
+        create_path = "/v1/actions/readiness/challenge"
+        status_path = "/v1/actions/readiness/status"
+        ack_path = "/v1/actions/readiness/ack"
+        def create(headers=browser):
+            return self.request(create_path, method="POST", body=b"{}", headers=headers)
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED": "0"}):
+            self.assertEqual(create()[0], 503)
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED": "1"}):
+            self.assertEqual(create(self.action_browser_headers(session, "x"*43))[0], 403)
+            self.assertEqual(create(self.action_browser_headers(session, csrf, origin="https://other.invalid"))[0], 403)
+            code, headers, body = create()
+            self.assertEqual(code, 201)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            challenge = json.loads(body)
+            check, cap = challenge["checkId"], challenge["ackCapability"]
+            self.assertNotEqual(check, cap)
+            self.assertEqual(challenge["expiresInSeconds"], 20)
+            self.assertEqual(create()[0], 429)
+            headers = self.action_browser_headers(session)
+            headers["X-Cafe-Readiness-Id"] = check
+            foreign = self.action_browser_headers(other)
+            foreign["X-Cafe-Readiness-Id"] = check
+            self.assertEqual(self.request(status_path, headers=foreign)[0], 404)
+            self.assertEqual(json.loads(self.request(status_path, headers=headers)[2])["state"], "PENDING")
+            ack = b'{"protocolVersion":1,"runnerVersion":"0.7.15"}'
+            for bad in [b'{"protocolVersion":true,"runnerVersion":"0.7.15"}', b'{"protocolVersion":1,"runnerVersion":"0.7.15","runnerVersion":"0.7.15"}', b'{"protocolVersion":1,"runnerVersion":"0.7.15","device":"private"}', b'{"protocolVersion":1,"runnerVersion":"1.2.3x"}']:
+                self.assertIn(self.request(ack_path, method="POST", body=bad, token=cap)[0], [400,422])
+            self.assertEqual(self.request(ack_path, method="POST", body=ack, token=check)[0], 404)
+            self.assertEqual(self.request(ack_path, method="POST", body=ack, token=cap)[0], 204)
+            self.assertEqual(self.request(ack_path, method="POST", body=ack, token=cap)[0], 404)
+            result = json.loads(self.request(status_path, headers=headers)[2])
+            self.assertEqual(set(result), {"checkId","state","runnerVersion","acknowledgedUtc"})
+            self.assertEqual(result["state"], "CONNECTED")
+            self.assertEqual(result["runnerVersion"], "0.7.15")
+            with server._connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0], 0)
+                row = db.execute("SELECT * FROM runner_readiness_checks").fetchone()
+                self.assertNotIn(check, tuple(row))
+                self.assertNotIn(cap, tuple(row))
+                db.execute("UPDATE runner_readiness_checks SET expires_at = ?", (time.time()-1,))
+                db.commit()
+            self.assertEqual(self.request(status_path, headers=headers)[0], 404)
+            self.assertEqual(self.request(ack_path, method="POST", body=ack, token=cap)[0], 404)
+            challenge = json.loads(create()[2])
+            self.assertEqual(self.request(ack_path, method="POST", body=b'{"protocolVersion":1,"runnerVersion":"0.7.11"}', token=challenge["ackCapability"])[0],204)
+            headers["X-Cafe-Readiness-Id"] = challenge["checkId"]
+            self.assertEqual(json.loads(self.request(status_path,headers=headers)[2])["state"],"UPDATE_REQUIRED")
+            with server._connect() as db:
+                db.execute("UPDATE action_sessions SET expires_at = ?", (time.time()-1,))
+                db.commit()
+            self.assertEqual(self.request(status_path, headers=headers)[0],401)
+
     def test_profile_action_pins_revision_and_rejects_stale_page(self) -> None:
         request_id, session_cookie, csrf = self.create_action("apply-graphics", "FabMode")
         headers = self.action_browser_headers(session_cookie, csrf)
