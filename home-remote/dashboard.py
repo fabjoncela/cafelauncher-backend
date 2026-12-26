@@ -8,6 +8,7 @@ import http.client
 import html
 import ipaddress
 import json
+import logging
 import math
 import os
 import re
@@ -589,32 +590,64 @@ CENTER_START_STATES = {
 }
 
 
-def valid_center_report(data):
+def center_report_rejection(data):
+    """Fixed diagnostic reason only; never include submitted keys or values."""
     if not isinstance(data, dict) or set(data) != {"versions", "updates", "starter_version", "allowed", "receipt"}:
-        return False
+        return "center_shape"
     versions, updates, allowed, receipt = (data[k] for k in ("versions", "updates", "allowed", "receipt"))
     if not isinstance(versions, dict) or not versions.keys() <= {"cafe", "agent", "controller"}:
-        return False
+        return "versions_shape"
     if not all(isinstance(v, str) and CENTER_VERSION.fullmatch(v) for v in versions.values()):
-        return False
-    if (not isinstance(updates, dict) or not updates.keys() <= CENTER_COMPONENTS.keys()
-            or not all(isinstance(v, str) and v in CENTER_UPDATES for v in updates.values())):
-        return False
+        return "versions_value"
+    if not isinstance(updates, dict) or not updates.keys() <= CENTER_COMPONENTS.keys():
+        return "updates_shape"
+    if not all(isinstance(v, str) and v in CENTER_UPDATES for v in updates.values()):
+        return "updates_value"
     starter = data["starter_version"]
     if "starter" in updates:
         if not isinstance(starter, str) or not CENTER_VERSION.fullmatch(starter):
-            return False
+            return "starter_version_required"
     elif starter is not None:
-        return False
-    if (not isinstance(allowed, list) or len(allowed) > len(CENTER_ACTIONS)
-            or not all(isinstance(a, str) and a in CENTER_ACTIONS for a in allowed)
-            or len(set(allowed)) != len(allowed)):
-        return False
-    return receipt is None or (
-        isinstance(receipt, dict) and set(receipt) == {"id", "result"}
-        and isinstance(receipt["id"], str) and CENTER_JOB_ID.fullmatch(receipt["id"])
-        and isinstance(receipt["result"], str) and receipt["result"] in CENTER_RESULTS
-    )
+        return "starter_version_unexpected"
+    if not isinstance(allowed, list) or len(allowed) > len(CENTER_ACTIONS):
+        return "allowed_shape"
+    if not all(isinstance(a, str) and a in CENTER_ACTIONS for a in allowed):
+        return "allowed_value"
+    if len(set(allowed)) != len(allowed):
+        return "allowed_duplicate"
+    if receipt is not None:
+        if not isinstance(receipt, dict) or set(receipt) != {"id", "result"}:
+            return "receipt_shape"
+        if not isinstance(receipt["id"], str) or not CENTER_JOB_ID.fullmatch(receipt["id"]):
+            return "receipt_id"
+        if not isinstance(receipt["result"], str) or receipt["result"] not in CENTER_RESULTS:
+            return "receipt_result"
+    return None
+
+
+def valid_center_report(data):
+    return center_report_rejection(data) is None
+
+
+def note_center_report_rejection(server, reason):
+    # A device is already authenticated before this function is called.
+    # Emit only closed, rate-limited codes to the service journal. No raw JSON,
+    # addresses, headers, IDs, fingerprints, timestamps or authorization data.
+    codes = {"center_shape", "versions_shape", "versions_value", "updates_shape", "updates_value",
+             "starter_version_required", "starter_version_unexpected", "allowed_shape",
+             "allowed_value", "allowed_duplicate", "receipt_shape", "receipt_id", "receipt_result"}
+    if reason not in codes:
+        return
+    try:
+        now = time.monotonic()
+        last = getattr(server, "center_rejection_log", {})
+        if reason not in last or now - last[reason] >= 60:
+            last[reason] = now
+            server.center_rejection_log = last
+            logging.warning("Cafe Center report rejected: %s", reason)
+    except Exception:
+        # Diagnostics must never change admission or acknowledgment behavior.
+        pass
 
 
 SESSION_ACTIONS = {"close-cs2": "Close CS2", "end-cs2": "End CS2 task",
@@ -2954,7 +2987,10 @@ class Handler(BaseHTTPRequestHandler):
             names = V2_ACTIONS if v2 else ACTIONS
             center = data.get("center") if v2 else None
             expected = {"ready", "allowed", "center"} if v2 and "center" in data else {"ready", "allowed"}
-            if (set(data) != expected or ("center" in expected and not valid_center_report(center))
+            rejected_center = center_report_rejection(center) if "center" in expected else None
+            if rejected_center:
+                note_center_report_rejection(self.server, rejected_center)
+            if (set(data) != expected or rejected_center
                     or type(data["ready"]) is not bool
                     or not isinstance(data["allowed"], list) or len(data["allowed"]) > len(names)
                     or not all(isinstance(a, str) and a in names for a in data["allowed"])):

@@ -132,6 +132,8 @@ Managed Home Starter review: an interrupted first setup can retire only an unuse
 
 The owner-only Control Center at `/?view=center` uses the existing private Serve, same-origin forms, paired bearer and one-job admission. It displays version, health and update status for Cafe, Home Agent, Controller and optional Starter. Agent telemetry expires after 15 seconds and managed Starter telemetry after 10 seconds. Missing or unverified fields show Unknown.
 
+Source review for redacted Center report rejection diagnostics: authenticated malformed Center reports keep the same generic HTTP 400 rejection, with a fixed field/category reason emitted only to the service journal, at most once per category per minute. No submitted field values, identifiers, pairing data, headers or remote address are written. Exact valid report shape, action admission and one-time receipt semantics are unchanged. This diagnostic does not establish the cause or result of any earlier failed Check.
+
 Start uses the independently scoped managed Starter. Pause, Resume, Restart and Check for updates require advertised capability, Windows opt-in and idle gates. A claimed request is delivered once. Activity distinguishes deferred, expired, confirmed and unknown results. Update checks invoke verified Windows discovery without applying updates. Controller update availability is Unknown pending a verified production discovery route. Windows uninstall, local unpair, startup settings and repair remain local. Existing owner Settings still manage server-side pairing credentials.
 
 This source review requires compatible verified Windows artifacts and separate paired-PC acceptance.
