@@ -56,6 +56,37 @@ class StarterServePolicyTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.assertFalse(matching_private_starter_serve({**exact, **change}, origin, 8660))
 
+    def test_closed_topology_reasons_preserve_existing_admission(self):
+        from dashboard import classify_private_starter_serve, inspect_private_starter_serve
+        origin, endpoint, port = "https://fixture.test.ts.net:9443", "fixture.test.ts.net:9443", 8660
+        exact = {"TCP": {"9443": {"HTTPS": True}}, "Web": {endpoint: {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8660"}}}}}
+        cases = [
+            (exact, "verified"),
+            ({"untrusted": "FIXTURE SECRET"}, "invalid_configuration"),
+            ({**exact, "AllowFunnel": {"other.test.ts.net:9443": True}}, "same_port_funnel"),
+            ({**exact, "Foreground": {"fixture": {"TCP": {"9443": {"HTTPS": True}}}}}, "same_port_foreground"),
+            ({**exact, "TCP": {"9443": {"HTTPS": False}}}, "https_listener_mismatch"),
+            ({**exact, "Web": {}}, "web_route_mismatch"),
+            ({**exact, "Web": {endpoint: {"Handlers": {"/": {"Proxy": "http://secret.invalid:1234"}}}}}, "proxy_mismatch"),
+        ]
+        for config, reason in cases:
+            with self.subTest(reason=reason):
+                self.assertEqual(classify_private_starter_serve(config, origin, port), reason)
+                self.assertEqual(reason == "verified", __import__("dashboard").matching_private_starter_serve(config, origin, port))
+        def response(config):
+            return subprocess.CompletedProcess([], 0, json.dumps(config).encode())
+        with patch("dashboard.subprocess.run", side_effect=[response(exact), response(cases[-1][0])]) as run:
+            self.assertEqual(inspect_private_starter_serve(origin, port), {"serve":"verified","funnel":"proxy_mismatch","verified":False})
+            self.assertEqual(run.call_count, 2)
+        with patch("dashboard.subprocess.run", return_value=response(cases[2][0])) as run:
+            self.assertEqual(inspect_private_starter_serve(origin, port), {"serve":"same_port_funnel","funnel":"not_checked","verified":False})
+            self.assertEqual(run.call_count, 1)
+        for raw,reason in ((b"{" ,"invalid_response"),(b"x"*131073,"response_too_large")):
+            with patch("dashboard.subprocess.run", return_value=subprocess.CompletedProcess([],0,raw)):
+                self.assertEqual(inspect_private_starter_serve(origin,port)["serve"],reason)
+        with patch("dashboard.subprocess.run", side_effect=subprocess.TimeoutExpired([],0.8)):
+            self.assertEqual(inspect_private_starter_serve(origin,port)["serve"],"inspection_unavailable")
+
     def test_fixed_local_inspection_fail_closed_when_expired_or_unavailable(self):
         from dashboard import verify_private_starter_serve
 
@@ -884,6 +915,24 @@ class HTTPTests(unittest.TestCase):
         return self.http("POST", route, json.dumps(body), {
             "Authorization": "Bearer " + token, "Content-Type": "application/json",
         })
+
+    def test_explicit_private_topology_get_has_only_closed_owner_evidence(self):
+        from urllib.parse import urlsplit
+        self.paired_token()
+        host = urlsplit(self.server.origin).netloc
+        owner = {"Tailscale-User-Login": self.server.owner, "Host": host}
+        exact = {"serve":"verified","funnel":"same_port_funnel","verified":False}
+        with patch("dashboard.inspect_private_starter_serve", return_value=exact) as inspect:
+            self.assertEqual(self.http("GET", "/starter-topology", headers={"Host":host})[0],403)
+            self.assertEqual(self.http("GET", "/starter-topology", headers={**owner,"Host":"outside.test"})[0],403)
+            self.assertEqual(self.http("GET", "/starter-topology?ignored=1", headers=owner)[0],404)
+            self.assertEqual(self.http("POST", "/starter-topology", headers=owner)[0],403)
+            inspect.assert_not_called()
+            code, raw = self.http("GET", "/starter-topology", headers=owner)
+            self.assertEqual(code,200)
+            self.assertEqual(json.loads(raw),exact)
+            inspect.assert_called_once_with(self.server.origin,self.server.server_port)
+            self.assertIn("Starter registration: <strong>Absent</strong>", self.center_page())
 
     def test_root_is_canonical_and_temporary_routes_are_removed(self):
         owner = {"Tailscale-User-Login": self.server.owner}
