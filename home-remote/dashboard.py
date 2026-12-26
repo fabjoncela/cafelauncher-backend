@@ -2425,7 +2425,27 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
                 if not starter and can_start_agent:
                     reason = "Wait for a fresh Managed Starter check-in."
             else:
+                # Explain only observed gates. The report does not distinguish
+                # missing local opt-in from CS2, lock or other Windows checks.
                 reason = ""
+                if busy:
+                    reason = "Another job is active. Wait for its result or check Activity."
+                elif key not in report.get("allowed", ()):
+                    if not data["enrolled"]:
+                        reason = "Pair a Windows PC in Settings first."
+                    elif not fresh:
+                        reason = "Wait for a recent Home Agent check-in."
+                    elif not report:
+                        reason = "The Home Agent has not reported compatible Control Center information."
+                    elif key == "resume-agent" and not paused:
+                        reason = "The Home Agent is not paused."
+                    elif key != "resume-agent" and paused:
+                        reason = "Resume the Home Agent first."
+                    elif not ready and key != "resume-agent":
+                        reason = "Wait for the Home Agent to become ready."
+                    else:
+                        reason = ("Not currently allowed by Windows. Check the Control Center permissions in the "
+                                  "Home Agent tray Settings, unlock Windows and close CS2.")
             inactive = bool(reason) if key == "start-agent" else busy or key not in report.get("allowed", ())
             controls.append(control_form("center-action", label, value=key, inactive=inactive,
                                          reason=reason, scope=scope))
