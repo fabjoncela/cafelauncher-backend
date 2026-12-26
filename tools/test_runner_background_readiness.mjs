@@ -7,17 +7,18 @@ const evidenceEnd=source.indexOf("function updateReadinessFromProfileApply",evid
 const checkStart=source.indexOf("// Browser protocol launch cannot prove");
 const checkEnd=source.indexOf("function setActionsDisabled",checkStart);
 const card={dataset:{state:"unknown"}}, status={dataset:{state:"unknown"},textContent:""};
+const checkButton={disabled:false};
 const help={open:true,contains:()=>false}, overall={dataset:{state:"unknown"}}, readinessRunner={dataset:{state:"unknown"}};
 let pending=null, entries=[], response, reject=false, calls=[], frame=null, timer=null, time=1000, location={};
 const storage=new Map();
 const browser={platform:"Win32"};
 const sandbox=vm.createContext({
-  document:{activeElement:null,querySelector:s=>({"#runner-setup-card":card,"#runner-status":status,"#runner-setup-help":help,"#readiness-overall":overall,"#readiness-runner":readinessRunner}[s])},
-  navigator:browser,performance:{now:()=>time},activeRequest:false,getPendingRequest:()=>pending,loadRecentActions:()=>entries,
+  document:{activeElement:null,querySelector:s=>({"#runner-setup-card":card,"#runner-status":status,"#runner-setup-help":help,"#readiness-overall":overall,"#readiness-runner":readinessRunner,"#check-runner-connection":checkButton}[s])},
+  csrfToken:"fixture-csrf",navigator:browser,performance:{now:()=>time},activeRequest:false,getPendingRequest:()=>pending,loadRecentActions:()=>entries,
   setReadiness(id,text,kind="unknown"){readinessRunner.textContent=text;readinessRunner.dataset.state=kind;},setReadinessOverall(text,kind="unknown"){overall.textContent=text;overall.dataset.state=kind;},AbortController,setTimeout,clearTimeout,encodeURIComponent,
-  fetch:async(...args)=>{calls.push(args);if(reject)throw new Error("network");return response;},
+  fetch:async(...args)=>{calls.push(args);if(reject)throw new Error("network");return typeof response==="function"?response(args):response;},
   localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)},
-  sessionStorage:{getItem:()=>null,setItem(){}},
+  sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
   window:{location,requestAnimationFrame:f=>{frame=f;},setTimeout:f=>{timer=f;}},
 });
 vm.runInContext(source.slice(evidenceStart,evidenceEnd)+source.slice(checkStart,checkEnd),sandbox);
@@ -64,5 +65,42 @@ clear("Action evidence has changed.");resolveBody(state);await old;
 assert.equal(card.dataset.state,"unknown");assert.equal(status.textContent,"Action evidence has changed.");
 assert.match(source,/Dashboard ready\. Select an action/);
 assert.doesNotMatch(source,/Ready on this PC\. Select an action/);
-assert.doesNotMatch(source.slice(checkStart,checkEnd),/method:\s*"POST"|startAction\(|newRequestId\(/);
+assert.doesNotMatch(source.slice(checkStart,source.indexOf("// This marker",checkStart)),/method:\s*"POST"|startAction\(|newRequestId\(/);
 console.log("PASS: post-paint background recent proof, no new action, same-session fresh evidence, stale/mismatch/network/unsupported/pending refusal, and old response cannot overwrite new state.");
+
+// Unknown/legacy browser never automatically hits new protocol or creates challenge.
+clear();storage.delete("cafelauncher-readiness-check-v1");location.href="";
+const before=calls.length;
+await sandbox.checkRunnerConnection(false);
+assert.equal(calls.length,before); assert.equal(location.href,"");
+const challenge={checkId:"c".repeat(43),ackCapability:"d".repeat(43),expiresInSeconds:20};
+response=args=>args[0].endsWith("/challenge")?reply(challenge):reply({checkId:challenge.checkId,state:"CONNECTED",runnerVersion:"0.7.15",acknowledgedUtc:"2026-12-26T15:59:58Z"});
+await sandbox.checkRunnerConnection(true);
+assert.equal(location.href,"cafelauncher-check://v1/check/"+challenge.ackCapability);
+assert.equal(card.dataset.state,"ready");
+assert.equal(storage.get("cafelauncher-readiness-check-v1"),"1");
+assert.equal(calls.at(-2)[0],"/v1/actions/readiness/challenge");
+assert.equal(calls.at(-2)[1].method,"POST");
+assert.equal(calls.at(-1)[0],"/v1/actions/readiness/status");
+assert.equal(calls.at(-1)[1].headers["X-Cafe-Readiness-Id"],challenge.checkId);
+assert.equal(calls.at(-1)[1].method,"GET");
+assert.equal(checkButton.disabled,false);
+assert.equal(readinessRunner.dataset.state,"ready");
+assert.equal(overall.textContent,"Runner connected");
+response=args=>args[0].endsWith("/challenge")?reply(challenge):reply({checkId:challenge.checkId,state:"UPDATE_REQUIRED",runnerVersion:"0.7.11",acknowledgedUtc:"2026-12-26T15:59:58Z"});
+await sandbox.checkRunnerConnection(false);
+assert.equal(card.dataset.state,"update");
+assert.equal(readinessRunner.dataset.state,"warning");
+assert.equal(readinessRunner.textContent,"Update required");
+assert.equal(overall.textContent,"Not checked");
+
+assert.ok(![...storage.values()].includes(challenge.checkId) && ![...storage.values()].includes(challenge.ackCapability));
+clear();location.href="";
+response=args=>args[0].endsWith("/challenge")?reply(challenge):reply({checkId:"e".repeat(43),state:"CONNECTED",runnerVersion:"0.7.15",acknowledgedUtc:"2026-12-26T15:59:58Z"});
+await sandbox.checkRunnerConnection(false);
+assert.equal(card.dataset.state,"unknown"); assert.equal(storage.has("cafelauncher-readiness-check-v1"),false);
+location.href="";response=reply(challenge,stamp,false);
+await sandbox.checkRunnerConnection(true);
+assert.equal(location.href,"");assert.equal(card.dataset.state,"unknown");
+assert.doesNotMatch(source.slice(source.indexOf("// This marker"),checkEnd),/startAction\(|newRequestId\(|cafelauncher:\/\/v1\/run/);
+console.log("PASS: deliberate new check-only scheme, fresh nonce response, no old handler/modal path, unknown/disabled refuses, auto only prior successful handshake, no action.");

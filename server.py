@@ -67,6 +67,8 @@ ACTION_PROFILES = {
 ACTION_SESSION_COOKIE = "CafeLauncherActionSession"
 ACTION_SESSION_TTL_SECONDS = 3600
 ACTION_REQUEST_TTL_SECONDS = 90
+RUNNER_READINESS_TTL_SECONDS = 20
+MAX_RUNNER_READINESS_CHECKS = 256
 # The local runner stops a launcher subprocess after 120 seconds. Keep a short
 # reporting margin so a lost runner result becomes INTERRUPTED promptly.
 ACTION_RESULT_TTL_SECONDS = 180
@@ -250,6 +252,14 @@ def _initialize() -> None:
                 csrf_hash TEXT NOT NULL,
                 created_utc TEXT NOT NULL,
                 expires_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS runner_readiness_checks (
+                check_hash TEXT PRIMARY KEY,
+                capability_hash TEXT UNIQUE NOT NULL,
+                session_hash TEXT UNIQUE NOT NULL,
+                expires_at REAL NOT NULL,
+                runner_version TEXT,
+                acknowledged_utc TEXT
             );
             CREATE TABLE IF NOT EXISTS action_requests (
                 request_hash TEXT PRIMARY KEY,
@@ -596,6 +606,135 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "Vary": "Origin",
             },
         )
+
+    def _runner_readiness_enabled(self) -> bool:
+        # Review-only, off unless the independently reviewed native handler
+        # and user-facing route have actually been released and approved.
+        if os.environ.get("CAFELAUNCHER_RUNNER_READINESS_ENABLED") != "1":
+            self._error(503, "runner_readiness_unavailable", "Runner connection check is unavailable.")
+            return False
+        return True
+
+    def _readiness_json(self) -> object | None:
+        if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+            self._error(415, "invalid_readiness_body", "Runner connection check body is invalid.")
+            return None
+        body = self._body(256)
+        if body is None:
+            return None
+        def unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+            result: dict[str, object] = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate key")
+                result[key] = value
+            return result
+        try:
+            payload = json.loads(body.decode("utf-8"), object_pairs_hook=unique_pairs)
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            self._error(400, "invalid_readiness_body", "Runner connection check body is invalid.")
+            return None
+        if not isinstance(payload, dict):
+            self._error(400, "invalid_readiness_body", "Runner connection check body is invalid.")
+            return None
+        return payload
+
+    def _create_runner_readiness(self) -> None:
+        if not self._check_action_origin() or not self._runner_readiness_enabled():
+            return
+        browser = self._action_browser_session(require_csrf=True)
+        if browser is None:
+            return
+        session_hash, _session = browser
+        payload = self._readiness_json()
+        if payload is None:
+            return
+        if payload != {}:
+            self._error(422, "invalid_readiness_body", "Runner connection check body is invalid.")
+            return
+        check_id, capability = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        with _connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            session = connection.execute("SELECT expires_at FROM action_sessions WHERE session_hash = ? AND expires_at > ?", (session_hash, now)).fetchone()
+            if session is None:
+                connection.rollback()
+                self._error(401, "action_session_expired", "The browser session expired.")
+                return
+            connection.execute("DELETE FROM runner_readiness_checks WHERE expires_at <= ?", (now,))
+            if (connection.execute("SELECT 1 FROM runner_readiness_checks WHERE session_hash = ?", (session_hash,)).fetchone() or
+                connection.execute("SELECT COUNT(*) FROM runner_readiness_checks").fetchone()[0] >= MAX_RUNNER_READINESS_CHECKS):
+                connection.rollback()
+                self._error(429, "readiness_busy", "Wait before checking the Runner again.")
+                return
+            expires = min(now + RUNNER_READINESS_TTL_SECONDS, float(session["expires_at"]))
+            connection.execute("INSERT INTO runner_readiness_checks (check_hash, capability_hash, session_hash, expires_at) VALUES (?, ?, ?, ?)",
+                               (self._action_hash(check_id), self._action_hash(capability), session_hash, expires))
+            connection.commit()
+        self._send_json(201, {"checkId": check_id, "ackCapability": capability,
+                              "expiresInSeconds": max(0, int(expires - now))}, cache_control="no-store")
+
+    def _ack_runner_readiness(self) -> None:
+        if not self._runner_readiness_enabled():
+            return
+        # Native handler has no browser cookie and no action capability. Its
+        # one-use bearer can acknowledge only this exact connection challenge.
+        authorization = self.headers.get("Authorization", "")
+        if not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}\Z", authorization):
+            self._error(401, "invalid_readiness_capability", "Runner connection check was not accepted.")
+            return
+        payload = self._readiness_json()
+        if payload is None:
+            return
+        if (set(payload) != {"protocolVersion", "runnerVersion"} or type(payload["protocolVersion"]) is not int or
+            payload["protocolVersion"] != 1 or not isinstance(payload["runnerVersion"], str) or
+            not re.fullmatch(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\Z", payload["runnerVersion"])):
+            self._error(422, "invalid_readiness_body", "Runner connection check body is invalid.")
+            return
+        with _connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            updated = connection.execute(
+                "UPDATE runner_readiness_checks SET runner_version = ?, acknowledged_utc = ? "
+                "WHERE capability_hash = ? AND expires_at > ? AND acknowledged_utc IS NULL "
+                "AND session_hash IN (SELECT session_hash FROM action_sessions WHERE expires_at > ?)",
+                (payload["runnerVersion"], _utc_now(), self._action_hash(authorization[7:]), now, now),
+            )
+            if updated.rowcount != 1:
+                connection.rollback()
+                self._error(404, "readiness_not_found", "Runner connection check was not accepted.")
+                return
+            connection.commit()
+        self._send_bytes(204, b"", "application/octet-stream", cache_control="no-store")
+
+    def _get_runner_readiness(self) -> None:
+        if not self._check_action_origin() or not self._runner_readiness_enabled():
+            return
+        browser = self._action_browser_session(require_csrf=False)
+        if browser is None:
+            return
+        session_hash, _session = browser
+        check_id = self.headers.get("X-Cafe-Readiness-Id", "")
+        if not ACTION_ID.fullmatch(check_id):
+            self._error(404, "readiness_not_found", "Runner connection check is unavailable.")
+            return
+        with _connect() as connection:
+            row = connection.execute(
+                "SELECT runner_version, acknowledged_utc FROM runner_readiness_checks "
+                "WHERE check_hash = ? AND session_hash = ? AND expires_at > ? "
+                "AND session_hash IN (SELECT session_hash FROM action_sessions WHERE expires_at > ?)",
+                (self._action_hash(check_id), session_hash, time.time(), time.time()),
+            ).fetchone()
+        if row is None:
+            self._error(404, "readiness_not_found", "Runner connection check is unavailable.")
+            return
+        version = row["runner_version"]
+        if row["acknowledged_utc"] is None:
+            self._send_json(200, {"checkId": check_id, "state": "PENDING"}, cache_control="no-store")
+            return
+        current = all(self._runner_version_is_current(version, minimum_runner_version(action)) for action in ACTION_PROFILES)
+        self._send_json(200, {"checkId": check_id, "state": "CONNECTED" if current else "UPDATE_REQUIRED",
+                              "runnerVersion": version, "acknowledgedUtc": row["acknowledged_utc"]}, cache_control="no-store")
 
     def _create_action_request(self) -> None:
         if not self._check_action_origin():
@@ -1236,6 +1375,9 @@ class ApiHandler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         parts = [unquote(part) for part in parsed.path.strip("/").split("/") if part]
 
+        if parsed.path == "/v1/actions/readiness/status" and not parsed.query:
+            self._get_runner_readiness()
+            return
         if parts == ["v1", "actions", "session"]:
             self._get_action_session()
             return
@@ -1704,6 +1846,12 @@ class ApiHandler(BaseHTTPRequestHandler):
         parts = [unquote(part) for part in parsed.path.strip("/").split("/") if part]
         if parsed.path == "/v1/error-reports" and not parsed.query:
             self._post_error_report()
+            return
+        if parsed.path == "/v1/actions/readiness/challenge" and not parsed.query:
+            self._create_runner_readiness()
+            return
+        if parsed.path == "/v1/actions/readiness/ack" and not parsed.query:
+            self._ack_runner_readiness()
             return
         if parts == ["v1", "actions"]:
             self._create_action_request()

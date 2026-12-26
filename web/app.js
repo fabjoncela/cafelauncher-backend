@@ -768,13 +768,90 @@ function requestRunnerWarmupOnPageOpen() {
     return true;
   } catch { return false; }
 }
+// This marker only remembers that this tab deliberately received a new
+// check-protocol response. It is NOT connected status. Old or unknown handlers
+// are never automatically opened via the new scheme.
+const recentCheckCapabilityKey = "cafelauncher-readiness-check-v1";
+let readinessCheckInFlight = false;
+function canAutoCheckRunner() {
+  try { return sessionStorage.getItem(recentCheckCapabilityKey) === "1"; }
+  catch { return false; }
+}
+function rememberCheckProtocol() {
+  try { sessionStorage.setItem(recentCheckCapabilityKey,"1"); } catch {}
+}
+function forgetCheckProtocol() {
+  try { sessionStorage.removeItem(recentCheckCapabilityKey); } catch {}
+}
+async function checkRunnerConnection(deliberate = false) {
+  if (!isWindowsRunnerBrowser() || activeRequest || getPendingRequest() ||
+      readinessCheckInFlight || !csrfToken || (!deliberate && !canAutoCheckRunner())) return;
+  readinessCheckInFlight = true;
+  const generation = ++runnerSetupEvidenceGeneration;
+  const current = () => generation === runnerSetupEvidenceGeneration && !activeRequest && !getPendingRequest();
+  const button = document.querySelector("#check-runner-connection");
+  button.disabled = true;
+  renderRunnerSetup("checking", "Checking Runner connection...");
+  const controller = new AbortController();
+  const started = performance.now();
+  const deadline = setTimeout(() => controller.abort(), 20000);
+  const common = {credentials:"same-origin",cache:"no-store",redirect:"error",signal:controller.signal};
+  try {
+    const response = await fetch("/v1/actions/readiness/challenge", {...common, method:"POST",
+      headers:{"Content-Type":"application/json","X-Cafe-CSRF":csrfToken},body:"{}"});
+    const challenge = response.ok ? await response.json() : null;
+    const validId = value => typeof value === "string" && /^[A-Za-z0-9_-]{43}(?![\s\S])/.test(value);
+    if (!current()) return;
+    if (!challenge || !validId(challenge.checkId) || !validId(challenge.ackCapability) ||
+        challenge.checkId === challenge.ackCapability || !Number.isInteger(challenge.expiresInSeconds) ||
+        challenge.expiresInSeconds <= 0 || challenge.expiresInSeconds > 20 || controller.signal.aborted || performance.now() >= started + 20000) {
+      forgetCheckProtocol();
+      clearRunnerSetupEvidence("Runner connection check unavailable.");
+      return;
+    }
+    const ends = Math.min(started + 20000, performance.now() + challenge.expiresInSeconds * 1000);
+    // Separate check-only URI, never the installed legacy action handler.
+    window.location.href = `cafelauncher-check://v1/check/${challenge.ackCapability}`;
+    while (current() && !controller.signal.aborted && performance.now() < ends) {
+      const result = await fetch("/v1/actions/readiness/status", {...common,method:"GET",
+        headers:{"X-Cafe-Readiness-Id":challenge.checkId}});
+      const state = result.ok ? await result.json() : null;
+      const observedAt = performance.now();
+      if (!current()) return;
+      if (controller.signal.aborted || !state || state.checkId !== challenge.checkId || observedAt >= ends) break;
+      if (state.state === "CONNECTED" || state.state === "UPDATE_REQUIRED") {
+        const version = state.runnerVersion;
+        const age = Date.parse(result.headers.get("Date") || "") - Date.parse(state.acknowledgedUtc || "");
+        if (typeof version !== "string" || !/^\d{1,9}\.\d{1,9}\.\d{1,9}(?![\s\S])/.test(version) ||
+            !Number.isFinite(age) || age < -2000 || age > 20000) break;
+        rememberCheckProtocol();
+        runnerSetupFreshUntil = observedAt + RUNNER_SETUP_FRESH_MS - Math.max(0,age);
+        if (state.state === "CONNECTED") {
+          renderRunnerSetup("ready", `Runner connected · v${version}`);
+          updateReadinessFromRunner({runnerVersion:version});
+        } else renderRunnerSetup("update", `Runner v${version} needs an update.`);
+        return;
+      }
+      if (state.state !== "PENDING") break;
+      await new Promise(resolve => setTimeout(resolve, 750));
+    }
+    if (current()) { forgetCheckProtocol(); clearRunnerSetupEvidence("Runner connection not confirmed."); }
+  } catch {
+    if (current()) { forgetCheckProtocol(); clearRunnerSetupEvidence("Runner connection not confirmed."); }
+  } finally {
+    clearTimeout(deadline);
+    controller.abort();
+    readinessCheckInFlight = false;
+    button.disabled = false;
+  }
+}
 function scheduleInitialRunnerCheck() {
   // Give the page an initial paint first; neither status lookup nor the
   // existing warmup URI is awaited by initialization or profile rendering.
   const check = () => window.setTimeout(() => {
     if (activeRequest || getPendingRequest()) return;
-    void checkRecentRunnerOnPageOpen();
-    requestRunnerWarmupOnPageOpen();
+    if (canAutoCheckRunner() && isWindowsRunnerBrowser() && csrfToken) void checkRunnerConnection();
+    else { void checkRecentRunnerOnPageOpen(); requestRunnerWarmupOnPageOpen(); }
   }, 0);
   if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(check);
   else check();
@@ -1195,4 +1272,5 @@ document.querySelector("#clear-recent-button").addEventListener("click", () => {
 });
 renderRecentActions();
 window.setInterval(() => { updateLiveActionTimer(latestActionState); expireRunnerSetupEvidence(); }, 1000);
+document.querySelector("#check-runner-connection").addEventListener("click", () => void checkRunnerConnection(true));
 initialize().then(scheduleInitialRunnerCheck);
