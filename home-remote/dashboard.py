@@ -629,14 +629,43 @@ def valid_center_report(data):
     return center_report_rejection(data) is None
 
 
+CENTER_POLL_REJECTION_CODES = frozenset({
+    "center_shape", "versions_shape", "versions_value", "updates_shape", "updates_value",
+    "starter_version_required", "starter_version_unexpected", "allowed_shape",
+    "allowed_value", "allowed_duplicate", "receipt_shape", "receipt_id", "receipt_result",
+    "poll_content_type", "poll_body", "poll_shape", "poll_ready", "poll_allowed_shape",
+    "poll_allowed_value", "poll_allowed_duplicate", "poll_processing",
+})
+
+
+def device_v2_poll_rejection(data):
+    """Closed diagnostic classification; retains the existing poll admission rules."""
+    if not isinstance(data, dict):
+        return "poll_body"
+    if "center" in data:
+        reason = center_report_rejection(data["center"])
+        if reason:
+            return reason
+    expected = {"ready", "allowed", "center"} if "center" in data else {"ready", "allowed"}
+    if set(data) != expected:
+        return "poll_shape"
+    if type(data["ready"]) is not bool:
+        return "poll_ready"
+    allowed = data["allowed"]
+    if not isinstance(allowed, list) or len(allowed) > len(V2_ACTIONS):
+        return "poll_allowed_shape"
+    if not all(isinstance(a, str) and a in V2_ACTIONS for a in allowed):
+        return "poll_allowed_value"
+    if len(set(allowed)) != len(allowed):
+        return "poll_allowed_duplicate"
+    return None
+
+
 def note_center_report_rejection(server, reason):
     # A device is already authenticated before this function is called.
     # Emit only closed, rate-limited codes to the service journal. No raw JSON,
     # addresses, headers, IDs, fingerprints, timestamps or authorization data.
-    codes = {"center_shape", "versions_shape", "versions_value", "updates_shape", "updates_value",
-             "starter_version_required", "starter_version_unexpected", "allowed_shape",
-             "allowed_value", "allowed_duplicate", "receipt_shape", "receipt_id", "receipt_result"}
-    if reason not in codes:
+    if reason not in CENTER_POLL_REJECTION_CODES:
         return
     try:
         now = time.monotonic()
@@ -2866,6 +2895,15 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Invalid request body.")
         return self.rfile.read(length).decode("utf-8")
 
+    def reject_authenticated_v2_poll(self, reason):
+        # Only the authenticated exact v2 poll call sites below may emit this.
+        # Keep the previous generic response body/status for older clients.
+        if reason not in CENTER_POLL_REJECTION_CODES:
+            reason = "poll_processing"
+        note_center_report_rejection(self.server, reason)
+        self.send(400, "Invalid or expired device request.",
+                  headers=(("X-Cafe-Poll-Rejection", reason),))
+
     def device_request(self):
         auth = self.headers.get("Authorization", "")
         enrollment = self.path == "/device/enroll"
@@ -2880,10 +2918,20 @@ class Handler(BaseHTTPRequestHandler):
         if not authorized:
             self.send(401, "Device pairing is invalid.")
             return
+        v2_poll = self.path == "/device/v2/poll"
         if self.headers.get_content_type() != "application/json":
+            if v2_poll:
+                return self.reject_authenticated_v2_poll("poll_content_type")
             raise ValueError("JSON required.")
-        data = json.loads(self.read_body())
+        try:
+            data = json.loads(self.read_body())
+        except (ValueError, TimeoutError):
+            if v2_poll:
+                return self.reject_authenticated_v2_poll("poll_body")
+            raise
         if not isinstance(data, dict):
+            if v2_poll:
+                return self.reject_authenticated_v2_poll("poll_body")
             raise ValueError("Invalid request body.")
         if enrollment and not data:
             payload = {"token": remote.enroll()}
@@ -2986,21 +3034,24 @@ class Handler(BaseHTTPRequestHandler):
             v2 = self.path == "/device/v2/poll"
             names = V2_ACTIONS if v2 else ACTIONS
             center = data.get("center") if v2 else None
-            expected = {"ready", "allowed", "center"} if v2 and "center" in data else {"ready", "allowed"}
-            rejected_center = center_report_rejection(center) if "center" in expected else None
-            if rejected_center:
-                note_center_report_rejection(self.server, rejected_center)
-            if (set(data) != expected or rejected_center
+            if v2:
+                rejected = device_v2_poll_rejection(data)
+                if rejected:
+                    return self.reject_authenticated_v2_poll(rejected)
+            elif (set(data) != {"ready", "allowed"}
                     or type(data["ready"]) is not bool
                     or not isinstance(data["allowed"], list) or len(data["allowed"]) > len(names)
                     or not all(isinstance(a, str) and a in names for a in data["allowed"])):
                 raise ValueError("Invalid device poll.")
-            if v2 and len(set(data["allowed"])) != len(data["allowed"]):
-                raise ValueError("Duplicate capabilities.")
             hints = self.headers.get_all("X-Cafe-Play-Blocker", [])
             hint = hints[0] if v2 and len(hints) == 1 and hints[0] in PLAY_HINTS else None
-            payload = {"job": remote.poll(data["ready"], data["allowed"], v2=v2,
-                                         about=agent_about_headers(self.headers), play_hint=hint, center=center)}
+            try:
+                payload = {"job": remote.poll(data["ready"], data["allowed"], v2=v2,
+                                             about=agent_about_headers(self.headers), play_hint=hint, center=center)}
+            except (ValueError, TimeoutError):
+                if v2:
+                    return self.reject_authenticated_v2_poll("poll_processing")
+                raise
             if v2:
                 if center is not None or self.headers.get_all("X-Cafe-Control-Center", []) == ["1"]:
                     payload["control_center_v1"] = True
