@@ -10,10 +10,11 @@ assert.ok(stack.indexOf('id="logfc-button"')<stack.indexOf('id="rdyrepeek-button
 assert.match(stack,/id="logfc-button" type="button" aria-describedby="logfc-description" disabled>logFc/);
 assert.match(stack,/id="rdyrepeek-button" type="button" aria-describedby="rdyrepeek-description" disabled>rdyrepeek/);
 assert.ok(html.indexOf('id="runner-setup-card"') < html.indexOf('class="quick-actions-stack"'));
-assert.ok(html.indexOf('class="quick-actions-stack"')<html.indexOf("<main>"));
-assert.match(css,/min-width: 1280px\)\s*\{[\s\S]*?grid-template-columns: minmax\(0, 224px\) minmax\(0, 1fr\) minmax\(0, 280px\)[\s\S]*?main \{ grid-column: 2; grid-row: 1/);
+assert.ok(html.indexOf('id="profile-select"')<html.indexOf('class="quick-actions-stack"'));
+assert.ok(html.indexOf('class="quick-actions-stack"')<html.indexOf('class="action-area"'));
+assert.match(css,/min-width: 1280px\)\s*\{[\s\S]*?grid-template-columns: minmax\(0, 224px\) minmax\(0, 1fr\) minmax\(0, 280px\)[\s\S]*?\.profile-area, \.action-area \{ grid-column: 2/);
 assert.match(css,/min-width: 1280px\) and \(min-height: 650px\).*quick-actions-stack \{ position: sticky/);
-assert.match(css,/max-width: 999px[\s\S]*?\.quick-actions-stack \{ grid-column: 1; grid-row: 2; \}[\s\S]*?main \{ grid-column: 1; grid-row: 3/);
+assert.match(css,/max-width: 999px[\s\S]*?\.quick-actions-stack \{ grid-column: 1; grid-row: 3; \}[\s\S]*?\.action-area \{ grid-column: 1; grid-row: 4/);
 assert.match(css,/\.quick-actions-stack \.do-all-panel button:focus-visible/);
 assert.match(js,/const actionButtons = \[doAllButton, logFcButton, readyRepeekButton,/);
 assert.equal((js.match(/logFcButton\.addEventListener\("click"/g)||[]).length,1);

@@ -69,14 +69,14 @@ expect("unknown",true,/not confirmed/);
 // Layout is side-by-side/falling back to natural flow, not a floating overlay.
 assert.equal((html.match(/id="runner-setup-card"/g)||[]).length,1);
 assert.equal((html.match(/id="runner-status"/g)||[]).length,1);
-assert.ok(html.indexOf('id="runner-setup-card"') < html.indexOf("<main>"));
+assert.ok(html.indexOf('id="runner-setup-card"') < html.indexOf('id="profile-select"'));
 assert.match(html,/ONE-TIME WINDOWS SETUP/);
 assert.match(html,/No admin rights are needed/);
 assert.match(html,/Deep Freeze/);
 assert.match(html,/id="runner-setup-help" open/);
 assert.match(html,/role="status" aria-live="polite">Runner connection not confirmed/);
 assert.match(css,/min-width: 1000px.*position: sticky/);
-assert.match(css,/max-width: 999px[\s\S]*?main \{ grid-column: 1; grid-row: 3/);
+assert.match(css,/max-width: 999px[\s\S]*?\.profile-area \{ grid-column: 1; grid-row: 2/);
 assert.match(css,/\.install-panel \.runner-status \{[^}]*color: var\(--red\)/);
 assert.match(css,/\.install-panel summary:focus-visible/);
 assert.match(source,/expireRunnerSetupEvidence\(\); \}, 1000\)/);

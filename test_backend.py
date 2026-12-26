@@ -638,7 +638,7 @@ class ApiTests(unittest.TestCase):
         self.assertIn(b'id="logfc-button"', home)
         self.assertIn(b'id="rdyrepeek-button"', home)
         self.assertIn(b'startAction("rdyrepeek")', app_js)
-        self.assertLess(home.index(b'id="logfc-button"'), home.index(b'id="do-all-button"'))
+        self.assertLess(home.index(b'id="do-all-button"'), home.index(b'id="logfc-button"'))
         self.assertEqual(home.count(b'id="do-all-button"'), 1)
         self.assertEqual(home.count(b'id="logfc-button"'), 1)
         self.assertEqual(home.count(b'id="rdyrepeek-button"'), 1)

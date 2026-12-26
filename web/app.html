@@ -24,6 +24,7 @@
     </div>
   </header>
 
+  <main>
   <div class="dashboard-layout">
     <aside id="runner-setup-card" class="panel install-panel" data-state="unknown" aria-labelledby="install-heading">
       <p class="eyebrow">ONE-TIME WINDOWS SETUP</p>
@@ -37,24 +38,7 @@
       </details>
     </aside>
 
-    <aside class="quick-actions-stack" aria-label="Quick actions">
-      <section class="panel do-all-panel" aria-labelledby="logfc-heading">
-        <div>
-          <h2 id="logfc-heading">logFc</h2>
-          <p id="logfc-description">Sign in to FACEIT and connect Anti-Cheat for the selected profile using this PC’s CafeLauncher settings.</p>
-        </div>
-        <button id="logfc-button" type="button" aria-describedby="logfc-description" disabled>logFc</button>
-      </section>
-      <section class="panel do-all-panel" aria-labelledby="rdyrepeek-heading">
-        <div>
-          <h2 id="rdyrepeek-heading">rdyrepeek</h2>
-          <p id="rdyrepeek-description">Enable Repeek and Match Ready in the Chrome profile you use for FACEIT.</p>
-        </div>
-        <button id="rdyrepeek-button" type="button" aria-describedby="rdyrepeek-description" disabled>rdyrepeek</button>
-      </section>
-    </aside>
-
-    <main>
+    <div class="profile-area">
     <section class="panel intro-panel">
       <p>Actions run on this Windows PC under its current user and Steam session. Keep this page open to see progress and results.</p>
       <p id="service-status" class="status-line" role="status" aria-live="polite">Connecting to CafeLauncher…</p>
@@ -78,6 +62,26 @@
       <p id="do-all-description" class="profile-do-all-description">Open Steam if needed, wait for its signed-in session, and check the CS2 install. Reuse a verified FACEIT session when possible, or use logFc to verify the configured account. Finish any manual sign-in on this PC before Apply Profile, Game Graphics, and Play + Exec.</p>
     </section>
 
+    </div>
+
+    <aside class="quick-actions-stack" aria-label="Quick actions">
+      <section class="panel do-all-panel" aria-labelledby="logfc-heading">
+        <div>
+          <h2 id="logfc-heading">logFc</h2>
+          <p id="logfc-description">Sign in to FACEIT and connect Anti-Cheat for the selected profile using this PC’s CafeLauncher settings.</p>
+        </div>
+        <button id="logfc-button" type="button" aria-describedby="logfc-description" disabled>logFc</button>
+      </section>
+      <section class="panel do-all-panel" aria-labelledby="rdyrepeek-heading">
+        <div>
+          <h2 id="rdyrepeek-heading">rdyrepeek</h2>
+          <p id="rdyrepeek-description">Enable Repeek and Match Ready in the Chrome profile you use for FACEIT.</p>
+        </div>
+        <button id="rdyrepeek-button" type="button" aria-describedby="rdyrepeek-description" disabled>rdyrepeek</button>
+      </section>
+    </aside>
+
+    <div class="action-area">
     <section class="action-grid" aria-label="Profile actions">
       <section class="panel action-panel" aria-labelledby="apply-heading">
         <h2 id="apply-heading">1. Apply profile</h2>
@@ -152,8 +156,9 @@
         <p id="readiness-note" class="readiness-note">The check only reads local status. It does not apply settings or save PC paths.</p>
       </div>
     </details>
-    </main>
+    </div>
   </div>
+  </main>
 
   <dialog id="confirm-dialog" class="confirm-dialog">
     <div>
