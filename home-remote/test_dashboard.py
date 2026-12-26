@@ -136,8 +136,23 @@ class StateTests(unittest.TestCase):
         self.assertEqual(repo.starter_registration(), "Unknown")
         self.pair()
         self.assertEqual(repo.starter_registration(), "Absent")
+        device = repo.db.execute("SELECT digest,deadline FROM device WHERE id=1").fetchone()
+        for bad_deadline in ("not-a-time", b"deadline", float("inf")):
+            with self.subTest(bad_deadline=bad_deadline), repo.db:
+                repo.db.execute("UPDATE device SET deadline=? WHERE id=1", (bad_deadline,))
+                self.assertEqual(repo.starter_registration(), "Unknown")
+        with repo.db:
+            repo.db.execute("UPDATE device SET deadline=?,digest=? WHERE id=1", (device[1], device[0].encode()))
+            self.assertEqual(repo.starter_registration(), "Unknown")
+            repo.db.execute("UPDATE device SET digest=? WHERE id=1", (device[0],))
+        self.assertEqual(repo.starter_registration(), "Absent")
         legacy = repo.enroll_starter()
         self.assertEqual(repo.starter_registration(), "Legacy")
+        legacy_digest = repo.db.execute("SELECT digest FROM device_starter WHERE id=1").fetchone()[0]
+        with repo.db:
+            repo.db.execute("UPDATE device_starter SET digest=? WHERE id=1", (legacy_digest.encode(),))
+            self.assertEqual(repo.starter_registration(), "Unknown")
+            repo.db.execute("UPDATE device_starter SET digest=? WHERE id=1", (legacy_digest,))
         with repo.db:
             repo.db.execute("UPDATE device_starter SET heartbeat=?,ready=1,request_id=?,requested=?,state='claimed' WHERE id=1",
                             (self.now, "F" * 43, self.now))
@@ -159,6 +174,14 @@ class StateTests(unittest.TestCase):
         self.assertIsNotNone(managed)
         repo.starter_poll(False)
         self.assertEqual(repo.starter_registration(), "Managed")
+        metadata = repo.db.execute("SELECT pairing,digest FROM device_starter_managed WHERE id=1").fetchone()
+        with repo.db:
+            for index in (0, 1):
+                bad = list(metadata)
+                bad[index] = bad[index].encode()
+                repo.db.execute("UPDATE device_starter_managed SET pairing=?,digest=? WHERE id=1", bad)
+                self.assertEqual(repo.starter_registration(), "Unknown")
+            repo.db.execute("UPDATE device_starter_managed SET pairing=?,digest=? WHERE id=1", metadata)
         old = rows()
         changes = repo.db.total_changes
         self.assertIsNone(repo.enroll_starter(managed=True))
@@ -982,6 +1005,13 @@ class HTTPTests(unittest.TestCase):
         nonce = "b" * 64
         owner = {"Authorization": "Bearer " + token, "Tailscale-User-Login": self.server.owner,
                  "Host": "home.test.ts.net", "Content-Type": "application/json"}
+        self.assertEqual(self.http("POST", "/device/starter/serve-check", json.dumps({"nonce": nonce}), owner)[0], 200)
+        code, body = self.http("POST", "/device/starter/enroll",
+                               json.dumps({"opt_in": True, "private_nonce": nonce}), owner)
+        self.assertEqual(code, 409)
+        self.assertEqual(self.device(poll, {"ready": True}, old)[0], 200)
+        self.assertEqual(self.device("/device/starter/revoke", {}, old)[0], 200)
+        self.assertEqual(self.device(poll, {"ready": True}, old)[0], 401)
         self.assertEqual(self.http("POST", "/device/starter/serve-check", json.dumps({"nonce": nonce}), owner)[0], 200)
         code, body = self.http("POST", "/device/starter/enroll",
                                json.dumps({"opt_in": True, "private_nonce": nonce}), owner)

@@ -1112,13 +1112,15 @@ class Remote:
         # not receiver readiness, and ambiguous or expired state is Unknown.
         try:
             row = self.db.execute(
-                "SELECT CASE WHEN d.enrolled=1 AND d.deadline>? "
-                "AND length(d.digest)=64 AND d.digest NOT GLOB '*[^a-f0-9]*' THEN "
+                "SELECT CASE WHEN typeof(d.enrolled)='integer' AND d.enrolled=1 "
+                "AND typeof(d.deadline) IN ('integer','real') AND d.deadline>? AND d.deadline<253402300800 "
+                "AND typeof(d.digest)='text' AND length(d.digest)=64 AND d.digest NOT GLOB '*[^a-f0-9]*' THEN "
                 "CASE WHEN s.id IS NULL AND m.id IS NULL THEN 'Absent' "
-                "WHEN s.id IS NOT NULL AND length(s.digest)=64 "
+                "WHEN s.id IS NOT NULL AND typeof(s.digest)='text' AND length(s.digest)=64 "
                 "AND s.digest NOT GLOB '*[^a-f0-9]*' THEN "
                 "CASE WHEN m.id IS NULL THEN 'Legacy' "
-                "WHEN m.pairing=d.digest AND m.digest=s.digest THEN 'Managed' "
+                "WHEN typeof(m.pairing)='text' AND typeof(m.digest)='text' "
+                "AND m.pairing=d.digest AND m.digest=s.digest THEN 'Managed' "
                 "ELSE 'Unknown' END ELSE 'Unknown' END ELSE 'Unknown' END "
                 "FROM device AS d LEFT JOIN device_starter AS s ON s.id=d.id "
                 "LEFT JOIN device_starter_managed AS m ON m.id=d.id WHERE d.id=1",
