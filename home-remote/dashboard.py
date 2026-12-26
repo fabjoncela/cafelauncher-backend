@@ -2943,6 +2943,34 @@ class Handler(BaseHTTPRequestHandler):
         self.send(400, "Invalid or expired device request.",
                   headers=(("X-Cafe-Poll-Rejection", reason),))
 
+    def reject_authenticated_starter_enrollment(self, reason):
+        # Only exact paired managed-enrollment call sites use these closed
+        # codes. Existing status/body remain unchanged; never disclose raw
+        # request data or distinguish absent/mismatched/expired challenges.
+        responses = {
+            "challenge_shape": (400, "Invalid or expired device request."),
+            "challenge_owner_route": (403, "Owner-only private route verification is unavailable."),
+            "challenge_topology": (409, "Private Serve verification is unavailable."),
+            "commit_shape": (400, "Invalid or expired device request."),
+            "commit_owner_route": (403, "Owner-only private route verification is unavailable."),
+            "commit_approval": (409, "Starter private route approval is invalid or expired."),
+            "commit_topology": (409, "Private Serve verification is unavailable."),
+            "commit_registration": (409, "An existing Starter registration must be retired before managed enrollment."),
+        }
+        if reason not in responses:
+            return self.send(400, "Invalid or expired device request.")
+        try:
+            now = time.monotonic()
+            last = getattr(self.server, "starter_enrollment_rejection_log", {})
+            if reason not in last or now - last[reason] >= 60:
+                last[reason] = now
+                self.server.starter_enrollment_rejection_log = last
+                logging.warning("Cafe managed Starter enrollment rejected: %s", reason)
+        except Exception:
+            pass  # Diagnostics must not change admission.
+        status, message = responses[reason]
+        return self.send(status, message, headers=(("X-Cafe-Starter-Rejection", reason),))
+
     def device_request(self):
         auth = self.headers.get("Authorization", "")
         enrollment = self.path == "/device/enroll"
@@ -3016,13 +3044,20 @@ class Handler(BaseHTTPRequestHandler):
             payload = {"retired": True, "already_retired": result == "already_retired"}
         elif self.path == "/device/starter/serve-check":
             fields = set(data)
+            managed_enroll = "intent" not in data
             if (fields not in ({"nonce"}, {"nonce", "intent"}) or
                     not isinstance(data.get("nonce"), str) or not re.fullmatch(r"[a-f0-9]{64}", data["nonce"]) or
                     ("intent" in data and data["intent"] != "retire-unclaimed")):
+                if managed_enroll:
+                    return self.reject_authenticated_starter_enrollment("challenge_shape")
                 raise ValueError("Invalid Starter verification nonce or intent.")
             if not self.private_starter_origin():
+                if managed_enroll:
+                    return self.reject_authenticated_starter_enrollment("challenge_owner_route")
                 return self.send(403, "Owner-only private route verification is unavailable.")
             if not self.local_starter_route_verified():
+                if managed_enroll:
+                    return self.reject_authenticated_starter_enrollment("challenge_topology")
                 return self.send(409, "Private Serve verification is unavailable.")
             # Fixed purpose, current paired bearer, exact Serve origin and
             # owner identity are all required. The witness is volatile.
@@ -3033,6 +3068,9 @@ class Handler(BaseHTTPRequestHandler):
             payload = {"nonce": data["nonce"], "origin": self.server.origin, "private_serve": True}
             if intent != "enroll":
                 payload["intent"] = intent
+        elif (self.path == "/device/starter/enroll" and "private_nonce" in data
+              and (set(data) != {"opt_in", "private_nonce"} or data.get("opt_in") is not True)):
+            return self.reject_authenticated_starter_enrollment("commit_shape")
         elif ((self.path == "/device/starter/enroll" and set(data) == {"opt_in", "private_nonce"} and data["opt_in"] is True)
               or (self.path == "/device/starter/retire-unclaimed" and set(data) == {"confirm_retire_unclaimed", "private_nonce"}
                   and data["confirm_retire_unclaimed"] is True)):
@@ -3040,13 +3078,19 @@ class Handler(BaseHTTPRequestHandler):
             nonce = data["private_nonce"]
             check = getattr(self.server, "managed_starter_serve_challenge", None)
             if not self.private_starter_origin():
+                if intent == "enroll":
+                    return self.reject_authenticated_starter_enrollment("commit_owner_route")
                 return self.send(403, "Owner-only private route verification is unavailable.")
             if (not check or check[3] != intent or not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{64}", nonce)
                     or not hmac.compare_digest(nonce, check[0]) or time.monotonic() >= check[2]
                     or not hmac.compare_digest(hashlib.sha256(token.encode("ascii")).digest(), check[1])):
+                if intent == "enroll":
+                    return self.reject_authenticated_starter_enrollment("commit_approval")
                 return self.send(409, "Starter private route approval is invalid or expired.")
             self.server.managed_starter_serve_challenge = None
             if not self.local_starter_route_verified():
+                if intent == "enroll":
+                    return self.reject_authenticated_starter_enrollment("commit_topology")
                 return self.send(409, "Private Serve verification is unavailable.")
             if intent == "retire-unclaimed":
                 if not remote.retire_unclaimed_managed_starter():
@@ -3055,7 +3099,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 scoped = remote.enroll_starter(managed=True)
                 if scoped is None:
-                    return self.send(409, "An existing Starter registration must be retired before managed enrollment.")
+                    return self.reject_authenticated_starter_enrollment("commit_registration")
                 payload = {"token": scoped}
         elif self.path == "/device/starter/enroll" and set(data) == {"opt_in"} and data["opt_in"] is True:
             scoped = remote.enroll_starter()

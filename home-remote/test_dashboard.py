@@ -724,6 +724,69 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(request(enroll, {"opt_in": True, "private_nonce": nonce},
                                  {**owner, "Authorization": "Bearer " + new})[0], 409)
 
+    def test_managed_starter_enrollment_rejection_is_closed_paired_and_non_oracular(self):
+        token = self.paired_token()
+        check, enroll = "/device/starter/serve-check", "/device/starter/enroll"
+        owner = {"Tailscale-User-Login": self.server.owner, "Host": "home.test.ts.net",
+                 "Content-Type": "application/json", "Authorization": "Bearer " + token}
+        nonce = "a" * 64
+        ready = {"value": True}
+        self.server.verify_starter_serve = lambda *_: ready["value"]
+        secret = "FIXTURE SECRET OMIT"
+        generic = "Invalid or expired device request."
+        owner_error = "Owner-only private route verification is unavailable."
+        topology_error = "Private Serve verification is unavailable."
+        approval_error = "Starter private route approval is invalid or expired."
+
+        def request(path, data, headers=owner):
+            return self.http("POST", path, json.dumps(data), headers, include_headers="X-Cafe-Starter-Rejection")
+
+        with patch("dashboard.logging.warning") as warning:
+            self.assertEqual(request(check, {"nonce": nonce}, {**owner, "Authorization":"Bearer "+"z"*43})[0:3:2], (401,None))
+            warning.assert_not_called()
+            self.assertEqual(request(check, {"nonce": secret}), (400,generic,"challenge_shape"))
+            self.assertEqual(request(check, {"nonce":nonce,"intent":secret}), (400,generic,None))
+            self.assertEqual(request(check, {"nonce":nonce}, {**owner,"Host":"outside.test"}), (403,owner_error,"challenge_owner_route"))
+            ready["value"] = False
+            self.assertEqual(request(check, {"nonce":nonce}), (409,topology_error,"challenge_topology"))
+            ready["value"] = True
+            self.assertEqual(request(enroll, {"opt_in":False,"private_nonce":nonce}), (400,generic,"commit_shape"))
+            self.assertEqual(request(enroll, {"opt_in":True,"private_nonce":nonce}, {**owner,"Host":"outside.test"}), (403,owner_error,"commit_owner_route"))
+            # Missing, wrong, expired and single-use-consumed challenges all
+            # return the identical existing body/status and identical code.
+            expected = (409,approval_error,"commit_approval")
+            data = {"opt_in":True,"private_nonce":nonce}
+            self.assertEqual(request(enroll,data),expected)
+            self.assertEqual(request(check,{"nonce":nonce})[0:3:2],(200,None))
+            self.assertEqual(request(enroll,{**data,"private_nonce":"b"*64}),expected)
+            saved = self.server.managed_starter_serve_challenge
+            self.server.managed_starter_serve_challenge = (*saved[:2], time.monotonic()-1, saved[3])
+            self.assertEqual(request(enroll,data),expected)
+            self.assertEqual(request(check,{"nonce":nonce})[0:3:2],(200,None))
+            ready["value"] = False
+            self.assertEqual(request(enroll,data),(409,topology_error,"commit_topology"))
+            ready["value"] = True
+            self.assertEqual(request(enroll,data),expected)
+            self.assertIn('Starter registration: <strong>Absent</strong>',self.center_page())
+            self.assertEqual(request(enroll,{"opt_in":True})[0:3:2],(200,None))
+            self.assertEqual(request(check,{"nonce":nonce})[0:3:2],(200,None))
+            self.assertEqual(request(enroll,data),(409,"An existing Starter registration must be retired before managed enrollment.","commit_registration"))
+            self.assertIn('Starter registration: <strong>Legacy</strong>',self.center_page())
+            # Retirement is intentionally not instrumented by this enrollment route.
+            ready["value"] = False
+            self.assertEqual(request(check,{"nonce":nonce,"intent":"retire-unclaimed"}),(409,topology_error,None))
+            ready["value"] = True
+            calls = warning.call_args_list
+            codes = [c.args[1] for c in calls]
+            self.assertEqual(set(codes), {"challenge_shape","challenge_owner_route","challenge_topology","commit_shape",
+                                         "commit_owner_route","commit_approval","commit_topology","commit_registration"})
+            self.assertEqual(len(codes),8)
+            for private in (secret,nonce,token,self.server.origin):
+                self.assertNotIn(private,str(calls))
+            self.server.starter_enrollment_rejection_log["commit_approval"] -= 61
+            self.assertEqual(request(enroll,data),expected)
+            self.assertEqual(warning.call_count,9)
+
     def test_retire_only_lost_managed_enrollment_after_fresh_private_owner_confirmation(self):
         token = self.paired_token()
         owner = {"Tailscale-User-Login": self.server.owner, "Host": "home.test.ts.net",
@@ -899,7 +962,8 @@ class HTTPTests(unittest.TestCase):
             res = con.getresponse()
             body = res.read().decode()
             if include_headers:
-                return res.status, body, res.getheader("X-Cafe-Poll-Rejection")
+                header = include_headers if isinstance(include_headers, str) else "X-Cafe-Poll-Rejection"
+                return res.status, body, res.getheader(header)
             return res.status, body
         finally:
             con.close()
