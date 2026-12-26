@@ -47,6 +47,8 @@ jobs:
         run: node tools/test_recent_action_details.mjs
       - name: Run private Home Remote tests
         run: python -m unittest discover -s home-remote -v
+      - name: Test inline and packed launcher schema discovery
+        run: python -B -m unittest -v tools.test_check_launcher_schema
       - name: Check viewer and launcher schema parity
         run: python tools/check_launcher_schema.py --launcher-root launcher
 
