@@ -2741,14 +2741,24 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     </div><nav class="mobile-nav" aria-label="Home Remote navigation">{nav}</nav></body></html>"""
 
 
-def matching_private_starter_serve(configuration, origin, loopback_port):
-    """Accept one ordinary background Serve HTTPS route for this dashboard."""
-    if not isinstance(configuration, dict) or not 1 <= loopback_port <= 65535:
-        return False
-    url = urlsplit(origin)
-    if url.scheme != "https" or not url.hostname or url.path or url.query or url.fragment or url.username:
-        return False
-    https_port = url.port or 443
+STARTER_TOPOLOGY_REASONS = frozenset({
+    "verified", "not_checked", "invalid_configuration", "invalid_origin", "same_port_funnel",
+    "same_port_foreground", "https_listener_mismatch", "web_route_mismatch", "proxy_mismatch",
+    "inspection_unavailable", "response_too_large", "invalid_response", "deadline",
+})
+
+
+def classify_private_starter_serve(configuration, origin, loopback_port):
+    """Closed reason for the existing ordinary background Serve HTTPS policy."""
+    if not isinstance(configuration, dict) or type(loopback_port) is not int or not 1 <= loopback_port <= 65535:
+        return "invalid_configuration"
+    try:
+        url = urlsplit(origin)
+        if url.scheme != "https" or not url.hostname or url.path or url.query or url.fragment or url.username:
+            return "invalid_origin"
+        https_port = url.port or 443
+    except (ValueError, TypeError):
+        return "invalid_origin"
     port_key = str(https_port)
     endpoint = f"{url.hostname}:{https_port}"
     tcp = configuration.get("TCP")
@@ -2756,51 +2766,73 @@ def matching_private_starter_serve(configuration, origin, loopback_port):
     funnel = configuration.get("AllowFunnel", {})
     foreground = configuration.get("Foreground", {})
     if not all(isinstance(row, dict) for row in (tcp, web, funnel, foreground)):
-        return False
+        return "invalid_configuration"
+    if any(not isinstance(key, str) for table in (tcp, web, funnel, foreground) for key in table):
+        return "invalid_configuration"
     if any(type(value) is not bool for value in funnel.values()):
-        return False
+        return "invalid_configuration"
     # Same-port public aliases or unrecognized foreground competition cannot
     # prove privacy. Unrelated ports are untouched.
     if any(value and name.rsplit(":", 1)[-1] == port_key for name, value in funnel.items()):
-        return False
+        return "same_port_funnel"
     for session in foreground.values():
         if not isinstance(session, dict):
-            return False
+            return "invalid_configuration"
         for name in ("TCP", "Web", "AllowFunnel"):
             table = session.get(name, {})
-            if not isinstance(table, dict):
-                return False
+            if not isinstance(table, dict) or any(not isinstance(key, str) for key in table):
+                return "invalid_configuration"
             if any(key.rsplit(":", 1)[-1] == port_key for key in table):
-                return False
+                return "same_port_foreground"
     if tcp.get(port_key) != {"HTTPS": True}:
-        return False
+        return "https_listener_mismatch"
     if set(key for key in web if key.rsplit(":", 1)[-1] == port_key) != {endpoint}:
-        return False
+        return "web_route_mismatch"
     site = web.get(endpoint)
     proxy = {"Proxy": f"http://127.0.0.1:{loopback_port}"}
     proxy_localhost = {"Proxy": f"http://localhost:{loopback_port}"}
-    return site in ({"Handlers": {"/": proxy}}, {"Handlers": {"/": proxy_localhost}})
+    return "verified" if site in ({"Handlers": {"/": proxy}}, {"Handlers": {"/": proxy_localhost}}) else "proxy_mismatch"
 
 
-def verify_private_starter_serve(origin, loopback_port):
-    """No caller-supplied command or path, discovery, mutation, or config contents."""
-    try:
-        # The narrowly bounded local Linux client reads the effective
-        # tailscaled configuration for the current installation.
-        started = time.monotonic()
-        for feature in ("serve", "funnel"):
-            result = subprocess.run(
+def matching_private_starter_serve(configuration, origin, loopback_port):
+    """Accept one ordinary background Serve HTTPS route for this dashboard."""
+    return classify_private_starter_serve(configuration, origin, loopback_port) == "verified"
+
+
+def inspect_private_starter_serve(origin, loopback_port):
+    """Use only the existing fixed, bounded, local read-only inspection."""
+    result = {"serve": "not_checked", "funnel": "not_checked", "verified": False}
+    started = time.monotonic()
+    for feature in ("serve", "funnel"):
+        try:
+            completed = subprocess.run(
                 ["/usr/bin/tailscale", feature, "status", "--json"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 check=True, timeout=0.8, env={"PATH": "/usr/bin:/bin", "LANG": "C"}
             )
-            if len(result.stdout) > 131072 or not matching_private_starter_serve(
-                json.loads(result.stdout), origin, loopback_port
-            ):
-                return False
-        return time.monotonic() - started < 2.0
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
-        return False
+            if len(completed.stdout) > 131072:
+                reason = "response_too_large"
+            else:
+                try:
+                    reason = classify_private_starter_serve(json.loads(completed.stdout), origin, loopback_port)
+                except (ValueError, TypeError, RecursionError):
+                    reason = "invalid_response"
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+            reason = "inspection_unavailable"
+        if reason not in STARTER_TOPOLOGY_REASONS:
+            reason = "invalid_response"
+        if reason == "verified" and time.monotonic() - started >= 2.0:
+            reason = "deadline"
+        result[feature] = reason
+        if reason != "verified":
+            return result
+    result["verified"] = True
+    return result
+
+
+def verify_private_starter_serve(origin, loopback_port):
+    """No caller-supplied command or path, discovery, mutation, or config contents."""
+    return inspect_private_starter_serve(origin, loopback_port)["verified"]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2871,6 +2903,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, body, mime)
         if self.path == "/home-remote.js":
             return self.send(200, HOME_REMOTE_JS, "text/javascript; charset=utf-8")
+        if self.path == "/starter-topology":
+            # Explicit owner-only diagnostic on the exact private HTTPS Host.
+            # Never issue a Starter nonce, change state or return route details.
+            if not self.private_starter_origin():
+                return self.send(403, "Owner-only private route required.")
+            result = inspect_private_starter_serve(self.server.origin, self.server.server_port)
+            return self.send(200, json.dumps(result), "application/json")
         if self.path == "/healthz":
             self.server.remote.db.execute("SELECT 1").fetchone()
             return self.send(200, '{"status":"ok"}', "application/json",
