@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 from http.server import HTTPServer
-from urllib.parse import urlencode
+from urllib.parse import urlencode, parse_qs as std_parse_qs
 from dashboard import Handler, ProfileAdmin, profile_admin_json, profile_admin_digest, PROFILE_ADMIN_GRAPHICS_ENUMS
 from validation import normalize_profile, normalize_graphics
 
@@ -107,6 +107,22 @@ class PrivateProfileAdminTests(unittest.TestCase):
         count=len(self.calls)
         self.assertEqual(self.request("POST","/admin/profiles/save",form)[0],400)
         self.assertEqual(len(self.calls),count)
+
+    def test_list_empty_query_python310_and_closed_profile_selector(self):
+        # CPython 3.10.22 strict parse_qsl iterates [''] on an empty query
+        # and raises ValueError. The list route must not invoke that parser.
+        def python310_parse(query, **kwargs):
+            if not query and kwargs.get("strict_parsing"):
+                raise ValueError("bad query field: ''")
+            return std_parse_qs(query, **kwargs)
+        with patch("dashboard.parse_qs", side_effect=python310_parse) as parser:
+            self.assertEqual(self.request()[0],200)
+            self.assertEqual(self.request(path="/admin/profiles?")[0],200)
+            parser.assert_not_called()
+            self.assertEqual(self.request(path="/admin/profiles?profile="+PROFILE)[0],200)
+            for query in ("profile=", "unexpected=", "profile", "profile=FabMode&profile=FabMode", "profile=%FF"):
+                self.assertEqual(self.request(path="/admin/profiles?"+query)[0],503)
+            self.assertEqual([call["op"] for call in self.calls],["list","list","get"])
 
     def test_reset_one_time_csrf_same_operation_only_no_auto_replay(self):
         t=self.admin.csrf(PROFILE,"issue-reset")

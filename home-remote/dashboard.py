@@ -3194,7 +3194,10 @@ class Handler(BaseHTTPRequestHandler):
             path = urlsplit(self.path)
             if path.path != "/admin/profiles":
                 return self.send(404, "Not found.")
-            query = parse_qs(path.query, strict_parsing=True, max_num_fields=1)
+            # Python 3.10 strict parsing raises on an empty query; the list route
+            # has no fields. Keep blank values for nonempty queries so an unknown
+            # or blank profile selector is rejected, not interpreted as the list.
+            query = parse_qs(path.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1, errors="strict") if path.query else {}
             if query and (set(query) != {"profile"} or len(query["profile"]) != 1 or query["profile"][0] not in PLAY_PROFILES):
                 raise ValueError("Invalid profile")
             return self.send(200, render_profile_admin(admin, profile=query["profile"][0] if query else None), "text/html; charset=utf-8")
