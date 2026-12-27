@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import json
 import os
+import socket
 import tempfile
 import threading
 import time
@@ -393,7 +394,9 @@ class PrivateEditorTests(unittest.TestCase):
         with patch.object(server,"EDITOR_REJECTED_AUDIT_WINDOW_LIMIT",6),patch.object(server,"EDITOR_REJECTED_AUDIT_RETAIN_LIMIT",8):
             for kind,status in (("origin",403),("cookie",401),("csrf",403)):self.assertEqual(reject(kind),status)
             kinds=["origin","cookie","csrf"]*8
-            with ThreadPoolExecutor(max_workers=8) as pool:self.assertEqual(list(pool.map(reject,kinds)),[403,401,403]*8)
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                results=list(pool.map(reject,kinds))
+                self.assertTrue(all(got in (expected,429) for got,expected in zip(results,[403,401,403]*8)))
             with server._connect() as db:
                 self.assertEqual(db.execute("SELECT written FROM editor_rejected_audit_budget").fetchone()[0],6)
                 rows=db.execute("SELECT detail_code,subject_hash,profile_name FROM editor_audit_events WHERE outcome='rejected'").fetchall()
@@ -407,6 +410,101 @@ class PrivateEditorTests(unittest.TestCase):
             with server._connect() as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM editor_audit_events WHERE outcome='rejected'").fetchone()[0],8)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM editor_audit_events WHERE outcome='accepted'").fetchone()[0],accepted+1)
+
+    def test_retention_report_aggregate_read_only(self):
+        from tools.editor_retention_report import report
+        cookie,csrf=self.authenticate();payload=self.save_payload(self.current(cookie))
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],200)
+        with server._connect() as db:
+            db.execute("UPDATE editor_receipts SET expires_at=?",(time.time()-1,))
+            db.execute("DELETE FROM editor_sessions")
+            before=db.execute("SELECT COUNT(*) FROM editor_receipts").fetchone()[0]
+        result=report(server._db_path())
+        self.assertFalse(result["deletionPerformed"]);self.assertEqual(result["saveReceipts"]["expiredRows"],1)
+        self.assertEqual(result["saveReceipts"]["expiredPlayerRowsWithoutSession"],1)
+        self.assertNotIn(cookie,json.dumps(result));self.assertNotIn("FabMode",json.dumps(result))
+        with server._connect() as db:self.assertEqual(db.execute("SELECT COUNT(*) FROM editor_receipts").fetchone()[0],before)
+
+    def test_player_cfg_opaque_admin_explicit_replacement(self):
+        cookie,csrf=self.authenticate()
+        current=self.current(cookie)
+        payload=self.save_payload(current)
+        altered={**payload,"cfg":current["cfg"]+"// fixture only\n"}
+        status,_,body=self.save("FabMode",cookie,csrf,altered)
+        self.assertEqual(status,422);self.assertEqual(json.loads(body)["error"],"editor_cfg_opaque")
+        self.assertEqual(self.current(cookie),current)
+        with server._connect() as db:self.assertEqual(db.execute("SELECT COUNT(*) FROM editor_receipts").fetchone()[0],0)
+        admin=server.ApiHandler.editor_admin_save("FabMode",altered)
+        self.assertTrue(admin["ok"])
+        after=self.current(cookie);self.assertEqual(after["cfg"],altered["cfg"])
+        stale=self.save("FabMode",cookie,csrf,payload)
+        self.assertEqual(stale[0],409)
+        self.assertEqual(self.save("FabMode",cookie,csrf,self.save_payload(after))[0],200)
+
+    def test_authenticated_profile_quota_and_exact_replay(self):
+        cookie,csrf=self.authenticate();other,other_csrf=self.authenticate("OliMode")
+        current=self.current(cookie);payload=self.save_payload(current)
+        with patch.object(server,"EDITOR_PROFILE_SAVE_LIMIT",2):
+            self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],200)
+            self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],200)
+            status,_,body=self.save("FabMode",cookie,csrf,payload)
+            self.assertEqual(status,429);self.assertEqual(json.loads(body)["error"],"editor_profile_rate_limited")
+            self.assertEqual(self.save("OliMode",other,other_csrf,self.save_payload(self.current(other,"OliMode")))[0],200)
+            # Window reopens. The exact original receipt still replays, not a second write.
+            with self.httpd._editor_profile_lock:self.httpd._editor_profile_windows[("FabMode","save")]=(time.monotonic()-61,2)
+            self.assertEqual(self.save("FabMode",cookie,csrf,payload)[1]["Idempotent-Replay"],"true")
+        with patch.object(server,"EDITOR_PROFILE_READ_LIMIT",2):
+            self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers=self.headers(cookie))[0],200)
+            self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers=self.headers(cookie))[0],429)
+            self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers=self.headers("CafeLauncherEditorSession="+"z"*43))[0],401)
+            self.assertEqual(self.request("/v1/editor/profiles/Unknown",headers=self.headers(cookie))[0],403)
+        self.assertEqual(set(self.httpd._editor_profile_windows),{(name,k) for name in server.PROFILE_CFG_FILES for k in ("read","save")})
+        self.assertEqual(self.request("/v1/editor/logout",method="POST",headers=self.headers(cookie,csrf),body=b"{}")[0],200)
+
+    def test_editor_slow_body_deadline_and_route_slots(self):
+        cookie,csrf=self.authenticate()
+        port=self.httpd.server_address[1]
+        def partial(path, headers):
+            c=http.client.HTTPConnection("127.0.0.1",port,timeout=3)
+            method="POST" if path.endswith("session") else "PUT"
+            c.putrequest(method,path,skip_host=True)
+            for k,v in headers.items():c.putheader(k,v)
+            c.putheader("Content-Type","application/json");c.putheader("Content-Length","30")
+            c.endheaders(b"{")
+            return c
+        def wait_slots(n):
+            end=time.monotonic()+1
+            while time.monotonic()<end:
+                if self.httpd._editor_slots._value==n:return
+                time.sleep(.01)
+            self.fail("editor route slots not acquired")
+        children=[]
+        with patch.object(server,"EDITOR_BODY_DEADLINE_SECONDS",.8):
+            try:
+                for _ in range(2):children.append(partial("/v1/editor/session",self.headers()))
+                wait_slots(2)
+                self.assertEqual(self.login("OliMode",self.oli_password)[0],429)
+                self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers=self.headers(cookie))[0],200)
+                for _ in range(2):children.append(partial("/v1/editor/profiles/FabMode/save",self.headers(cookie,csrf)))
+                wait_slots(0)
+                self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers=self.headers(cookie))[0],429)
+                self.assertEqual(self.request("/v1/actions/session",headers=self.headers())[0],200)
+                self.assertTrue(server.ApiHandler.editor_admin_get("FabMode")["ok"])
+                began=time.monotonic()
+                # Each trickled byte arrives before the old idle timeout; the
+                # absolute route deadline still closes each incomplete request.
+                for _ in range(4):
+                    time.sleep(.12)
+                    for c in children:
+                        try:c.send(b" ")
+                        except OSError:pass
+                for c in children:
+                    response=c.getresponse();self.assertEqual(response.status,408);response.read()
+                self.assertLess(time.monotonic()-began,2)
+            finally:
+                for c in children:c.close()
+        wait_slots(4)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers=self.headers(cookie))[0],200)
 
     def test_access_log_redacts_editor_and_reset_path_aliases(self):
         canary="FIXTURE-SECRET-PATH-CANARY"

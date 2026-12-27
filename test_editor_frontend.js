@@ -30,11 +30,16 @@ async function run(){
  responses.push(new Error("network"));await api.save();assert(api.pending&&el("profile-select").disabled&&!el("retry-save").hidden,"uncertain latch");
  const pending=api.pending.body;const lastRequest=requests.at(-1);
  el("profile-select").value="ArliMode";await api.load();assert(requests.at(-1)===lastRequest,"load cannot race uncertain save");el("profile-select").value="FabMode";
+ responses.push({status:429,body:{message:"Editor busy"}});await api.save(true);assert(api.pending&&api.pending.body===pending,"rate-limited exact retry remains latched");
  responses.push({profile:"FabMode",revision:3,unchanged:false},mk("FabMode",3));await api.save(true);
  const retry=requests.at(-2);assert(retry.url===lastRequest.url&&retry.options.body===pending,"retry exact endpoint/body");assert(!api.pending&&api.current.revision===3,"receipt verified reload");
  let resolve;responses.push(new Promise(r=>resolve=r));const load=api.load();assert(api.busy&&el("profile-select").disabled,"load locked");const n=requests.length;await api.save();await api.history();assert(requests.length===n,"no other dispatch during load");resolve(mk("FabMode",3));await load;
  responses.push({profile:"FabMode",revisions:[{revision:1,createdUtc:"time",graphics:mk("FabMode",1).graphics}]});await api.history(true);
  const button=el("graphics-history-list").querySelectorAll("button")[0];await button.onclick();assert(api.dirty()&&el("apply-profile").disabled,"history draft cannot apply");
+ responses.push(mk("FabMode",3));await api.discard();
+ responses.push({profile:"FabMode",revisions:[{revision:1,createdUtc:"time"}]});await api.history(false);
+ const old={...mk("FabMode",1),cfg:"historic CFG must not replace current CFG"};old.profile.Width=1600;old.graphics.Settings.Width=1024;
+ responses.push(old);await el("history-list").querySelectorAll("button")[0].onclick();assert(api.dirty()&&api.collect().cfg===mk("FabMode",3).cfg&&api.collect().profile.Width===1600&&api.collect().graphics.Settings.Width===1024,"history draft restores profile/graphics only, preserves current CFG");
  responses.push(mk("FabMode",3));await api.discard();responses.push({authenticated:true,profileName:"FabMode"},{csrfToken:"action"}, {requestId:"id"});await api.apply("apply-graphics");const body=JSON.parse(requests.at(-1).options.body);assert(body.profile==="FabMode"&&body.profileRevision===3,"saved revision pinned");
  responses.push({authenticated:true,profileName:"FabMode"},{csrfToken:"action"},{status:409,body:{message:"Profile revision changed"}});await api.apply("apply-graphics");assert(requests.at(-1).url==="/v1/actions"&&!el("apply-profile").disabled,"stale revision action refused without automatic retry");
  responses.push({authenticated:true,profileName:"FabMode"},{csrfToken:"action"},new Error("connection dropped after request"));await api.apply("apply-graphics");assert(el("apply-graphics").disabled&&el("apply-profile").disabled,"uncertain Apply latches both controls");const uncertainCount=requests.length;await api.apply("apply-graphics");assert(requests.length===uncertainCount,"no repeat Apply on uncertain outcome");

@@ -100,6 +100,47 @@ cannot both commit. No automatic login, delivery, replay or real credential
 provisioning is implied. A lost response requires checking the new login or
 asking the private administrator for a deliberate new grant.
 
+Editor ingress hardening (review-only): after parsed HTTP headers, at most
+four editor routes may execute concurrently; at most two of those slots are
+sign-in/reset routes. Other public API/Runner operations do not consume these
+slots. Editor JSON body receipt has an absolute eight-second monotonic
+read deadline (not merely a per-read idle timeout); incomplete/expired
+bodies close the connection and do not enter KDF/save processing. General
+HTTP connection/header slow-drip, total request worker pressure before
+routing, and reverse proxy abuse controls are unchanged and still require
+production ingress monitoring. A saturated editor may temporarily return
+429 even to a legitimate player; an already authenticated profile and
+private admin bridge remain usable during bootstrap-only saturation.
+
+After exact profile/generation/session/CSRF authorization, process-local
+fixed canonical-profile quotas permit up to 120 editor reads and eight save
+attempts (including exact replay) per minute per profile. No untrusted
+forwarded headers or attacker-defined bucket keys are used. Sign-out is
+not charged. The quota resets on process restart; a shared profile under
+attack can be delayed. A rate-limited uncertain save retains the exact
+request ID/body for later retry, or explicitly discard/reload. Private IPC
+admin, sync/publish and ordinary anonymous Runner actions remain separate.
+Public player saves preserve the exact current CFG (CAS first); private
+admin explicit CFG replacement and legacy sync remain unchanged. History
+restore as draft restores profile/graphics but never substitutes historical
+CFG for the current opaque CFG.
+
+Retention: authorized operators may use the read-only aggregate command
+`python tools/editor_retention_report.py --db /protected/data/cafelauncher.sqlite3`
+against the exact deployed DB as a separately authorized operational check.
+It reports DB/WAL/logical/free bytes, audit outcome counts/oldest/newest UTC,
+save receipt counts/expiry/oldest/newest, private reset receipt counts,
+profile history counts/age, and expired player receipts with no session
+only as a cleanup candidate count. No raw identifiers, profile names, CFG,
+credentials, grant values, request data or row deletion. Collect a baseline
+and daily samples during a staged pilot; review unexpected 429/408, failed
+public action health and DB growth, and disable only the new editor if
+resource pressure or unclassified errors arise. Accepted/replay audit,
+profile history and save receipt/tombstone retention requires explicit
+owner-approved retention/export policy; no automatic deletion is introduced.
+Existing short-lived reset-administration receipt expiry behavior is unchanged.
+Without policy, valid authorized writes can still grow storage over time.
+
 The closed rejected-audit budget remains 20 records/60 seconds, retaining
 the newest 2,000 rejected records, with no raw subject/profile/path/password/
 grant/cookie in rejection records. Accepted writes and receipts remain

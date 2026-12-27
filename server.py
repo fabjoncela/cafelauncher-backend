@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from functools import wraps
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -92,6 +93,14 @@ EDITOR_RESET_TTL_SECONDS = 15 * 60
 EDITOR_RESET_ADMIN_RECEIPT_TTL = 24 * 60 * 60
 EDITOR_PASSWORD_DUMMY_SALT = bytes(32)
 EDITOR_PASSWORD_DUMMY_VERIFIER = bytes(32)
+# Editor-only worker/body bounds after HTTP headers have been parsed. General
+# connection/header slow-drip protection still belongs at the ingress.
+EDITOR_ROUTE_SLOTS = 4
+EDITOR_BOOTSTRAP_ROUTE_SLOTS = 2
+EDITOR_BODY_DEADLINE_SECONDS = 8
+EDITOR_PROFILE_WINDOW_SECONDS = 60
+EDITOR_PROFILE_READ_LIMIT = 120
+EDITOR_PROFILE_SAVE_LIMIT = 8
 
 
 def _editor_preview_review_enabled() -> bool:
@@ -462,6 +471,37 @@ def _mark_github_mirror_dirty(connection: sqlite3.Connection) -> int:
     return connection.execute("SELECT generation FROM github_mirror_state WHERE singleton = 1").fetchone()[0]
 
 
+def _editor_path_parts(path: str) -> list[str]:
+    return [unquote(part) for part in urlsplit(path).path.strip("/").split("/") if part]
+
+
+def _editor_route_admission(handler):
+    @wraps(handler)
+    def admitted(self):
+        parts = _editor_path_parts(self.path)
+        if not (parts[:1] in (["editor"], ["profile-reset"]) or parts[:2] == ["v1", "editor"]):
+            return handler(self)
+        slots = self.server._editor_slots
+        if not slots.acquire(blocking=False):
+            self.close_connection = True
+            return self._send_json(429, {"error": "editor_busy", "message": "Editor is busy. Try again later."}, headers={"Retry-After": "1"})
+        bootstrap = self.command == "POST" and parts in (["v1", "editor", "session"], ["v1", "editor", "reset"])
+        bootstrap_slots = self.server._editor_bootstrap_slots
+        acquired_bootstrap = False
+        try:
+            if bootstrap:
+                acquired_bootstrap = bootstrap_slots.acquire(blocking=False)
+                if not acquired_bootstrap:
+                    self.close_connection = True
+                    return self._send_json(429, {"error": "editor_busy", "message": "Editor sign-in is busy. Try again later."}, headers={"Retry-After": "1"})
+            return handler(self)
+        finally:
+            if acquired_bootstrap:
+                bootstrap_slots.release()
+            slots.release()
+    return admitted
+
+
 class BoundedHTTPServer(ThreadingHTTPServer):
     """Keep slow or concurrent public requests from creating unbounded threads."""
 
@@ -471,7 +511,28 @@ class BoundedHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         self._worker_slots = threading.BoundedSemaphore(self.max_workers)
+        self._editor_slots = threading.BoundedSemaphore(EDITOR_ROUTE_SLOTS)
+        self._editor_bootstrap_slots = threading.BoundedSemaphore(EDITOR_BOOTSTRAP_ROUTE_SLOTS)
+        self._editor_profile_lock = threading.Lock()
+        # Fixed canonical buckets only, never keyed by an IP, untrusted header,
+        # request ID, cookie, password or arbitrary supplied profile.
+        self._editor_profile_windows = {(profile, kind): (0.0, 0) for profile in PROFILE_CFG_FILES for kind in ("read", "save")}
         super().__init__(*args, **kwargs)
+
+    def editor_profile_budget(self, profile: str, kind: str) -> bool:
+        key = (profile, kind)
+        with self._editor_profile_lock:
+            if key not in self._editor_profile_windows:
+                return False
+            now = time.monotonic()
+            start, count = self._editor_profile_windows[key]
+            if start + EDITOR_PROFILE_WINDOW_SECONDS <= now:
+                start, count = now, 0
+            limit = EDITOR_PROFILE_READ_LIMIT if kind == "read" else EDITOR_PROFILE_SAVE_LIMIT
+            if count >= limit:
+                return False
+            self._editor_profile_windows[key] = (start, count + 1)
+            return True
 
     def process_request(self, request, client_address) -> None:
         if not self._worker_slots.acquire(blocking=False):
@@ -502,7 +563,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         # Avoid BaseHTTPRequestHandler's default logging of raw request paths.
         parsed = urlsplit(self.path)
         # Match GET/POST/PUT dispatch normalization, including repeated slash aliases.
-        path_parts = [unquote(part) for part in parsed.path.strip("/").split("/") if part]
+        path_parts = _editor_path_parts(self.path)
         if path_parts[:1] == ["profile-reset"] or path_parts[:1] == ["editor"] or path_parts[:2] == ["v1", "editor"]:
             safe_path = "/editor/[request]" if path_parts[:1] != ["profile-reset"] else "/profile-reset/[request]"
         elif len(path_parts) >= 3 and path_parts[:2] == ["v1", "actions"] and path_parts[2] != "session":
@@ -1743,6 +1804,45 @@ class ApiHandler(BaseHTTPRequestHandler):
         connection.executemany("INSERT OR REPLACE INTO editor_password_attempts(bucket, window_started, attempts) VALUES (?, ?, ?)", updates)
         return True
 
+    def _editor_body(self, maximum: int) -> bytes | None:
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self.close_connection = True
+            self._error(400, "invalid_content_length", "Content-Length is invalid.")
+            return None
+        if length < 0 or length > maximum:
+            self.close_connection = True
+            self._error(413, "request_too_large", "Request body exceeds the allowed size.")
+            return None
+        deadline = time.monotonic() + EDITOR_BODY_DEADLINE_SECONDS
+        original_timeout = self.connection.gettimeout()
+        data = bytearray()
+        status = None
+        try:
+            while len(data) < length:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    status = 408
+                    break
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(min(65536, length - len(data)))
+                if not chunk:
+                    status = 400
+                    break
+                data.extend(chunk)
+            if status is None and time.monotonic() > deadline:
+                status = 408
+        except (TimeoutError, OSError):
+            status = 408
+        finally:
+            self.connection.settimeout(original_timeout)
+        if status is not None:
+            self.close_connection = True
+            self._error(status, "editor_body_timeout" if status == 408 else "incomplete_body", "Editor request body was not completely received in time.")
+            return None
+        return bytes(data)
+
     def _editor_closed_json(self, maximum: int) -> object | None:
         if len(self.headers.get_all("Content-Type", [])) != 1 or self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
             self._error(415, "unsupported_media_type", "Editor requests must use application/json.")
@@ -1750,7 +1850,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         if len(self.headers.get_all("Content-Length", [])) != 1 or self.headers.get_all("Transfer-Encoding", []):
             self._error(400, "invalid_editor_request", "Invalid editor request.")
             return None
-        raw = self._body(maximum)
+        raw = self._editor_body(maximum)
         if raw is None:
             return None
         def unique(pairs):
@@ -1773,7 +1873,7 @@ class ApiHandler(BaseHTTPRequestHandler):
     def _editor_bundle_digest(profile: object, graphics: object, cfg: object) -> str:
         return hashlib.sha256(_json_bytes({"profile": profile, "graphics": graphics, "cfg": cfg})).hexdigest()
 
-    def _editor_session(self, *, require_csrf: bool, profile_name: str | None = None) -> sqlite3.Row | None:
+    def _editor_session(self, *, require_csrf: bool, profile_name: str | None = None, quota: str | None = None) -> sqlite3.Row | None:
         if not self._check_editor_origin():
             return None
         cookie_header = self.headers.get("Cookie", "")
@@ -1814,6 +1914,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._editor_rejected_audit("request", "csrf")
                 self._error(403, "csrf_rejected", "Reload the profile editor before retrying.")
                 return None
+        if quota is not None and not self.server.editor_profile_budget(row["profile_name"], quota):
+            self.close_connection = True
+            self._send_json(429, {"error": "editor_profile_rate_limited", "message": "Too many editor requests for this profile. Try again later."}, headers={"Retry-After": "60"})
+            return None
         return row
 
     def _editor_login_rejected(self) -> None:
@@ -2084,6 +2188,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         current_digest = ApiHandler._editor_bundle_digest(json.loads(row["profile_json"]), json.loads(row["graphics_json"]), row["cfg_text"])
         if current != payload["expectedRevision"] or not hmac.compare_digest(current_digest, payload["baseDigest"]):
             return 409, {"error": "revision_conflict", "message": "Profile changed since this editor loaded it.", "currentRevision": current, "currentDigest": current_digest}, False
+        if actor == "player" and payload["cfg"] != row["cfg_text"]:
+            return 422, {"error": "editor_cfg_opaque", "message": "The profile editor preserves the current CFG. Ask the private administrator to replace CFG text."}, False
         try:
             profile = normalize_profile(profile_name, payload["profile"], allow_legacy_cfg_url=False)
             graphics = normalize_graphics(profile_name, payload["graphics"], profile)
@@ -2114,7 +2220,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         return 200, response, False
 
     def _editor_save(self, profile_name: str) -> None:
-        session = self._editor_session(require_csrf=True, profile_name=profile_name)
+        session = self._editor_session(require_csrf=True, profile_name=profile_name, quota="save")
         if session is None:
             return
         payload = self._editor_closed_json(EDITOR_MAX_BODY_BYTES)
@@ -2178,6 +2284,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             return {"ok": False, "error": "editor_unavailable"}
         return {"ok": True, "data": {"profileName": profile_name, "requestId": payload["requestId"], "expectedRevision": payload["expectedRevision"], "baseDigest": payload["baseDigest"], "revision": response["revision"], "savedBaseDigest": response["baseDigest"], "createdUtc": response["createdUtc"], "unchanged": response["unchanged"]}}
 
+    @_editor_route_admission
     def do_GET(self) -> None:
         parsed = urlsplit(self.path)
         parts = [unquote(part) for part in parsed.path.strip("/").split("/") if part]
@@ -2220,12 +2327,12 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, body, "text/javascript; charset=utf-8" if parts[1].endswith("js") else "text/css; charset=utf-8", cache_control="no-store", headers={"Referrer-Policy": "no-referrer"})
             return
         if parts == ["v1", "editor", "session"] and not parsed.query:
-            session = self._editor_session(require_csrf=False)
+            session = self._editor_session(require_csrf=False, quota="read")
             if session is not None:
                 self._send_json(200, {"authenticated": True, "profileName": session["profile_name"]}, cache_control="no-store")
             return
         if len(parts) == 4 and parts[:2] == ["v1", "editor"] and parts[2] == "profiles" and not parsed.query:
-            if self._editor_session(require_csrf=False, profile_name=parts[3]) is None:
+            if self._editor_session(require_csrf=False, profile_name=parts[3], quota="read") is None:
                 return
             profile_name = parts[3]
             if not PROFILE_NAME.fullmatch(profile_name):
@@ -2236,7 +2343,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._send_json(200, current, cache_control="no-store")
             return
         if len(parts) == 5 and parts[:2] == ["v1", "editor"] and parts[2] == "profiles" and parts[4] == "history" and not parsed.query:
-            if self._editor_session(require_csrf=False, profile_name=parts[3]) is None:
+            if self._editor_session(require_csrf=False, profile_name=parts[3], quota="read") is None:
                 return
             profile_name = parts[3]
             if not PROFILE_NAME.fullmatch(profile_name):
@@ -2247,7 +2354,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"profile": profile_name, "revisions": [{"revision": row["revision"], "createdUtc": row["created_utc"]} for row in rows]}, cache_control="no-store")
             return
         if len(parts) == 6 and parts[:2] == ["v1", "editor"] and parts[2] == "profiles" and parts[4] == "history" and not parsed.query:
-            if self._editor_session(require_csrf=False, profile_name=parts[3]) is None:
+            if self._editor_session(require_csrf=False, profile_name=parts[3], quota="read") is None:
                 return
             profile_name = parts[3]
             try:
@@ -2262,7 +2369,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"profile": json.loads(row["profile_json"]), "graphics": json.loads(row["graphics_json"]), "cfg": row["cfg_text"], "revision": row["revision"], "createdUtc": row["created_utc"]}, cache_control="no-store")
             return
         if len(parts) == 5 and parts[:2] == ["v1", "editor"] and parts[2] == "profiles" and parts[4] == "graphics-history":
-            if self._editor_session(require_csrf=False, profile_name=parts[3]) is None:
+            if self._editor_session(require_csrf=False, profile_name=parts[3], quota="read") is None:
                 return
             profile_name = parts[3]
             if not PROFILE_NAME.fullmatch(profile_name):
@@ -2780,6 +2887,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
         self._error(404, "not_found", "Endpoint was not found.")
 
+    @_editor_route_admission
     def do_POST(self) -> None:
         parsed = urlsplit(self.path)
         parts = [unquote(part) for part in parsed.path.strip("/").split("/") if part]
@@ -2839,6 +2947,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         self._send_json(status, outcome, cache_control="no-store",
                         headers={"Retry-After": ("86400" if "daily" in message else "60")} if status == 429 else None)
 
+    @_editor_route_admission
     def do_PUT(self) -> None:
         parsed = urlsplit(self.path)
         parts = [unquote(part) for part in parsed.path.strip("/").split("/") if part]
