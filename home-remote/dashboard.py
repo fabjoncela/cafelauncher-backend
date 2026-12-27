@@ -2,6 +2,7 @@
 import base64
 import fcntl
 from functools import wraps
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 import hashlib
 import hmac
@@ -2937,6 +2938,48 @@ def profile_admin_validate_bundle(name, bundle):
         raise OSError("Invalid Profile Admin digest")
 
 
+# Closed diagnostics are disclosed only after the existing owner/origin/topology
+# gate, never include exception text, peer identity, filesystem paths, or payload.
+PROFILE_ADMIN_DIAGNOSTICS = frozenset({
+    "endpoint-stat", "endpoint-permissions", "request-format", "socket-open",
+    "socket-connect", "peer-credentials", "peer-mismatch", "socket-send",
+    "socket-read", "response-timeout", "response-framing", "response-json",
+    "response-envelope", "response-validation", "backend-rejected", "profile-list",
+    "query", "render", "rpc-unavailable", "unknown",
+})
+
+
+class ProfileAdminFailure(OSError):
+    def __init__(self, category):
+        self.category = category if category in PROFILE_ADMIN_DIAGNOSTICS else "unknown"
+        super().__init__("Profile administration unavailable.")
+
+
+class ProfileAdminRejection(ValueError):
+    category = "backend-rejected"
+
+    def __init__(self):
+        super().__init__("Profile Admin rejected operation; reload current data before another attempt.")
+
+
+@contextmanager
+def profile_admin_stage(category, *, timeout_category=None):
+    try:
+        yield
+    except (ProfileAdminFailure, ProfileAdminRejection):
+        raise
+    except TimeoutError:
+        raise ProfileAdminFailure(timeout_category or category) from None
+    except (OSError, ValueError, TypeError, RecursionError, struct.error):
+        raise ProfileAdminFailure(category) from None
+
+
+def profile_admin_diagnostic(error):
+    category = error.category if isinstance(error, (ProfileAdminFailure, ProfileAdminRejection)) else "unknown"
+    return (("X-Cafe-Profile-Admin-Diagnostic",
+             category if category in PROFILE_ADMIN_DIAGNOSTICS else "unknown"),)
+
+
 class ProfileAdmin:
     """Fixed local client; no secret, arbitrary path, URL, or HTTP fallback."""
     def __init__(self, public_origin, peer_uid, *, clock=time.monotonic, call=None):
@@ -2970,40 +3013,49 @@ class ProfileAdmin:
     def _rpc(self, request):
         # Directory is root/backend-owned and not writable by other users; socket is
         # externally provisioned with least-privilege ACL. Peer check is mandatory.
-        root = os.stat(PROFILE_ADMIN_ROOT, follow_symlinks=False)
-        node = os.stat(PROFILE_ADMIN_SOCKET, follow_symlinks=False)
+        with profile_admin_stage("endpoint-stat"):
+            root = os.stat(PROFILE_ADMIN_ROOT, follow_symlinks=False)
+            node = os.stat(PROFILE_ADMIN_SOCKET, follow_symlinks=False)
         if (not stat.S_ISDIR(root.st_mode) or root.st_uid not in (0, self.peer_uid) or root.st_mode & 0o022
                 or not stat.S_ISSOCK(node.st_mode) or node.st_mode & 0o007
                 or node.st_uid != self.peer_uid):
-            raise OSError("Profile Admin local endpoint unavailable")
-        data = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
-        if len(data) > PROFILE_ADMIN_LIMIT:
-            raise ValueError("Request too large")
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(2)
-            sock.connect(PROFILE_ADMIN_SOCKET)
-            pid, uid, gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+            raise ProfileAdminFailure("endpoint-permissions")
+        with profile_admin_stage("request-format"):
+            data = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+            if len(data) > PROFILE_ADMIN_LIMIT:
+                raise ValueError("Request too large")
+        with profile_admin_stage("socket-open"):
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        with listener as sock:
+            with profile_admin_stage("socket-connect", timeout_category="response-timeout"):
+                sock.settimeout(2)
+                sock.connect(PROFILE_ADMIN_SOCKET)
+            with profile_admin_stage("peer-credentials"):
+                pid, uid, gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
             if uid != self.peer_uid or pid <= 0:
-                raise OSError("Profile Admin peer refused")
-            sock.sendall(data + b"\n")
-            # One request/one bounded response. Read until EOF to reject trailing bytes.
-            sock.shutdown(socket.SHUT_WR)
+                raise ProfileAdminFailure("peer-mismatch")
+            with profile_admin_stage("socket-send", timeout_category="response-timeout"):
+                sock.sendall(data + b"\n")
+                # One request/one bounded response. Read until EOF to reject trailing bytes.
+                sock.shutdown(socket.SHUT_WR)
             deadline = time.monotonic() + 2
             chunks = bytearray()
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("Profile Admin deadline")
-                sock.settimeout(remaining)
-                part = sock.recv(min(65536, PROFILE_ADMIN_LIMIT + 2 - len(chunks)))
-                if not part:
-                    break
-                chunks.extend(part)
-                if len(chunks) > PROFILE_ADMIN_LIMIT + 1:
-                    raise OSError("Profile Admin response too large")
+            with profile_admin_stage("socket-read", timeout_category="response-timeout"):
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("Profile Admin deadline")
+                    sock.settimeout(remaining)
+                    part = sock.recv(min(65536, PROFILE_ADMIN_LIMIT + 2 - len(chunks)))
+                    if not part:
+                        break
+                    chunks.extend(part)
+                    if len(chunks) > PROFILE_ADMIN_LIMIT + 1:
+                        raise ProfileAdminFailure("response-framing")
             if not chunks.endswith(b"\n") or chunks.count(b"\n") != 1:
-                raise OSError("Invalid Profile Admin response")
-            return profile_admin_json(bytes(chunks[:-1]))
+                raise ProfileAdminFailure("response-framing")
+            with profile_admin_stage("response-json"):
+                return profile_admin_json(bytes(chunks[:-1]))
 
     def request(self, op, **fields):
         expected = {
@@ -3015,18 +3067,20 @@ class ProfileAdmin:
             raise ValueError("Invalid operation")
         if "profileName" in fields and fields["profileName"] not in PLAY_PROFILES:
             raise ValueError("Invalid profile")
-        result = self.call({"op": op, **fields})
+        with profile_admin_stage("rpc-unavailable"):
+            result = self.call({"op": op, **fields})
         if not isinstance(result, dict) or type(result.get("ok")) is not bool:
-            raise OSError("Invalid Profile Admin response")
+            raise ProfileAdminFailure("response-envelope")
         if result["ok"] and set(result) == {"ok","data"} and isinstance(result["data"], dict):
             data = result["data"]
-            self.validate_response(op, fields, data)
+            with profile_admin_stage("response-validation"):
+                self.validate_response(op, fields, data)
             return data
         if not result["ok"] and set(result) == {"ok","error"} and isinstance(result["error"], str) and result["error"] in {
                 "revision_conflict","invalid_profile","invalid_graphics","invalid_cfg","invalid_request",
                 "already_used","not_found","rate_limited","unavailable","conflict"}:
-            raise ValueError("Profile Admin rejected operation; reload current data before another attempt.")
-        raise OSError("Profile Admin response unavailable")
+            raise ProfileAdminRejection()
+        raise ProfileAdminFailure("response-envelope")
 
     def validate_response(self, op, fields, data):
         if op == "list":
@@ -3077,13 +3131,13 @@ def render_profile_admin(admin, *, profile=None, notice="", reset_url=None):
         data = admin.request("list")
         rows = data.get("profiles")
         if not isinstance(rows, list) or len(rows) > len(PLAY_PROFILES):
-            raise OSError("Invalid profile list")
+            raise ProfileAdminFailure("profile-list")
         seen = set()
         for item in rows:
             if (not isinstance(item, dict) or set(item) != {"name","passwordConfigured","resetPending"}
                     or item["name"] not in PLAY_PROFILES or item["name"] in seen
                     or type(item["passwordConfigured"]) is not bool or type(item["resetPending"]) is not bool):
-                raise OSError("Invalid profile list")
+                raise ProfileAdminFailure("profile-list")
             name = item["name"]
             seen.add(name)
             state = "Password configured" if item["passwordConfigured"] else "No password configured"
@@ -3191,18 +3245,22 @@ class Handler(BaseHTTPRequestHandler):
         if admin is None:
             return
         try:
-            path = urlsplit(self.path)
-            if path.path != "/admin/profiles":
-                return self.send(404, "Not found.")
-            # Python 3.10 strict parsing raises on an empty query; the list route
-            # has no fields. Keep blank values for nonempty queries so an unknown
-            # or blank profile selector is rejected, not interpreted as the list.
-            query = parse_qs(path.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1, errors="strict") if path.query else {}
-            if query and (set(query) != {"profile"} or len(query["profile"]) != 1 or query["profile"][0] not in PLAY_PROFILES):
-                raise ValueError("Invalid profile")
-            return self.send(200, render_profile_admin(admin, profile=query["profile"][0] if query else None), "text/html; charset=utf-8")
-        except (ValueError, OSError, TimeoutError, RecursionError, TypeError):
-            return self.send(503, "Profile administration unavailable. Reload later.")
+            with profile_admin_stage("query"):
+                path = urlsplit(self.path)
+                if path.path != "/admin/profiles":
+                    return self.send(404, "Not found.")
+                # Python 3.10 strict parsing raises on an empty query; the list route
+                # has no fields. Keep blank values for nonempty queries so an unknown
+                # or blank profile selector is rejected, not interpreted as the list.
+                query = parse_qs(path.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1, errors="strict") if path.query else {}
+                if query and (set(query) != {"profile"} or len(query["profile"]) != 1 or query["profile"][0] not in PLAY_PROFILES):
+                    raise ValueError("Invalid profile")
+            with profile_admin_stage("render"):
+                body = render_profile_admin(admin, profile=query["profile"][0] if query else None)
+        except (ValueError, OSError, TimeoutError, RecursionError, TypeError) as error:
+            return self.send(503, "Profile administration unavailable. Reload later.",
+                             headers=profile_admin_diagnostic(error))
+        return self.send(200, body, "text/html; charset=utf-8")
 
     def profile_admin_post(self):
         admin = self.profile_admin_access(mutate=True)
