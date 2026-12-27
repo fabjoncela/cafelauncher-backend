@@ -148,6 +148,44 @@ Managed Home Starter review: an interrupted first setup can retire only an unuse
 
 The owner-only Control Center at `/?view=center` uses the existing private Serve, same-origin forms, paired bearer and one-job admission. It displays version, health and update status for Cafe, Home Agent, Controller and optional Starter. Agent telemetry expires after 15 seconds and managed Starter telemetry after 10 seconds. Missing or unverified fields show Unknown.
 
+### Public owner-token profile and CS2 editor (review branch)
+
+The separate `/editor` surface is default-off and may be served from the public
+Cafe dashboard; Tailscale membership is not required. When explicitly enabled, it requires an exact HTTPS
+`CAFELAUNCHER_EDITOR_ORIGIN`, matching Host/Origin and same-origin Fetch
+Metadata, plus the separately scoped `CAFELAUNCHER_EDITOR_OWNER_TOKEN` at the
+session bootstrap. The token is exchanged for a short-lived HttpOnly editor
+cookie and a CSRF token; the public action cookie and `CAFELAUNCHER_SYNC_TOKEN`
+cannot authenticate this editor.
+
+The editor reads the existing viewer schema and immutable profile/graphics
+history, renders typed profile and CS2 graphics controls, and preserves CFG
+text. Save is an append-only transaction against `profile_revisions`, using
+the existing Python normalizers, exact `expectedRevision` and `baseDigest`
+compare-and-swap, and a bounded idempotent receipt keyed to the editor session
+and request ID. Stale saves are rejected; uncertain saves retain the exact
+request for explicit retry or discard. Profile and graphics-only history
+restore stage unsaved drafts. Apply Profile and Apply CS2 Graphics only create
+the existing Web Runner tickets after explicit confirmation when the configured
+editor and Runner origins are identical; otherwise they stay disabled.
+Local
+Steam/account/path and Windows graphics gates remain authoritative. Credentials,
+sync/publish tokens, local paths, Steam IDs and arbitrary CFG commands are not
+editor inputs. No editor deployment or production authentication enablement is
+claimed by this source review.
+
+The public deployment uses the separately scoped bearer owner token, never the
+sync or publish token. The optional signed bridge remains available for a
+deployment that chooses it, using an active key from
+`CAFELAUNCHER_EDITOR_OWNER_KEYS_FILE`, exact owner identity,
+method/path/origin, timestamp and one-use nonce. Keys carry validity windows and
+can be revoked atomically. Failed bootstrap attempts are bounded per source and
+durable redacted audit rows cover bootstrap, expiry, Origin/CSRF rejection,
+stale saves, receipt replays and successful saves. Deployment must protect the
+key file and retain those rows without recording tokens, cookies, CSRF values,
+CFG, credentials or local paths. Separate editor and Runner origins
+intentionally disable Apply; co-host them at one exact approved origin.
+
 Source review for redacted Center report rejection diagnostics: authenticated malformed Center reports keep the same generic HTTP 400 rejection, with a fixed field/category reason emitted only to the service journal, at most once per category per minute. No submitted field values, identifiers, pairing data, headers or remote address are written. Exact valid report shape, action admission and one-time receipt semantics are unchanged. This diagnostic does not establish the cause or result of any earlier failed Check.
 
 Start uses the independently scoped managed Starter. Pause, Resume, Restart and Check for updates require advertised capability, Windows opt-in and idle gates. A claimed request is delivered once. Activity distinguishes deferred, expired, confirmed and unknown results. Update checks invoke verified Windows discovery without applying updates. Controller update availability is Unknown pending a verified production discovery route. Windows uninstall, local unpair, startup settings and repair remain local. Existing owner Settings still manage server-side pairing credentials.

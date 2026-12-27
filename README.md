@@ -40,6 +40,81 @@ http://127.0.0.1:8090/v1/health
 
 The server requires two different tokens at startup: one for profile sync and one for artifact publishing. Each must be at least 32 characters; there are no default development tokens. Public read routes do not require a bearer token. Sync and publishing routes require the matching bearer token.
 
+## Public owner-token editor (review branch)
+
+The owner-only profile/CS2 editor is a separate, default-off surface at
+`/editor`. It may be served from the same public HTTPS dashboard as the Web
+Runner; Tailscale membership is not required for this public surface. It is
+enabled only when `CAFELAUNCHER_EDITOR_ENABLED=1`,
+`CAFELAUNCHER_EDITOR_ORIGIN` is an exact HTTPS origin, and a separately scoped
+owner credential is configured. Production may use a bearer owner token whose
+SHA-256 is held in `CAFELAUNCHER_EDITOR_OWNER_KEYS_FILE` (or the explicitly
+configured `CAFELAUNCHER_EDITOR_OWNER_TOKEN` during managed-Cafe-compatible
+rollout). An optional signed bridge assertion is also supported, but is not a
+public reachability requirement. The bridge assertion or bearer token is accepted only by
+`POST /v1/editor/session`; subsequent calls use a short-lived Secure,
+HttpOnly, SameSite=Strict editor cookie and `X-Cafe-Editor-CSRF`. The editor
+checks both exact Origin and Host and rejects cross-site Fetch Metadata.
+
+Editor saves use the existing `validation.py` normalizers and append to the
+existing `profile_revisions` table. Each request supplies the expected revision
+and SHA-256 digest of the loaded profile/graphics/CFG bundle. A stale revision
+or digest returns 409 without writing. A request ID is one-use per editor
+session; replay returns the exact committed receipt and never appends again.
+CFG is preserved as opaque validated text, and the browser receives no FACEIT
+or other login credentials, sync token, publish token, Steam account ID, local
+path, or arbitrary command input. Profile and graphics-only history restore
+only stages local drafts. Apply buttons create the existing explicit Web Runner
+action tickets only when the configured editor and Runner origins are
+identical; otherwise they remain disabled and no remote action is attempted.
+They do not
+perform a remote apply or duplicate Windows graphics logic.
+
+For the public dashboard deployment, owner authentication should use the
+separately scoped bearer token, never the sync or publish token. A deployment
+may instead place the optional signed bridge in front of the editor; that does
+not make Tailscale a requirement for the public dashboard. The bridge supplies
+`X-Cafe-Editor-Key-Id`, `X-Cafe-Editor-Identity`, `X-Cafe-Editor-Timestamp`,
+`X-Cafe-Editor-Nonce`, and `X-Cafe-Editor-Signature`. The signature is an
+HMAC-SHA256 over `METHOD + "\n" + PATH + "\n" + EDITOR_ORIGIN + "\n" +
+IDENTITY + "\n" + TIMESTAMP + "\n" + NONCE`; timestamps have a 60-second
+window and nonces are one-use for two minutes. The backend accepts only the
+configured exact owner identity and active, non-revoked key records from
+`CAFELAUNCHER_EDITOR_OWNER_KEYS_FILE`. That JSON file contains `keys` with
+`id`, `bridgeSecret`, optional `tokenSha256`, `notBeforeUtc`, and `expiresUtc`,
+plus `revokedIds`; replace it atomically to rotate or revoke without restarting
+the service. Keep it outside the repository with restrictive permissions.
+
+Each bootstrap, expiry, Origin/CSRF rejection, origin-mismatch Apply disable,
+stale save, idempotent replay, and successful save writes a durable redacted
+`editor_audit_events` row. Only
+fixed event/outcome/detail codes, profile names and SHA-256 subject hashes are
+stored. Tokens, cookies, CSRF values, bridge signatures, CFG, credentials and
+paths are never written to the audit table.
+
+### Production blockers before approval
+
+This source review provides bounded failed-bootstrap handling and a durable
+redacted editor security-audit table. Production still requires an HTTPS
+origin, explicit owner-token provisioning, atomic key
+rotation/revocation, and an operational retention/backup or log-shipping plan
+for the audit table. Verify that bootstrap, expiry, rejected Origin/CSRF,
+stale-save, receipt replay and Apply-disabled events are retained without
+logging owner tokens, cookies, CSRF values, CFG text, credentials or local
+paths.
+
+When `CAFELAUNCHER_EDITOR_ORIGIN` and `CAFELAUNCHER_ACTION_ORIGIN` differ,
+Apply is deliberately unavailable. Do not treat a public action cookie as
+private-editor authority and do not work around this with CORS or a broad sync
+token. Either co-host both surfaces at the exact approved origin or review a
+separate narrowly scoped private action bridge before enabling Apply.
+
+The public Web Runner dashboard and this editor may share the public HTTPS
+service after owner approval. The editor remains default-off and its write
+authority remains separate from anonymous profile reads, public action
+sessions, the sync endpoint, Home Remote routes, and the runner release path.
+Do not expose the sync or publish token in the browser.
+
 ## API contract
 
 ### Public reads
