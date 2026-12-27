@@ -791,8 +791,14 @@ async function checkRecentRunnerOnPageOpen() {
 let readinessCheckInFlight = false;
 async function checkRunnerConnection(deliberate = false) {
   if (!isWindowsRunnerBrowser() || activeRequest || getPendingRequest() ||
-      readinessCheckInFlight || !csrfToken || !deliberate) return;
+      readinessCheckInFlight || !deliberate) return;
   if (runnerReadinessMode === "off") {
+    // The server's native challenge is deliberately disabled during rollout.
+    // Manual retry can still revalidate an existing same-session receipt.
+    await checkRecentRunnerOnPageOpen();
+    return;
+  }
+  if (!csrfToken) {
     clearRunnerSetupEvidence("Runner connection check unavailable.");
     return;
   }

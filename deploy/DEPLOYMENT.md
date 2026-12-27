@@ -93,7 +93,7 @@ The health endpoint should return JSON with `"status":"ok"`. The service has no 
 Keep `CAFELAUNCHER_RUNNER_READINESS_ENABLED=0` and
 `CAFELAUNCHER_RUNNER_READINESS_EXPLICIT_ENABLED=0` for an ordinary source
 deploy. The page can then only show fresh authenticated recent action contact;
-it cannot silently detect a first installation. Do not interpret Unknown as
+the manual button retries that same passive lookup. It cannot silently detect a first installation. Do not interpret Unknown as
 Not installed. The browser never opens a protocol on page load.
 
 After owner-approved disposable installed-Runner and real-browser acceptance,

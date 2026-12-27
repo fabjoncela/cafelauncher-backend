@@ -75,7 +75,7 @@ response=args=>args[0].endsWith("/challenge/explicit")?reply(challenge):reply({c
 await sandbox.checkRunnerConnection(true);
 assert.equal(calls.at(-2)[0],"/v1/actions/readiness/challenge/explicit");
 assert.equal(card.dataset.state,"unknown");
-sandbox.runnerReadinessMode="off";const count=calls.length;location.href=undefined;
-await sandbox.checkRunnerConnection(true);assert.equal(calls.length,count);assert.equal(location.href,undefined);
+sandbox.runnerReadinessMode="off";const count=calls.length;location.href=undefined;response=reply(state);
+await sandbox.checkRunnerConnection(true);assert.equal(calls.length,count+1);assert.equal(location.href,undefined);
 assert.doesNotMatch(source.slice(c,d),/cafelauncher:\/\/v1\/warmup|startAction\(/);
 console.log("PASS: passive first paint, fresh contact, deliberate nonce check, unknown on weak evidence; no automatic protocol or action.");

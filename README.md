@@ -282,7 +282,8 @@ update is launched by a connection check.
 The historical automatic server flag remains separate from the explicit
 staging flag. In this review, it only enables the normal challenge endpoint
 for a deliberate click; it does not cause the browser to launch any protocol
-on page load. Both flags remain off in production. The explicit flag and
+on page load. With both flags off, the button retries only the passive recent
+receipt lookup. Both flags remain off in production. The explicit flag and
 exact release coordinate can be staged only after disposable installed-Runner
 and real-browser acceptance and owner approval. Do not enable automatic
 readiness or change the explicit 0.7.16 to 0.7.17 version coordinate here.
