@@ -6,9 +6,9 @@
 </head>
 <body>
 <main>
-  <header><p class="eyebrow">PRIVATE OWNER EDITOR</p><h1>Edit Profile / CS2 Settings</h1><p>Owner-only, revision-checked editing. This page never handles FACEIT or other login credentials.</p></header>
+  <header><p class="eyebrow">PUBLIC OWNER-TOKEN EDITOR</p><h1>Edit Profile / CS2 Settings</h1><p>Owner-only, revision-checked editing. This page never handles FACEIT or other login credentials.</p></header>
   <section id="auth-panel" class="card">
-    <h2>Owner authentication</h2><p>Use the private Tailscale owner bridge. A separately provisioned token is supported only as a controlled compatibility fallback, sent once to this same-origin backend and never stored.</p>
+    <h2>Owner authentication</h2><p>This editor is reachable on the public HTTPS dashboard, but profile writes require the separately provisioned owner token. The token is sent once to this same-origin backend and never stored.</p>
     <label>Owner token <input id="owner-token" type="password" autocomplete="off"></label><button id="authenticate">Authenticate</button>
   </section>
   <section id="editor-panel" class="card" hidden>

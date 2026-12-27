@@ -40,14 +40,18 @@ http://127.0.0.1:8090/v1/health
 
 The server requires two different tokens at startup: one for profile sync and one for artifact publishing. Each must be at least 32 characters; there are no default development tokens. Public read routes do not require a bearer token. Sync and publishing routes require the matching bearer token.
 
-## Private owner editor (review branch)
+## Public owner-token editor (review branch)
 
 The owner-only profile/CS2 editor is a separate, default-off surface at
-`/editor`. It is enabled only when `CAFELAUNCHER_EDITOR_ENABLED=1`,
-`CAFELAUNCHER_EDITOR_ORIGIN` is an exact HTTPS origin, and the separate
-`CAFELAUNCHER_EDITOR_OWNER_KEYS_FILE` is configured (or the compatibility
-`CAFELAUNCHER_EDITOR_OWNER_TOKEN` is explicitly used). The bridge assertion or
-token is accepted only by
+`/editor`. It may be served from the same public HTTPS dashboard as the Web
+Runner; Tailscale membership is not required for this public surface. It is
+enabled only when `CAFELAUNCHER_EDITOR_ENABLED=1`,
+`CAFELAUNCHER_EDITOR_ORIGIN` is an exact HTTPS origin, and a separately scoped
+owner credential is configured. Production may use a bearer owner token whose
+SHA-256 is held in `CAFELAUNCHER_EDITOR_OWNER_KEYS_FILE` (or the explicitly
+configured `CAFELAUNCHER_EDITOR_OWNER_TOKEN` during managed-Cafe-compatible
+rollout). An optional signed bridge assertion is also supported, but is not a
+public reachability requirement. The bridge assertion or bearer token is accepted only by
 `POST /v1/editor/session`; subsequent calls use a short-lived Secure,
 HttpOnly, SameSite=Strict editor cookie and `X-Cafe-Editor-CSRF`. The editor
 checks both exact Origin and Host and rejects cross-site Fetch Metadata.
@@ -61,13 +65,15 @@ CFG is preserved as opaque validated text, and the browser receives no FACEIT
 or other login credentials, sync token, publish token, Steam account ID, local
 path, or arbitrary command input. Profile and graphics-only history restore
 only stages local drafts. Apply buttons create the existing explicit Web Runner
-action tickets only when the configured private editor and Runner origins are
+action tickets only when the configured editor and Runner origins are
 identical; otherwise they remain disabled and no remote action is attempted.
 They do not
 perform a remote apply or duplicate Windows graphics logic.
 
-Production owner authentication should use the signed private bridge instead of
-the compatibility bearer token. The trusted Tailscale-side proxy supplies
+For the public dashboard deployment, owner authentication should use the
+separately scoped bearer token, never the sync or publish token. A deployment
+may instead place the optional signed bridge in front of the editor; that does
+not make Tailscale a requirement for the public dashboard. The bridge supplies
 `X-Cafe-Editor-Key-Id`, `X-Cafe-Editor-Identity`, `X-Cafe-Editor-Timestamp`,
 `X-Cafe-Editor-Nonce`, and `X-Cafe-Editor-Signature`. The signature is an
 HMAC-SHA256 over `METHOD + "\n" + PATH + "\n" + EDITOR_ORIGIN + "\n" +
@@ -89,8 +95,8 @@ paths are never written to the audit table.
 ### Production blockers before approval
 
 This source review provides bounded failed-bootstrap handling and a durable
-redacted editor security-audit table. Production still requires a private
-HTTPS/Tailscale access policy, explicit owner identity provisioning, atomic key
+redacted editor security-audit table. Production still requires an HTTPS
+origin, explicit owner-token provisioning, atomic key
 rotation/revocation, and an operational retention/backup or log-shipping plan
 for the audit table. Verify that bootstrap, expiry, rejected Origin/CSRF,
 stale-save, receipt replay and Apply-disabled events are retained without
@@ -103,10 +109,11 @@ private-editor authority and do not work around this with CORS or a broad sync
 token. Either co-host both surfaces at the exact approved origin or review a
 separate narrowly scoped private action bridge before enabling Apply.
 
-Do not enable this route on the public service. It requires a separately
-authenticated private HTTPS/Tailscale deployment and owner approval. The
-public anonymous profile reads, public action sessions, sync endpoint, Home
-Remote routes, and runner release path remain separate.
+The public Web Runner dashboard and this editor may share the public HTTPS
+service after owner approval. The editor remains default-off and its write
+authority remains separate from anonymous profile reads, public action
+sessions, the sync endpoint, Home Remote routes, and the runner release path.
+Do not expose the sync or publish token in the browser.
 
 ## API contract
 

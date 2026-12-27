@@ -148,10 +148,10 @@ Managed Home Starter review: an interrupted first setup can retire only an unuse
 
 The owner-only Control Center at `/?view=center` uses the existing private Serve, same-origin forms, paired bearer and one-job admission. It displays version, health and update status for Cafe, Home Agent, Controller and optional Starter. Agent telemetry expires after 15 seconds and managed Starter telemetry after 10 seconds. Missing or unverified fields show Unknown.
 
-### Private profile and CS2 editor (review branch)
+### Public owner-token profile and CS2 editor (review branch)
 
-The separate `/editor` surface is default-off and is not part of the public
-Cafe dashboard. When explicitly enabled, it requires an exact HTTPS
+The separate `/editor` surface is default-off and may be served from the public
+Cafe dashboard; Tailscale membership is not required. When explicitly enabled, it requires an exact HTTPS
 `CAFELAUNCHER_EDITOR_ORIGIN`, matching Host/Origin and same-origin Fetch
 Metadata, plus the separately scoped `CAFELAUNCHER_EDITOR_OWNER_TOKEN` at the
 session bootstrap. The token is exchanged for a short-lived HttpOnly editor
@@ -167,25 +167,24 @@ and request ID. Stale saves are rejected; uncertain saves retain the exact
 request for explicit retry or discard. Profile and graphics-only history
 restore stage unsaved drafts. Apply Profile and Apply CS2 Graphics only create
 the existing Web Runner tickets after explicit confirmation when the configured
-private editor and Runner origins are identical; otherwise they stay disabled.
+editor and Runner origins are identical; otherwise they stay disabled.
 Local
 Steam/account/path and Windows graphics gates remain authoritative. Credentials,
 sync/publish tokens, local paths, Steam IDs and arbitrary CFG commands are not
 editor inputs. No editor deployment or production authentication enablement is
 claimed by this source review.
 
-The private bridge now accepts a trusted Tailscale-side proxy assertion signed
-with an active key from `CAFELAUNCHER_EDITOR_OWNER_KEYS_FILE`, bound to the
-exact configured owner identity, method/path/origin, timestamp and one-use
-nonce. Keys carry validity windows and can be revoked atomically through the
-external key file. Failed bootstrap attempts are bounded per source and durable
-redacted audit rows cover bootstrap, expiry, Origin/CSRF rejection, stale saves,
-receipt replays and successful saves. Deployment must protect the key file and
-retain those rows without recording tokens, cookies, CSRF values, CFG,
-credentials or local paths. The bearer token remains only a compatibility
-fallback and must not be the production bridge.
-Separate editor and Runner origins intentionally disable Apply; co-host them at
-one exact approved origin or review a narrowly scoped private action bridge.
+The public deployment uses the separately scoped bearer owner token, never the
+sync or publish token. The optional signed bridge remains available for a
+deployment that chooses it, using an active key from
+`CAFELAUNCHER_EDITOR_OWNER_KEYS_FILE`, exact owner identity,
+method/path/origin, timestamp and one-use nonce. Keys carry validity windows and
+can be revoked atomically. Failed bootstrap attempts are bounded per source and
+durable redacted audit rows cover bootstrap, expiry, Origin/CSRF rejection,
+stale saves, receipt replays and successful saves. Deployment must protect the
+key file and retain those rows without recording tokens, cookies, CSRF values,
+CFG, credentials or local paths. Separate editor and Runner origins
+intentionally disable Apply; co-host them at one exact approved origin.
 
 Source review for redacted Center report rejection diagnostics: authenticated malformed Center reports keep the same generic HTTP 400 rejection, with a fixed field/category reason emitted only to the service journal, at most once per category per minute. No submitted field values, identifiers, pairing data, headers or remote address are written. Exact valid report shape, action admission and one-time receipt semantics are unchanged. This diagnostic does not establish the cause or result of any earlier failed Check.
 

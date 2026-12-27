@@ -57,8 +57,8 @@ EDITOR_PREVIEW_ENTRY = b"""
 
 # The owner editor is deliberately separate from the anonymous Web Runner
 # action session and from the broad launcher sync token. It is disabled unless
-# an operator explicitly configures the private origin, signed owner bridge
-# (or compatibility token), and feature flag. The browser receives only a
+# an operator explicitly configures the public HTTPS origin, a scoped signed
+# owner bridge or bearer owner token, and the feature flag. The browser receives only a
 # short-lived, scoped session cookie; it never receives the sync or publish
 # token.
 EDITOR_SESSION_COOKIE = "CafeLauncherEditorSession"
