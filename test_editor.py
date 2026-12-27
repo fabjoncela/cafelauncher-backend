@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -131,6 +132,19 @@ class PrivateEditorTests(unittest.TestCase):
         self.assertEqual([row["revision"] for row in json.loads(graphics_history)["revisions"]], [2, 1])
         self.assertEqual(self.request("/v1/editor/profiles/FabMode/save", method="PUT", headers=self.editor_headers(cookie, "x" * 43), body=json.dumps(payload).encode())[0], 403)
         self.assertEqual(self.request("/v1/editor/profiles/FabMode/save", method="PUT", headers={**headers, "Origin": "https://attacker.example"}, body=json.dumps(payload).encode())[0], 403)
+
+    def test_expired_editor_session_and_same_origin_runner_capability(self):
+        cookie, _csrf = self.authenticate()
+        with server._connect() as connection:
+            connection.execute("UPDATE editor_sessions SET expires_at = ?", (time.time() - 1,))
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode", headers=self.editor_headers(cookie))[0], 401)
+        with patch.dict(os.environ, {"CAFELAUNCHER_ACTION_ORIGIN": self.origin}):
+            status, _, body = self.request(
+                "/v1/editor/session", method="POST", token=self.owner_token,
+                headers=self.editor_headers(), body=b"{}",
+            )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(json.loads(body)["runnerActionsAvailable"])
 
 
 if __name__ == "__main__":

@@ -64,6 +64,22 @@ identical; otherwise they remain disabled and no remote action is attempted.
 They do not
 perform a remote apply or duplicate Windows graphics logic.
 
+### Production blockers before approval
+
+This source review does not provide authentication rate limiting or a durable
+editor security-audit stream. The deployment gate must therefore supply a
+private HTTPS/Tailscale access policy, owner identity enforcement, bounded
+failed-bootstrap handling, and retained redacted audit records for bootstrap,
+expiry, rejected Origin/CSRF, stale-save, receipt replay and Apply-disabled
+events. Do not log owner tokens, cookies, CSRF values, CFG text, credentials or
+local paths.
+
+When `CAFELAUNCHER_EDITOR_ORIGIN` and `CAFELAUNCHER_ACTION_ORIGIN` differ,
+Apply is deliberately unavailable. Do not treat a public action cookie as
+private-editor authority and do not work around this with CORS or a broad sync
+token. Either co-host both surfaces at the exact approved origin or review a
+separate narrowly scoped private action bridge before enabling Apply.
+
 Do not enable this route on the public service. It requires a separately
 authenticated private HTTPS/Tailscale deployment and owner approval. The
 public anonymous profile reads, public action sessions, sync endpoint, Home

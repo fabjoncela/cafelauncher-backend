@@ -174,6 +174,15 @@ sync/publish tokens, local paths, Steam IDs and arbitrary CFG commands are not
 editor inputs. No editor deployment or production authentication enablement is
 claimed by this source review.
 
+Production blockers remain: the source does not implement owner-bootstrap rate
+limiting or a durable redacted security-audit stream. Deployment must provide
+private HTTPS/Tailscale access, owner identity enforcement, bounded failed-login
+handling, and audit retention for editor authentication, expiry, Origin/CSRF
+rejection, stale saves, receipt replays and disabled Apply events without
+recording tokens, cookies, CSRF values, CFG, credentials or local paths.
+Separate editor and Runner origins intentionally disable Apply; co-host them at
+one exact approved origin or review a narrowly scoped private action bridge.
+
 Source review for redacted Center report rejection diagnostics: authenticated malformed Center reports keep the same generic HTTP 400 rejection, with a fixed field/category reason emitted only to the service journal, at most once per category per minute. No submitted field values, identifiers, pairing data, headers or remote address are written. Exact valid report shape, action admission and one-time receipt semantics are unchanged. This diagnostic does not establish the cause or result of any earlier failed Check.
 
 Start uses the independently scoped managed Starter. Pause, Resume, Restart and Check for updates require advertised capability, Windows opt-in and idle gates. A claimed request is delivered once. Activity distinguishes deferred, expired, confirmed and unknown results. Update checks invoke verified Windows discovery without applying updates. Controller update availability is Unknown pending a verified production discovery route. Windows uninstall, local unpair, startup settings and repair remain local. Existing owner Settings still manage server-side pairing credentials.
