@@ -93,9 +93,10 @@ The private agent's Do All progress response advertises `do_all_reason_v1: true`
 
 Managed active-registration retirement has a separate two-step optional API. After the verified Windows Settings Remove flow has recorded durable Off, quiesced the exact receiver, and completed local helper cleanup, preserve the independently bound scoped credential until retirement is acknowledged. With the current full paired bearer and owner-only exact private Tailscale Serve origin, send JSON to POST /device/starter/serve-check with nonce (64 lowercase hex), intent "retire-active", retirement_digest (64 lowercase hex identifying the verified local receipt), and starter_token (43-character scoped token). Only a matching current managed scoped registration or the exact prior retirement receipt qualifies. Within 15 seconds, after local explicit confirmation, POST /device/starter/retire-active with confirm_retire_active=true, private_nonce, retirement_digest and the same starter_token. It verifies both credentials, exact scope, current private route and one-use challenge; if a recent Starter request or available receiver is still present, it refuses rather than retrying. A successful reply is {"retired":true,"already_retired":false}. After a lost reply, a newly authorized challenge with the same scoped credential and receipt can return already_retired=true only when no replacement registration exists. The backend receipt stores only scoped and paired digests and the local correlation digest, never plaintext credentials; it is revoked with full pairing. The local hash is not remote proof of file deletion: real local receipt validation remains the verified Windows controller's responsibility. No ordinary Home jobs, paired agent, normal sign-in task or permissions are modified. Do not automatically retry or enroll after success. The existing legacy scoped revoke and unused-registration recovery routes remain distinct.
 
-## Profile Admin (source review only, default disabled)
+## Profile Admin (dedicated private deployed pilot)
 
-The optional Settings link leads to the private standalone /admin/profiles page,
+The approved Home Settings link now leads to the separate private Serve HTTPS
+port 9444, dedicated system service and private standalone /admin/profiles page,
 not the public Funnel listener. It admits only the existing exact owner identity
 and private Host, with fixed background Serve/Funnel topology inspection.
 Mutations additionally require exact same Origin, same-origin Fetch Metadata and
@@ -104,8 +105,7 @@ pairing, permission or action route is involved. The review uses typed JSON
 drafts and a CFG text editor; CFG is preserved byte-for-byte unless the owner
 explicitly elects to replace it. Revision and base digest accompany a save.
 
-**Do not enable in production from this source change.** It requires independently
-reviewed provisioning of the backend-owned AF_UNIX endpoint
+For a new setup, require independently reviewed provisioning of the backend-owned AF_UNIX endpoint
 /run/cafelauncher-profile-admin/admin.sock. Its directory must be a real
 root/backend-owned directory without group/other write permission; the socket
 must be backend-owned and inaccessible to others. The backend must enforce the
@@ -121,15 +121,16 @@ no-cache response. A lost response is unconfirmed, never automatically replayed;
 deliberately issue a replacement only after checking current profile state.
 No messages are sent.
 
-Future reviewed local setup may set CAFE_PROFILE_ADMIN_ENABLED=1,
-CAFE_PROFILE_ADMIN_PUBLIC_ORIGIN (distinct exact public HTTPS origin), and
-CAFE_PROFILE_ADMIN_PEER_UID to the actual least-privileged backend service UID.
-Incomplete settings keep Home running with Admin off. Disable Admin by setting
-its flag off and separately retiring only the dedicated local socket after
-confirming no mutation is active. Do not change existing Home routes, pairing
-or public Runner. Disposable tests do not establish actual UDS/ACL provisioning,
-public reset, or deployed compatibility; those require separately approved
-integration and independent inspection.
+The old inline Home admin flag CAFE_PROFILE_ADMIN_ENABLED remains **off** in
+this topology. The Home user service only sets CAFE_PROFILE_ADMIN_LINK_ORIGIN
+to the approved dedicated private origin; the dedicated service has its own
+owner, Home origin, public origin and peer-UID settings. See
+[Dedicated Profile Admin deployment](PROFILE-ADMIN-DEPLOYMENT.md) and
+[the deployed checkpoint](CURRENT-EDITOR-RUNNER-CHECKPOINT.md).
+For rollback, disable the public editor and its dedicated link/service
+through the existing guarded routes; never relocate Home or reset all Serve
+routes. No provisioned password or real editor mutation is inferred from
+endpoint acceptance.
 
 The client additionally refuses unknown fields in the entire backend response
 (including nested V1 profile/graphics fields), malformed scalar values, any
