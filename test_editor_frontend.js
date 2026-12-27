@@ -34,8 +34,9 @@ async function run(){
  responses.push({profile:"FabMode",revisions:[{revision:1,createdUtc:"time",graphics:mk("FabMode",1).graphics}]});await api.history(true);
  const button=el("graphics-history-list").querySelectorAll("button")[0];await button.onclick();assert(api.dirty()&&el("apply-profile").disabled,"history draft cannot apply");
  responses.push(mk("FabMode",3));await api.discard();responses.push({csrfToken:"action"}, {requestId:"id"});await api.apply("apply-graphics");const body=JSON.parse(requests.at(-1).options.body);assert(body.profile==="FabMode"&&body.profileRevision===3,"saved revision pinned");
+ responses.push({csrfToken:"action"},new Error("connection dropped after request"));await api.apply("apply-graphics");assert(el("apply-graphics").disabled&&el("apply-profile").disabled,"uncertain Apply latches both controls");const uncertainCount=requests.length;await api.apply("apply-graphics");assert(requests.length===uncertainCount,"no repeat Apply on uncertain outcome");
  responses.push({status:500,body:{message:"unavailable"}});await api.load();assert(!api.current&&el("save").disabled,"failed load clears stale view");
- return "PASS: namespaced fields, DisplayPolicy, uncertain-save exact retry, serialized load/history/save, draft-only restore, revision pin, stale load.";
+ return "PASS: namespaced fields, DisplayPolicy, uncertain-save exact retry, serialized load/history/save, draft-only restore, revision pin, uncertain Apply latch, stale load.";
 }
 
 run().then(console.log).catch(error=>{console.error(error);process.exitCode=1;});
