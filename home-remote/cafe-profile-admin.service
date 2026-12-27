@@ -1,0 +1,21 @@
+[Unit]
+Description=CafeLauncher dedicated private Profile Admin dashboard
+After=network-online.target cafelauncher-backend.service
+
+[Service]
+Type=simple
+User=fabjon
+Group=fabjon
+EnvironmentFile=/etc/cafelauncher-profile-admin.env
+ExecStart=/usr/bin/python3 -I -B /opt/cafelauncher-profile-admin/current/profile_admin_service.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateUsers=no
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

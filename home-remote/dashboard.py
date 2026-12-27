@@ -2284,7 +2284,7 @@ def render_recent_jobs(rows):
             f'<p class="time-note" data-no-jobs{" hidden" if jobs else ""}>No recent jobs recorded.</p></div>')
 
 
-def render_dashboard(remote, view, *, notice="", token="", confirm="", deployment=None, receipt_ids=(), profile_admin=False):
+def render_dashboard(remote, view, *, notice="", token="", confirm="", deployment=None, receipt_ids=(), profile_admin=False, profile_admin_link=""):
     route = "/"
     data = preview_snapshot(remote)
     esc = html.escape
@@ -2721,7 +2721,11 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
               <dt>Windows agent version</dt><dd>{agent_build}</dd><p class="time-note">{build_hint}</p>
               <dt>Dashboard version</dt><dd>{dashboard_build}</dd>
               <dt>Last verified deployment</dt><dd>{deployed_at}</dd></dl></section>"""
-        admin_link = '<section class="card section"><h2>Profile administration</h2><p class="muted">Edit profiles and manage player access.</p><a href="/admin/profiles">Open Profile Admin</a></section>' if profile_admin and not token and not confirm else ""
+        admin_link = ""
+        if not token and not confirm and (profile_admin or profile_admin_link):
+            target = profile_admin_link + "/admin/profiles" if profile_admin_link else "/admin/profiles"
+            referrer = ' referrerpolicy="origin"' if profile_admin_link else ""
+            admin_link = f'<section class="card section"><h2>Profile administration</h2><p class="muted">Edit profiles and manage player access.</p><a href="{esc(target)}"{referrer}>Open Profile Admin</a></section>'
         main = f"""{admin_link}{preference_card}<section class="card section"><h2>{label}</h2><div id="settings-status" data-live><p>{esc(agent_status)}</p>
           <p class="muted">{esc(checked)}</p></div>{pairing}</section>{about_card}"""
     heading = "Gaming PC" if view == "home" else PREVIEW_VIEWS[view]
@@ -2846,6 +2850,26 @@ PROFILE_ADMIN_LIMIT = 4 * 1024 * 1024
 PROFILE_ADMIN_FORM_LIMIT = 12 * 1024 * 1024
 PROFILE_ADMIN_ROOT = "/run/cafelauncher-profile-admin"
 PROFILE_ADMIN_SOCKET = PROFILE_ADMIN_ROOT + "/admin.sock"
+
+# Dedicated admin is a distinct HTTPS port on the same private Tailscale
+# hostname; it must never share the existing Home or public editor origin.
+PROFILE_ADMIN_HTTPS_PORT = 9444
+PROFILE_ADMIN_LOOPBACK_PORT = 8766
+
+
+def profile_admin_dedicated_origin(value, home_origin):
+    def private(origin):
+        parsed = urlsplit(origin)
+        if (parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith(".ts.net")
+                or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment
+                or parsed.netloc != parsed.hostname + (f":{parsed.port}" if parsed.port else "")):
+            raise ValueError("Invalid private Profile Admin origin")
+        return parsed
+    admin, home = private(value), private(home_origin)
+    if admin.port != PROFILE_ADMIN_HTTPS_PORT or admin.hostname != home.hostname or admin.port == home.port:
+        raise ValueError("Invalid dedicated Profile Admin origin")
+    return value
+
 
 
 def profile_admin_json(raw):
@@ -3162,7 +3186,8 @@ def render_profile_admin(admin, *, profile=None, notice="", reset_url=None):
     if reset_url is not None:
         cards.insert(0, f'<section><h2>Copy this link now</h2><p>Share privately with the intended player; it is not sent automatically.</p><label for="reset-link">One-use reset link</label><textarea id="reset-link" readonly rows="3">{esc(reset_url)}</textarea></section>')
     message = f'<p role="status">{esc(notice)}</p>' if notice else ""
-    return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Profile Admin</title><style>body{{font:16px system-ui;background:#0c1423;color:#edf3ff;max-width:56rem;margin:0 auto;padding:1rem}}a{{color:#9bbdff}}section{{background:#152138;padding:1rem;margin:1rem 0;border-radius:.6rem}}label,textarea{{display:block;margin:.7rem 0}}textarea{{width:100%;box-sizing:border-box;background:#111b2d;color:#fff;padding:.5rem}}button{{font:inherit;padding:.6rem;margin:.4rem 0}}a:focus,button:focus,textarea:focus{{outline:3px solid #9bbdff}}</style></head><body><a href="/?view=settings">Home Remote Settings</a> · <a href="/admin/profiles">All profiles</a><h1>Private Profile Admin</h1>{message}{"".join(cards)}</body></html>'
+    home_settings = esc(getattr(admin, "home_origin", "") + "/?view=settings")
+    return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Profile Admin</title><style>body{{font:16px system-ui;background:#0c1423;color:#edf3ff;max-width:56rem;margin:0 auto;padding:1rem}}a{{color:#9bbdff}}section{{background:#152138;padding:1rem;margin:1rem 0;border-radius:.6rem}}label,textarea{{display:block;margin:.7rem 0}}textarea{{width:100%;box-sizing:border-box;background:#111b2d;color:#fff;padding:.5rem}}button{{font:inherit;padding:.6rem;margin:.4rem 0}}a:focus,button:focus,textarea:focus{{outline:3px solid #9bbdff}}</style></head><body><a href="{home_settings}">Home Remote Settings</a> · <a href="/admin/profiles">All profiles</a><h1>Private Profile Admin</h1>{message}{"".join(cards)}</body></html>'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -3224,7 +3249,11 @@ class Handler(BaseHTTPRequestHandler):
                 receipt_ids = frozenset(ids)
         self.send(status, render_dashboard(remote, view, notice=notice, token=token, confirm=confirm,
                                            deployment=deployment, receipt_ids=receipt_ids,
-                                           profile_admin=getattr(self.server, "profile_admin", None) is not None), "text/html; charset=utf-8")
+                                           profile_admin=getattr(self.server, "profile_admin", None) is not None,
+                                           profile_admin_link=getattr(self.server, "profile_admin_link", "")), "text/html; charset=utf-8")
+
+    def profile_admin_get_fetch_allowed(self, fetch_site):
+        return fetch_site in ([], ["same-origin"], ["none"])
 
     def profile_admin_access(self, *, mutate=False):
         admin = getattr(self.server, "profile_admin", None)
@@ -3234,7 +3263,7 @@ class Handler(BaseHTTPRequestHandler):
         fetch_site = self.headers.get_all("Sec-Fetch-Site", [])
         if (not self.private_starter_origin() or
                 (mutate and (self.headers.get_all("Origin", []) != [self.server.origin] or fetch_site != ["same-origin"])) or
-                (not mutate and fetch_site not in ([], ["same-origin"], ["none"])) or
+                (not mutate and not self.profile_admin_get_fetch_allowed(fetch_site)) or
                 not self.local_starter_route_verified()):
             self.send(403, "Owner-only private route required.")
             return None
@@ -3735,7 +3764,16 @@ def main():
     with HTTPServer(("127.0.0.1", port), Handler) as server:
         server.owner, server.origin = owner, origin
         server.profile_admin = None
-        if os.environ.get("CAFE_PROFILE_ADMIN_ENABLED") == "1":
+        server.profile_admin_link = ""
+        link = os.environ.get("CAFE_PROFILE_ADMIN_LINK_ORIGIN", "")
+        if link:
+            try:
+                if os.environ.get("CAFE_PROFILE_ADMIN_ENABLED") == "1":
+                    raise ValueError("Conflicting local and dedicated Profile Admin")
+                server.profile_admin_link = profile_admin_dedicated_origin(link, origin)
+            except ValueError:
+                logging.warning("Dedicated Profile Admin link unavailable; Home Remote remains enabled.")
+        elif os.environ.get("CAFE_PROFILE_ADMIN_ENABLED") == "1":
             try:
                 server.profile_admin = ProfileAdmin(os.environ["CAFE_PROFILE_ADMIN_PUBLIC_ORIGIN"], int(os.environ["CAFE_PROFILE_ADMIN_PEER_UID"]))
                 if server.profile_admin.public_origin == origin:

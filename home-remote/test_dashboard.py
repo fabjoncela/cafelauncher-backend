@@ -645,6 +645,20 @@ class HTTPTests(unittest.TestCase):
         self.addCleanup(worker.join, 3)
         self.addCleanup(self.server.shutdown)
 
+    def test_dedicated_profile_admin_link_only_in_owner_settings(self):
+        owner = {"Tailscale-User-Login": self.server.owner}
+        path = "/?view=settings"
+        self.assertNotIn("Open Profile Admin", self.http("GET", path, headers=owner)[1])
+        self.server.profile_admin_link = "https://home.test.ts.net:9444"
+        status, page = self.http("GET", path, headers=owner)
+        self.assertEqual(status, 200)
+        self.assertIn('href="https://home.test.ts.net:9444/admin/profiles" referrerpolicy="origin"', page)
+        self.assertNotIn("Open Profile Admin", self.http("GET", "/", headers=owner)[1])
+        self.assertNotIn("Open Profile Admin", self.http("GET", path+"&confirm=pair", headers=owner)[1])
+        self.assertEqual(self.http("GET", path)[0], 403)
+        # The Settings link does not activate the legacy same-service admin route.
+        self.assertEqual(self.http("GET", "/admin/profiles", headers=owner)[0], 404)
+
     def test_managed_starter_serve_proof_is_private_exact_fresh_and_one_use(self):
         token = self.paired_token()
         check = "/device/starter/serve-check"
