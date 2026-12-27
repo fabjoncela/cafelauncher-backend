@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import sqlite3
 import socket
 import stat
@@ -95,6 +96,7 @@ EDITOR_PASSWORD_DUMMY_SALT = bytes(32)
 EDITOR_PASSWORD_DUMMY_VERIFIER = bytes(32)
 # Editor-only worker/body bounds after HTTP headers have been parsed. General
 # connection/header slow-drip protection still belongs at the ingress.
+PROFILE_ADMIN_SOCKET_PATH = Path("/run/cafelauncher-profile-admin/admin.sock")
 EDITOR_ROUTE_SLOTS = 4
 EDITOR_BOOTSTRAP_ROUTE_SLOTS = 2
 EDITOR_BODY_DEADLINE_SECONDS = 8
@@ -502,6 +504,10 @@ def _editor_route_admission(handler):
     return admitted
 
 
+class BackendGracefulStop(Exception):
+    """Exit serve_forever from its own normal polling boundary."""
+
+
 class BoundedHTTPServer(ThreadingHTTPServer):
     """Keep slow or concurrent public requests from creating unbounded threads."""
 
@@ -511,6 +517,7 @@ class BoundedHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         self._worker_slots = threading.BoundedSemaphore(self.max_workers)
+        self.termination_requested = lambda: False
         self._editor_slots = threading.BoundedSemaphore(EDITOR_ROUTE_SLOTS)
         self._editor_bootstrap_slots = threading.BoundedSemaphore(EDITOR_BOOTSTRAP_ROUTE_SLOTS)
         self._editor_profile_lock = threading.Lock()
@@ -533,6 +540,12 @@ class BoundedHTTPServer(ThreadingHTTPServer):
                 return False
             self._editor_profile_windows[key] = (start, count + 1)
             return True
+
+    def service_actions(self) -> None:
+        # Called by serve_forever between ordinary request dispatches, never
+        # by the signal handler. BaseServer.shutdown() would deadlock here.
+        if self.termination_requested():
+            raise BackendGracefulStop()
 
     def process_request(self, request, client_address) -> None:
         if not self._worker_slots.acquire(blocking=False):
@@ -3428,35 +3441,53 @@ def main() -> None:
         raise SystemExit("CAFELAUNCHER_PORT must be an integer.") from error
     if not 1 <= port <= 65535:
         raise SystemExit("CAFELAUNCHER_PORT must be between 1 and 65535.")
-    httpd = BoundedHTTPServer((host, port), ApiHandler)
-    print(f"CafeLauncher Backend {APP_VERSION} listening on http://{host}:{port}")
-    print(f"SQLite data: {_db_path()}")
+    terminate = False
+    def request_termination(_signum, _frame):
+        # The signal callback only records intent. In particular, do not
+        # interrupt bind/lstat/ACL admission between creating the node and
+        # recording its exact owned inode, or run shutdown() in this thread.
+        nonlocal terminate
+        terminate = True
+
+    previous_sigterm = signal.signal(signal.SIGTERM, request_termination)
+    httpd = None
     admin_socket = None
     admin_thread = None
-    if os.environ.get("CAFELAUNCHER_EDITOR_ENABLED") == "1" and os.environ.get("CAFELAUNCHER_EDITOR_AUTH_MODE") == "profile-password-v1":
-        try:
-            if os.environ.get("CAFELAUNCHER_EDITOR_ADMIN_ENABLED") != "1":
-                raise ValueError("Private admin bridge not enabled")
-            admin_socket = ProfileAdminSocket(Path("/run/cafelauncher-profile-admin/admin.sock"),
-                                              int(os.environ["CAFELAUNCHER_EDITOR_ADMIN_UID"]),
-                                              int(os.environ["CAFELAUNCHER_EDITOR_ADMIN_GID"]))
-            admin_thread = threading.Thread(target=admin_socket.serve, daemon=True)
-            admin_thread.start()
-        except (OSError, ValueError, KeyError):
-            # Keep the working backend/Runner available; fail the new editor
-            # closed for this process rather than exposing it without admin.
-            os.environ["CAFELAUNCHER_EDITOR_ENABLED"] = "0"
-            print("Profile editor disabled: verified private admin socket unavailable.")
     try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
+        httpd = BoundedHTTPServer((host, port), ApiHandler)
+        httpd.termination_requested = lambda: terminate
+        print(f"CafeLauncher Backend {APP_VERSION} listening on http://{host}:{port}")
+        print(f"SQLite data: {_db_path()}")
+        if not terminate and os.environ.get("CAFELAUNCHER_EDITOR_ENABLED") == "1" and os.environ.get("CAFELAUNCHER_EDITOR_AUTH_MODE") == "profile-password-v1":
+            try:
+                if os.environ.get("CAFELAUNCHER_EDITOR_ADMIN_ENABLED") != "1":
+                    raise ValueError("Private admin bridge not enabled")
+                admin_socket = ProfileAdminSocket(PROFILE_ADMIN_SOCKET_PATH,
+                                                  int(os.environ["CAFELAUNCHER_EDITOR_ADMIN_UID"]),
+                                                  int(os.environ["CAFELAUNCHER_EDITOR_ADMIN_GID"]))
+                admin_thread = threading.Thread(target=admin_socket.serve, daemon=True)
+                admin_thread.start()
+            except (OSError, ValueError, KeyError):
+                # Keep the working backend/Runner available; fail the new editor
+                # closed for this process rather than exposing it without admin.
+                os.environ["CAFELAUNCHER_EDITOR_ENABLED"] = "0"
+                print("Profile editor disabled: verified private admin socket unavailable.")
+        if not terminate:
+            httpd.serve_forever()
+    except (KeyboardInterrupt, BackendGracefulStop):
         print("Stopping CafeLauncher Backend.")
     finally:
-        httpd.server_close()
-        if admin_socket is not None:
-            admin_socket.close()
-        if admin_thread is not None:
-            admin_thread.join(timeout=4)
+        try:
+            if httpd is not None:
+                httpd.server_close()
+        finally:
+            try:
+                if admin_socket is not None:
+                    admin_socket.close()
+                if admin_thread is not None and admin_thread.ident is not None:
+                    admin_thread.join(timeout=4)
+            finally:
+                signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 if __name__ == "__main__":
