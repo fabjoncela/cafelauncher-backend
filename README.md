@@ -79,8 +79,9 @@ configured exact owner identity and active, non-revoked key records from
 plus `revokedIds`; replace it atomically to rotate or revoke without restarting
 the service. Keep it outside the repository with restrictive permissions.
 
-Each bootstrap, expiry, Origin/CSRF rejection, stale save, idempotent replay,
-and successful save writes a durable redacted `editor_audit_events` row. Only
+Each bootstrap, expiry, Origin/CSRF rejection, origin-mismatch Apply disable,
+stale save, idempotent replay, and successful save writes a durable redacted
+`editor_audit_events` row. Only
 fixed event/outcome/detail codes, profile names and SHA-256 subject hashes are
 stored. Tokens, cookies, CSRF values, bridge signatures, CFG, credentials and
 paths are never written to the audit table.

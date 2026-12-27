@@ -1741,6 +1741,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         if not self._editor_audit("bootstrap", "accepted", "owner_authenticated", subject=identity or str(auth_method)):
             self._error(503, "editor_audit_unavailable", "Private editor authentication is temporarily unavailable.")
             return
+        if self._action_origin() != self._editor_origin():
+            self._editor_audit("apply", "disabled", "origin_mismatch", subject=identity or str(auth_method))
         session_value = secrets.token_urlsafe(32)
         csrf_value = secrets.token_urlsafe(32)
         now = time.time()
