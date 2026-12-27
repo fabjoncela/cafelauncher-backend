@@ -100,6 +100,52 @@ class EditorBrowserReview(unittest.TestCase):
                             edit_link.click()
                             self.assertEqual(page.url, origin + "/editor")
                             expect(page.locator("#auth-panel")).to_be_visible()
+                            # Public optional preview is independent of identity, local
+                            # profile state and action APIs. Wait for all static modules
+                            # before observing any request caused by user interaction.
+                            expect(page.locator("#local-previews-ready")).to_contain_text("tools ready")
+                            page.wait_for_load_state("networkidle")
+                            with server._connect() as db:
+                                preview_before = tuple(db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
+                                                       for table in ("profile_revisions", "action_requests", "editor_sessions", "editor_receipts"))
+                            preview_requests=[]
+                            def track_preview(request):
+                                preview_requests.append((request.method, request.url))
+                            page.on("request", track_preview)
+                            page.set_viewport_size({"width": 320, "height": 720})
+                            page.locator("#local-cs2-previews summary").click()
+                            self.assertTrue(page.evaluate("document.querySelector('#local-cs2-previews').scrollWidth <= document.querySelector('#local-cs2-previews').clientWidth"))
+                            code="CSvbPubOq37zTGqtsPTP5QTrp5CB4xFXiKRLfzJsm49ZRe"
+                            page.locator("#local-crosshair-code").fill(code)
+                            page.locator("#local-crosshair-preview").click()
+                            expect(page.locator("#local-crosshair-status")).to_contain_text("Preview ready")
+                            expect(page.locator("#local-crosshair-values")).to_contain_text("255, 0, 0, 255")
+                            expect(page.locator("#local-crosshair-canvas")).to_be_visible()
+                            self.assertTrue(page.locator("#local-crosshair-canvas").evaluate("(c)=>{const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;for(let i=0;i<d.length;i+=4)if(d[i]>200&&d[i+1]<80&&d[i+2]<80)return true;return false;}"))
+                            page.locator("#local-crosshair-code").fill("unsupported fixture")
+                            expect(page.locator("#local-crosshair-result")).to_be_hidden()
+                            page.locator("#local-crosshair-preview").click()
+                            expect(page.locator("#local-crosshair-status")).to_contain_text("Invalid or unsupported")
+                            page.locator("#local-viewmodel-text").fill("viewmodel_presetpos 1; bind V switchhands")
+                            page.locator("#local-viewmodel-preview").click()
+                            expect(page.locator("#local-viewmodel-values")).to_contain_text("Restore default")
+                            expect(page.locator("#local-viewmodel-values")).to_contain_text("Hand-switch key V")
+                            page.locator("#local-viewmodel-text").fill('exec <script>fixture-secret</script>')
+                            expect(page.locator("#local-viewmodel-result")).to_be_hidden()
+                            page.locator("#local-viewmodel-preview").click()
+                            expect(page.locator("#local-viewmodel-status")).to_contain_text("Only supported")
+                            self.assertNotIn("fixture-secret", page.locator("#local-viewmodel-status").inner_text())
+                            page.locator("#local-cs2-previews summary").click()
+                            expect(page.locator("#local-viewmodel-text")).to_have_value("")
+                            expect(page.locator("#local-crosshair-code")).to_have_value("")
+                            page.remove_listener("request", track_preview)
+                            self.assertEqual(preview_requests, [])
+                            self.assertFalse(any(c["name"] == server.EDITOR_SESSION_COOKIE for c in context.cookies()))
+                            with server._connect() as db:
+                                preview_after = tuple(db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
+                                                      for table in ("profile_revisions", "action_requests", "editor_sessions", "editor_receipts"))
+                            self.assertEqual(preview_before, preview_after)
+                            page.set_viewport_size({"width": 1280, "height": 720})
                             with server._connect() as db:
                                 self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0], 0)
                             page.locator("#login-profile").select_option("FabMode")
@@ -112,6 +158,22 @@ class EditorBrowserReview(unittest.TestCase):
                             self.assertNotIn("origin", response.request.all_headers())
                             expect(page.locator("#revision")).to_contain_text("Revision 1", timeout=5000)
                             expect(page.locator("#display-policy")).to_contain_text("ApplyPreset")
+                            # Local preview does not alter signed-in editor draft or
+                            # create a request; its own controls are not profile fields.
+                            expect(page.locator("#apply-profile")).to_be_enabled()
+                            preview_requests.clear()
+                            page.on("request", track_preview)
+                            page.locator("#local-cs2-previews summary").click()
+                            page.locator("#local-viewmodel-text").fill("viewmodel_fov 68")
+                            page.locator("#local-viewmodel-preview").click()
+                            expect(page.locator("#local-viewmodel-values")).to_contain_text("68")
+                            expect(page.locator("#apply-profile")).to_be_enabled()
+                            expect(page.locator("#revision")).to_contain_text("Revision 1")
+                            page.locator("#local-viewmodel-clear").click()
+                            expect(page.locator("#local-viewmodel-text")).to_have_value("")
+                            page.locator("#local-cs2-previews summary").click()
+                            page.remove_listener("request", track_preview)
+                            self.assertEqual(preview_requests, [])
                             self.assertEqual(page.locator('input[name="graphics.DisplayPolicy"]').count(),0)
                             # Actual browser form namespaces and a durable disposable save.
                             page.locator('input[name="profile.Width"]').fill("1600")

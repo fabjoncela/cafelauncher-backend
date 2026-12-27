@@ -98,6 +98,36 @@ class PrivateEditorTests(unittest.TestCase):
             after = tuple(db.execute("SELECT COUNT(*) FROM profile_revisions").fetchone()) + tuple(db.execute("SELECT COUNT(*) FROM action_requests").fetchone())
         self.assertEqual(before, after)
 
+    def test_local_preview_assets_exact_static_editor_gate(self):
+        from pathlib import Path
+        directory = Path(__file__).resolve().parent / "web" / "editor-local-previews"
+        names = ("local-cs2-previews.mjs", "browser_crosshair_preview_review.mjs",
+                 "browser_viewmodel_preview_review.mjs")
+        host = {"Host": "editor.cafelauncher.example"}
+        with server._connect() as db:
+            before = tuple(db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
+                           for table in ("profile_revisions", "action_requests", "editor_sessions", "editor_receipts"))
+        for name in names:
+            endpoint = "/editor/" + name
+            status, headers, body = self.request(endpoint, headers=host)
+            self.assertEqual(status, 200)
+            self.assertEqual(body, (directory / name).read_bytes())
+            self.assertEqual(headers["Content-Type"], "text/javascript; charset=utf-8")
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+            self.assertEqual(self.request(endpoint, headers={"Host": "foreign.example"})[0], 403)
+            self.assertEqual(self.request(endpoint + "?other=1", headers=host)[0], 404)
+            self.assertEqual(self.request("/editor//" + name, headers=host)[0], 404)
+            self.assertEqual(self.request("/editor/%" + format(ord(name[0]), "02x") + name[1:], headers=host)[0], 404)
+            self.assertEqual(self.request(endpoint, method="POST", body=b"{}", headers=host)[0], 404)
+            with patch.dict(os.environ, {"CAFELAUNCHER_EDITOR_ENABLED": "0"}):
+                self.assertEqual(self.request(endpoint, headers=host)[0], 404)
+        self.assertEqual(self.request("/editor/source-manifest.json", headers=host)[0], 404)
+        with server._connect() as db:
+            after = tuple(db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
+                          for table in ("profile_revisions", "action_requests", "editor_sessions", "editor_receipts"))
+        self.assertEqual(before, after)
+
     def stop_http(self):
         self.httpd.shutdown()
         self.httpd.server_close()

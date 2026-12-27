@@ -34,6 +34,14 @@ jobs:
           ref: 64f848566ec5978515edf8c78e495e63de86e082
           path: launcher-editor-source
           persist-credentials: false
+      - name: Check out exact qualified local CS2 preview modules
+        if: matrix.python-version == '3.10'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: fabjoncela/Cs-script
+          ref: 66722c1e3631c5644a569a97e56067b262f8d933
+          path: launcher-local-cs2-preview-source
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -57,6 +65,11 @@ jobs:
         run: python -B -m unittest -v test_editor_browser_review
       - name: Verify exact vendored editor source
         run: python -B tools/verify_editor_review_source.py --launcher-root launcher-editor-source
+      - name: Verify exact pinned local CS2 preview source
+        if: matrix.python-version == '3.10'
+        run: python -B tools/verify_local_cs2_preview_source.py --launcher-root launcher-local-cs2-preview-source
+      - name: Test local preview UI without network or persistence
+        run: node tools/test_local_cs2_previews.mjs
       - name: Exercise disposable public editor read adapter
         run: python -B tools/test_editor_preview_integration.py
       - name: Test public setup card connection evidence
