@@ -752,8 +752,39 @@ function isWindowsRunnerBrowser() {
   const platform = navigator.userAgentData?.platform || navigator.platform || "";
   return typeof platform === "string" && /^(?:Windows|Win32|Win64)$/i.test(platform);
 }
+const runnerCheckIdPattern = /^[A-Za-z0-9_-]{43}(?![\s\S])/;
+async function revalidateRunnerCheckReceipt(current, signal) {
+  if (runnerReadinessMode === "off") return false;
+  const startedAt = performance.now();
+  try {
+    const response = await fetch("/v1/actions/readiness/recent", {
+      method:"GET",credentials:"same-origin",cache:"no-store",redirect:"error",signal,
+    });
+    const state = response.ok ? await response.json() : null;
+    const observedAt = performance.now();
+    if (!current() || signal.aborted) return false;
+    const version = state?.runnerVersion;
+    const age = Date.parse(response.headers.get("Date") || "") - Date.parse(state?.acknowledgedUtc || "");
+    const seconds = state?.expiresInSeconds;
+    if (state?.state === "RECENT" && typeof version === "string" &&
+        /^\d{1,9}\.\d{1,9}\.\d{1,9}(?![\s\S])/.test(version) &&
+        Number.isFinite(age) && age >= -2000 && age < RUNNER_SETUP_FRESH_MS &&
+        Number.isInteger(seconds) && seconds > 0 && seconds <= RUNNER_SETUP_FRESH_MS / 1000) {
+      // Observational only: no nonce, capability, protocol launch or action.
+      // Respect both actual acknowledgment age and the server expiry.
+      const freshUntil = startedAt + Math.min(seconds * 1000, RUNNER_SETUP_FRESH_MS - Math.max(0,age));
+      if (freshUntil <= observedAt) return false;
+      runnerSetupFreshUntil = freshUntil;
+      const verifiedAt = new Date(state.acknowledgedUtc).toLocaleTimeString();
+      renderRunnerSetup("ready", `Runner verified recently · v${version} · ${verifiedAt}`);
+      setReadiness("readiness-runner", "Verified recently", "ready");
+      return true;
+    }
+  } catch {}
+  return false;
+}
 async function checkRecentRunnerOnPageOpen() {
-  if (activeRequest || getPendingRequest() || runnerSetupFreshUntil > performance.now()) return;
+  if (activeRequest || getPendingRequest() || readinessCheckInFlight || runnerSetupFreshUntil > performance.now()) return;
   const generation = ++runnerSetupEvidenceGeneration;
   const current = () => generation === runnerSetupEvidenceGeneration && !activeRequest && !getPendingRequest();
   if (!isWindowsRunnerBrowser()) {
@@ -761,14 +792,20 @@ async function checkRecentRunnerOnPageOpen() {
     return;
   }
   renderRunnerSetup("checking", "Checking recent Runner connection...");
-  const entry = loadRecentActions()[0];
-  if (!entry || !/^[A-Za-z0-9_-]{43}(?![\s\S])/.test(entry.requestId)) {
-    if (current()) clearRunnerSetupEvidence("Runner connection not confirmed. Run an action to check.");
-    return;
-  }
   const controller = new AbortController();
   const deadline = setTimeout(() => controller.abort(), 5000);
   try {
+    if (await revalidateRunnerCheckReceipt(current, controller.signal)) return;
+    if (!current()) return;
+    if (controller.signal.aborted) {
+      clearRunnerSetupEvidence();
+      return;
+    }
+    const entry = loadRecentActions()[0];
+    if (!entry || !runnerCheckIdPattern.test(entry.requestId || "")) {
+      clearRunnerSetupEvidence("Runner connection not confirmed. Run an action to check.");
+      return;
+    }
     const response = await fetch(`/v1/actions/${encodeURIComponent(entry.requestId)}`, {
       method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
     });
@@ -789,17 +826,27 @@ async function checkRecentRunnerOnPageOpen() {
   }
 }
 let readinessCheckInFlight = false;
+function runnerCheckHttpMessage(status) {
+  switch (status) {
+    case 401: return "Runner check session expired. Refresh this page, then check again.";
+    case 403: return "Runner check session or origin was rejected. Refresh this page, then check again.";
+    case 429: return "A Runner check is already pending or the service is busy. Wait 20 seconds, then check again.";
+    case 503: return "Runner connection check is unavailable on the server. Refresh this page, then try again later.";
+    case 404: return "Runner check expired or was not found. Check again.";
+    default: return "Runner connection check failed on the server. Try again later.";
+  }
+}
 async function checkRunnerConnection(deliberate = false) {
   if (!isWindowsRunnerBrowser() || activeRequest || getPendingRequest() ||
       readinessCheckInFlight || !deliberate) return;
+  if (!csrfToken) {
+    clearRunnerSetupEvidence("Runner check session is not ready. Refresh this page, then check again.");
+    return;
+  }
   if (runnerReadinessMode === "off") {
     // The server's native challenge is deliberately disabled during rollout.
     // Manual retry can still revalidate an existing same-session receipt.
     await checkRecentRunnerOnPageOpen();
-    return;
-  }
-  if (!csrfToken) {
-    clearRunnerSetupEvidence("Runner connection check unavailable.");
     return;
   }
   const explicitOnly = runnerReadinessMode === "explicit";
@@ -817,13 +864,22 @@ async function checkRunnerConnection(deliberate = false) {
     const challengePath = explicitOnly ? "/v1/actions/readiness/challenge/explicit" : "/v1/actions/readiness/challenge";
     const response = await fetch(challengePath, {...common, method:"POST",
       headers:{"Content-Type":"application/json","X-Cafe-CSRF":csrfToken},body:"{}"});
-    const challenge = response.ok ? await response.json() : null;
+    if (!current()) return;
+    if (!response.ok) {
+      clearRunnerSetupEvidence(runnerCheckHttpMessage(response.status));
+      return;
+    }
+    const challenge = await response.json().catch(() => null);
     const validId = value => typeof value === "string" && /^[A-Za-z0-9_-]{43}(?![\s\S])/.test(value);
     if (!current()) return;
     if (!challenge || !validId(challenge.checkId) || !validId(challenge.ackCapability) ||
         challenge.checkId === challenge.ackCapability || !Number.isInteger(challenge.expiresInSeconds) ||
-        challenge.expiresInSeconds <= 0 || challenge.expiresInSeconds > 20 || controller.signal.aborted || performance.now() >= started + 20000) {
-      clearRunnerSetupEvidence("Runner connection check unavailable.");
+        challenge.expiresInSeconds < 0 || challenge.expiresInSeconds > 20) {
+      clearRunnerSetupEvidence("Runner check received an invalid response. Check again.");
+      return;
+    }
+    if (challenge.expiresInSeconds === 0 || controller.signal.aborted || performance.now() >= started + 20000) {
+      clearRunnerSetupEvidence("Runner check expired before connecting. Check again.");
       return;
     }
     const ends = Math.min(started + 20000, performance.now() + challenge.expiresInSeconds * 1000);
@@ -832,15 +888,27 @@ async function checkRunnerConnection(deliberate = false) {
     while (current() && !controller.signal.aborted && performance.now() < ends) {
       const result = await fetch("/v1/actions/readiness/status", {...common,method:"GET",
         headers:{"X-Cafe-Readiness-Id":challenge.checkId}});
-      const state = result.ok ? await result.json() : null;
+      if (!current()) return;
+      if (!result.ok) {
+        clearRunnerSetupEvidence(runnerCheckHttpMessage(result.status));
+        return;
+      }
+      const state = await result.json().catch(() => null);
       const observedAt = performance.now();
       if (!current()) return;
-      if (controller.signal.aborted || !state || state.checkId !== challenge.checkId || observedAt >= ends) break;
+      if (controller.signal.aborted || observedAt >= ends) break;
+      if (!state || state.checkId !== challenge.checkId) {
+        clearRunnerSetupEvidence("Runner check received an invalid response. Check again.");
+        return;
+      }
       if (state.state === "CONNECTED" || state.state === "UPDATE_REQUIRED") {
         const version = state.runnerVersion;
         const age = Date.parse(result.headers.get("Date") || "") - Date.parse(state.acknowledgedUtc || "");
         if (typeof version !== "string" || !/^\d{1,9}\.\d{1,9}\.\d{1,9}(?![\s\S])/.test(version) ||
-            !Number.isFinite(age) || age < -2000 || age > 20000) break;
+            !Number.isFinite(age) || age < -2000 || age > 20000) {
+          clearRunnerSetupEvidence("Runner check received an invalid or stale acknowledgment. Check again.");
+          return;
+        }
         runnerSetupFreshUntil = observedAt + RUNNER_SETUP_FRESH_MS - Math.max(0,age);
         if (state.state === "CONNECTED") {
           renderRunnerSetup("ready", `Runner connected · v${version}`);
@@ -848,12 +916,17 @@ async function checkRunnerConnection(deliberate = false) {
         } else renderRunnerSetup("update", `Runner v${version} needs an update.`);
         return;
       }
-      if (state.state !== "PENDING") break;
+      if (state.state !== "PENDING") {
+        clearRunnerSetupEvidence("Runner check received an invalid response. Check again.");
+        return;
+      }
       await new Promise(resolve => setTimeout(resolve, 750));
     }
-    if (current()) clearRunnerSetupEvidence("Runner connection not confirmed.");
+    if (current()) clearRunnerSetupEvidence("Runner did not confirm within 20 seconds. Check that the current Runner is installed, then check again.");
   } catch {
-    if (current()) clearRunnerSetupEvidence("Runner connection not confirmed.");
+    if (current()) clearRunnerSetupEvidence(controller.signal.aborted
+      ? "Runner check timed out. Check again."
+      : "Runner connection check could not reach the server. Check again.");
   } finally {
     clearTimeout(deadline);
     controller.abort();
