@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import hmac
 import json
 import os
 import tempfile
@@ -145,6 +146,62 @@ class PrivateEditorTests(unittest.TestCase):
             )
         self.assertEqual(status, 200, body)
         self.assertTrue(json.loads(body)["runnerActionsAvailable"])
+
+    def test_signed_private_bridge_rotates_revokes_and_rate_limits(self):
+        identity = "owner@example.tailnet"
+        bridge_secret = "bridge-secret-for-disposable-test-" + "b" * 32
+        bearer = "rotating-owner-token-" + "r" * 32
+        key_path = os.path.join(self.temp.name, "owner-keys.json")
+        key_document = {
+            "keys": [{
+                "id": "owner-key-1",
+                "bridgeSecret": bridge_secret,
+                "tokenSha256": hashlib.sha256(bearer.encode()).hexdigest(),
+                "notBeforeUtc": "2020-01-01T00:00:00Z",
+                "expiresUtc": "2099-01-01T00:00:00Z",
+            }],
+            "revokedIds": [],
+        }
+        with open(key_path, "w", encoding="utf-8") as stream:
+            json.dump(key_document, stream)
+        with patch.dict(os.environ, {
+            "CAFELAUNCHER_EDITOR_OWNER_KEYS_FILE": key_path,
+            "CAFELAUNCHER_EDITOR_OWNER_IDENTITY": identity,
+        }, clear=False):
+            timestamp = str(int(time.time()))
+            nonce = "bridge-nonce-disposable-001"
+            canonical = "\n".join(("POST", "/v1/editor/session", self.origin, identity, timestamp, nonce))
+            signature = hmac.new(bridge_secret.encode(), canonical.encode(), hashlib.sha256).hexdigest()
+            headers = {
+                **self.editor_headers(),
+                "X-Cafe-Editor-Key-Id": "owner-key-1",
+                "X-Cafe-Editor-Identity": identity,
+                "X-Cafe-Editor-Timestamp": timestamp,
+                "X-Cafe-Editor-Nonce": nonce,
+                "X-Cafe-Editor-Signature": signature,
+            }
+            status, _, body = self.request("/v1/editor/session", method="POST", headers=headers, body=b"{}")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(json.loads(body)["authMethod"], "bridge")
+            self.assertEqual(self.request("/v1/editor/session", method="POST", headers=headers, body=b"{}")[0], 401)
+            key_document["revokedIds"] = ["owner-key-1"]
+            with open(key_path, "w", encoding="utf-8") as stream:
+                json.dump(key_document, stream)
+            rotated_headers = {**headers, "X-Cafe-Editor-Nonce": "bridge-nonce-disposable-002"}
+            self.assertEqual(self.request("/v1/editor/session", method="POST", headers=rotated_headers, body=b"{}")[0], 401)
+            status, _, body = self.request("/v1/editor/session", method="POST", token=bearer, headers=self.editor_headers(), body=b"{}")
+            self.assertEqual(status, 401, body)
+        with server._connect() as connection:
+            connection.execute("DELETE FROM editor_auth_limits")
+        with patch.object(server, "EDITOR_AUTH_FAILURE_LIMIT", 2):
+            self.assertEqual(self.request("/v1/editor/session", method="POST", token="wrong-" + "x" * 40, headers=self.editor_headers(), body=b"{}")[0], 401)
+            self.assertEqual(self.request("/v1/editor/session", method="POST", token="wrong-" + "y" * 40, headers=self.editor_headers(), body=b"{}")[0], 401)
+            self.assertEqual(self.request("/v1/editor/session", method="POST", token="wrong-" + "z" * 40, headers=self.editor_headers(), body=b"{}")[0], 429)
+        with server._connect() as connection:
+            events = connection.execute("SELECT event, outcome, detail_code, subject_hash FROM editor_audit_events ORDER BY event_id").fetchall()
+        self.assertTrue(any(row["detail_code"] == "owner_authenticated" for row in events))
+        self.assertTrue(any(row["detail_code"] == "rate_limited" for row in events))
+        self.assertTrue(all(row["subject_hash"] is None or len(row["subject_hash"]) == 64 for row in events))
 
 
 if __name__ == "__main__":

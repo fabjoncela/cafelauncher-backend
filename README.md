@@ -45,7 +45,9 @@ The server requires two different tokens at startup: one for profile sync and on
 The owner-only profile/CS2 editor is a separate, default-off surface at
 `/editor`. It is enabled only when `CAFELAUNCHER_EDITOR_ENABLED=1`,
 `CAFELAUNCHER_EDITOR_ORIGIN` is an exact HTTPS origin, and the separate
-`CAFELAUNCHER_EDITOR_OWNER_TOKEN` is configured. The token is accepted only by
+`CAFELAUNCHER_EDITOR_OWNER_KEYS_FILE` is configured (or the compatibility
+`CAFELAUNCHER_EDITOR_OWNER_TOKEN` is explicitly used). The bridge assertion or
+token is accepted only by
 `POST /v1/editor/session`; subsequent calls use a short-lived Secure,
 HttpOnly, SameSite=Strict editor cookie and `X-Cafe-Editor-CSRF`. The editor
 checks both exact Origin and Host and rejects cross-site Fetch Metadata.
@@ -63,6 +65,25 @@ action tickets only when the configured private editor and Runner origins are
 identical; otherwise they remain disabled and no remote action is attempted.
 They do not
 perform a remote apply or duplicate Windows graphics logic.
+
+Production owner authentication should use the signed private bridge instead of
+the compatibility bearer token. The trusted Tailscale-side proxy supplies
+`X-Cafe-Editor-Key-Id`, `X-Cafe-Editor-Identity`, `X-Cafe-Editor-Timestamp`,
+`X-Cafe-Editor-Nonce`, and `X-Cafe-Editor-Signature`. The signature is an
+HMAC-SHA256 over `METHOD + "\n" + PATH + "\n" + EDITOR_ORIGIN + "\n" +
+IDENTITY + "\n" + TIMESTAMP + "\n" + NONCE`; timestamps have a 60-second
+window and nonces are one-use for two minutes. The backend accepts only the
+configured exact owner identity and active, non-revoked key records from
+`CAFELAUNCHER_EDITOR_OWNER_KEYS_FILE`. That JSON file contains `keys` with
+`id`, `bridgeSecret`, optional `tokenSha256`, `notBeforeUtc`, and `expiresUtc`,
+plus `revokedIds`; replace it atomically to rotate or revoke without restarting
+the service. Keep it outside the repository with restrictive permissions.
+
+Each bootstrap, expiry, Origin/CSRF rejection, stale save, idempotent replay,
+and successful save writes a durable redacted `editor_audit_events` row. Only
+fixed event/outcome/detail codes, profile names and SHA-256 subject hashes are
+stored. Tokens, cookies, CSRF values, bridge signatures, CFG, credentials and
+paths are never written to the audit table.
 
 ### Production blockers before approval
 

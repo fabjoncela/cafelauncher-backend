@@ -57,14 +57,20 @@ EDITOR_PREVIEW_ENTRY = b"""
 
 # The owner editor is deliberately separate from the anonymous Web Runner
 # action session and from the broad launcher sync token. It is disabled unless
-# an operator explicitly configures the private origin, owner token, and
-# feature flag. The browser receives only a short-lived, scoped session cookie;
-# it never receives the sync or publish token.
+# an operator explicitly configures the private origin, signed owner bridge
+# (or compatibility token), and feature flag. The browser receives only a
+# short-lived, scoped session cookie; it never receives the sync or publish
+# token.
 EDITOR_SESSION_COOKIE = "CafeLauncherEditorSession"
 EDITOR_SESSION_TTL_SECONDS = 15 * 60
 EDITOR_RECEIPT_TTL_SECONDS = 24 * 60 * 60
 EDITOR_REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 EDITOR_MAX_BODY_BYTES = 4 * 1024 * 1024
+EDITOR_AUTH_WINDOW_SECONDS = 10 * 60
+EDITOR_AUTH_FAILURE_LIMIT = 5
+EDITOR_AUTH_BLOCK_SECONDS = 15 * 60
+EDITOR_BRIDGE_CLOCK_SKEW_SECONDS = 60
+EDITOR_BRIDGE_NONCE_TTL_SECONDS = 2 * 60
 
 
 def _editor_preview_review_enabled() -> bool:
@@ -343,6 +349,29 @@ def _initialize() -> None:
             );
             CREATE INDEX IF NOT EXISTS ix_editor_receipts_expiry
                 ON editor_receipts(expires_at);
+            CREATE TABLE IF NOT EXISTS editor_auth_limits (
+                key_hash TEXT PRIMARY KEY,
+                window_started REAL NOT NULL,
+                failures INTEGER NOT NULL,
+                blocked_until REAL NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS editor_bridge_nonces (
+                nonce_hash TEXT PRIMARY KEY,
+                expires_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_editor_bridge_nonces_expiry
+                ON editor_bridge_nonces(expires_at);
+            CREATE TABLE IF NOT EXISTS editor_audit_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                occurred_utc TEXT NOT NULL,
+                event TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                subject_hash TEXT,
+                profile_name TEXT,
+                detail_code TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_editor_audit_events_occurred
+                ON editor_audit_events(occurred_utc DESC);
             """
         )
         readiness_columns = {row[1] for row in connection.execute("PRAGMA table_info(runner_readiness_checks)")}
@@ -1504,6 +1533,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         fetch_site = self.headers.get("Sec-Fetch-Site", "")
         expected_host = urlsplit(expected).netloc.lower()
         if origin != expected or self.headers.get("Host", "").lower() != expected_host or (fetch_site and fetch_site != "same-origin"):
+            self._editor_audit("request", "rejected", "origin_or_fetch_metadata")
             self._error(403, "cross_origin_request", "Editor requests must come from the private CafeLauncher origin.")
             return False
         return True
@@ -1511,6 +1541,153 @@ class ApiHandler(BaseHTTPRequestHandler):
     @staticmethod
     def _editor_hash(value: str) -> str:
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _editor_audit_connection(connection: sqlite3.Connection, event: str, outcome: str, detail_code: str, *, subject_hash: str | None = None, profile_name: str | None = None) -> None:
+        connection.execute(
+            "INSERT INTO editor_audit_events(occurred_utc, event, outcome, subject_hash, profile_name, detail_code) VALUES (?, ?, ?, ?, ?, ?)",
+            (_utc_now(), event, outcome, subject_hash, profile_name, detail_code),
+        )
+
+    def _editor_audit(self, event: str, outcome: str, detail_code: str, *, subject: str = "", profile_name: str | None = None) -> bool:
+        """Persist only fixed event names and hashes; never write secrets or payloads."""
+        try:
+            with DB_LOCK, _connect() as connection:
+                self._editor_audit_connection(connection, event, outcome, detail_code, subject_hash=self._editor_hash(subject) if subject else None, profile_name=profile_name)
+            return True
+        except (sqlite3.Error, OSError):
+            # Audit failure must not turn a safe rejection into a successful
+            # mutation, and must not expose database details to the client.
+            return False
+
+    def _editor_auth_key(self) -> str:
+        return self._editor_hash(self.client_address[0] if self.client_address else "unknown")
+
+    def _editor_auth_is_limited(self) -> bool:
+        now = time.time()
+        key_hash = self._editor_auth_key()
+        with DB_LOCK, _connect() as connection:
+            row = connection.execute(
+                "SELECT window_started, failures, blocked_until FROM editor_auth_limits WHERE key_hash = ?",
+                (key_hash,),
+            ).fetchone()
+            if row is None:
+                return False
+            if float(row["blocked_until"]) > now:
+                return True
+            if float(row["window_started"]) + EDITOR_AUTH_WINDOW_SECONDS <= now:
+                connection.execute("DELETE FROM editor_auth_limits WHERE key_hash = ?", (key_hash,))
+            return False
+
+    def _editor_auth_failure(self, detail_code: str, *, subject: str = "") -> None:
+        now = time.time()
+        key_hash = self._editor_auth_key()
+        with DB_LOCK, _connect() as connection:
+            row = connection.execute(
+                "SELECT window_started, failures FROM editor_auth_limits WHERE key_hash = ?",
+                (key_hash,),
+            ).fetchone()
+            if row is None or float(row["window_started"]) + EDITOR_AUTH_WINDOW_SECONDS <= now:
+                connection.execute(
+                    "INSERT OR REPLACE INTO editor_auth_limits(key_hash, window_started, failures, blocked_until) VALUES (?, ?, 1, 0)",
+                    (key_hash, now),
+                )
+            else:
+                failures = int(row["failures"]) + 1
+                blocked_until = now + EDITOR_AUTH_BLOCK_SECONDS if failures >= EDITOR_AUTH_FAILURE_LIMIT else 0
+                connection.execute(
+                    "UPDATE editor_auth_limits SET failures = ?, blocked_until = ? WHERE key_hash = ?",
+                    (failures, blocked_until, key_hash),
+                )
+        self._editor_audit("bootstrap", "rejected", detail_code, subject=subject)
+
+    def _editor_auth_success(self) -> None:
+        with DB_LOCK, _connect() as connection:
+            connection.execute("DELETE FROM editor_auth_limits WHERE key_hash = ?", (self._editor_auth_key(),))
+
+    @staticmethod
+    def _editor_owner_keys() -> list[dict[str, object]] | None:
+        configured = os.environ.get("CAFELAUNCHER_EDITOR_OWNER_KEYS_FILE", "").strip()
+        if not configured:
+            return None
+        try:
+            document = json.loads(Path(configured).expanduser().read_text(encoding="utf-8"))
+            keys = document.get("keys") if isinstance(document, dict) else None
+            revoked = document.get("revokedIds", []) if isinstance(document, dict) else []
+            if not isinstance(keys, list) or not isinstance(revoked, list):
+                return []
+            result = []
+            now = datetime.now(timezone.utc)
+            for item in keys:
+                if not isinstance(item, dict) or not isinstance(item.get("id"), str) or item["id"] in revoked:
+                    continue
+                try:
+                    not_before = datetime.fromisoformat(str(item.get("notBeforeUtc", "1970-01-01T00:00:00+00:00")).replace("Z", "+00:00"))
+                    expires = datetime.fromisoformat(str(item.get("expiresUtc", "9999-12-31T23:59:59+00:00")).replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                if not_before.tzinfo is None:
+                    not_before = not_before.replace(tzinfo=timezone.utc)
+                if expires.tzinfo is None:
+                    expires = expires.replace(tzinfo=timezone.utc)
+                if not_before <= now < expires:
+                    result.append(item)
+            return result
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            return []
+
+    def _editor_bridge_identity(self) -> str | None:
+        keys = self._editor_owner_keys()
+        if keys is None:
+            return None
+        key_id = self.headers.get("X-Cafe-Editor-Key-Id", "")
+        identity = self.headers.get("X-Cafe-Editor-Identity", "")
+        timestamp = self.headers.get("X-Cafe-Editor-Timestamp", "")
+        nonce = self.headers.get("X-Cafe-Editor-Nonce", "")
+        signature = self.headers.get("X-Cafe-Editor-Signature", "")
+        expected_identity = os.environ.get("CAFELAUNCHER_EDITOR_OWNER_IDENTITY", "").strip()
+        if not all((key_id, identity, timestamp, nonce, signature)) or not expected_identity or identity != expected_identity:
+            return None
+        if not re.fullmatch(r"[A-Za-z0-9._:@/-]{1,256}", identity) or not re.fullmatch(r"[A-Za-z0-9_-]{22,128}", nonce):
+            return None
+        try:
+            timestamp_value = int(timestamp)
+        except ValueError:
+            return None
+        if abs(time.time() - timestamp_value) > EDITOR_BRIDGE_CLOCK_SKEW_SECONDS or not re.fullmatch(r"[0-9a-f]{64}", signature):
+            return None
+        key = next((item for item in keys if item.get("id") == key_id and isinstance(item.get("bridgeSecret"), str)), None)
+        if key is None:
+            return None
+        canonical = "\n".join((self.command, urlsplit(self.path).path, self._editor_origin() or "", identity, timestamp, nonce))
+        expected = hmac.new(str(key["bridgeSecret"]).encode("utf-8"), canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, signature):
+            return None
+        nonce_hash = self._editor_hash(nonce)
+        now = time.time()
+        with DB_LOCK, _connect() as connection:
+            connection.execute("DELETE FROM editor_bridge_nonces WHERE expires_at <= ?", (now,))
+            try:
+                connection.execute("INSERT INTO editor_bridge_nonces(nonce_hash, expires_at) VALUES (?, ?)", (nonce_hash, now + EDITOR_BRIDGE_NONCE_TTL_SECONDS))
+            except sqlite3.IntegrityError:
+                return None
+        return identity
+
+    def _editor_bearer_identity(self) -> str | None:
+        supplied = self.headers.get("Authorization", "")
+        scheme, _, token = supplied.partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            return None
+        keys = self._editor_owner_keys()
+        if keys is not None:
+            token_hash = self._editor_hash(token)
+            if any(isinstance(item.get("tokenSha256"), str) and hmac.compare_digest(str(item["tokenSha256"]), token_hash) for item in keys):
+                return "rotating-key"
+            return None
+        expected = os.environ.get("CAFELAUNCHER_EDITOR_OWNER_TOKEN", "")
+        if len(expected) >= 32 and hmac.compare_digest(token, expected):
+            return "legacy-token"
+        return None
 
     @staticmethod
     def _editor_bundle_digest(profile: object, graphics: object, cfg: object) -> str:
@@ -1536,11 +1713,13 @@ class ApiHandler(BaseHTTPRequestHandler):
                 (session_hash,),
             ).fetchone()
         if row is None or float(row["expires_at"]) <= time.time():
+            self._editor_audit("session", "rejected", "expired_or_unknown")
             self._error(401, "editor_session_expired", "The private editor session expired. Authenticate again.")
             return None
         if require_csrf:
             csrf = self.headers.get("X-Cafe-Editor-CSRF", "")
             if not re.fullmatch(r"[A-Za-z0-9_-]{43}", csrf) or not hmac.compare_digest(self._editor_hash(csrf), row["csrf_hash"]):
+                self._editor_audit("request", "rejected", "csrf")
                 self._error(403, "csrf_rejected", "Reload the private editor before retrying.")
                 return None
         return session_hash
@@ -1548,11 +1727,19 @@ class ApiHandler(BaseHTTPRequestHandler):
     def _editor_authenticate(self) -> None:
         if not self._check_editor_origin():
             return
-        expected = os.environ.get("CAFELAUNCHER_EDITOR_OWNER_TOKEN", "")
-        supplied = self.headers.get("Authorization", "")
-        scheme, _, token = supplied.partition(" ")
-        if len(expected) < 32 or scheme.lower() != "bearer" or not token or not hmac.compare_digest(token, expected):
+        if self._editor_auth_is_limited():
+            self._editor_audit("bootstrap", "rejected", "rate_limited")
+            self._error(429, "editor_auth_rate_limited", "Owner authentication is temporarily rate limited.")
+            return
+        identity = self._editor_bridge_identity()
+        auth_method = "bridge" if identity is not None else self._editor_bearer_identity()
+        if auth_method is None:
+            self._editor_auth_failure("invalid_owner_auth")
             self._error(401, "unauthorized", "The private owner editor requires owner authentication.")
+            return
+        self._editor_auth_success()
+        if not self._editor_audit("bootstrap", "accepted", "owner_authenticated", subject=identity or str(auth_method)):
+            self._error(503, "editor_audit_unavailable", "Private editor authentication is temporarily unavailable.")
             return
         session_value = secrets.token_urlsafe(32)
         csrf_value = secrets.token_urlsafe(32)
@@ -1570,6 +1757,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "expiresInSeconds": EDITOR_SESSION_TTL_SECONDS,
                 "schema": viewer_schema(),
                 "runnerActionsAvailable": self._action_origin() == self._editor_origin(),
+                "authMethod": auth_method,
             },
             headers={
                 "Set-Cookie": f"{EDITOR_SESSION_COOKIE}={session_value}; Path=/v1/editor; Max-Age={EDITOR_SESSION_TTL_SECONDS}; Secure; HttpOnly; SameSite=Strict",
@@ -1635,7 +1823,14 @@ class ApiHandler(BaseHTTPRequestHandler):
             if receipt is not None:
                 if float(receipt["expires_at"]) <= time.time() or receipt["request_digest"] != request_digest:
                     connection.rollback()
+                    self._editor_audit("save", "rejected", "request_reuse_conflict", profile_name=profile_name)
                     self._error(409, "request_reuse_conflict", "That request id was already used for a different save.")
+                    return
+                try:
+                    self._editor_audit_connection(connection, "save", "replayed", "idempotent_receipt", profile_name=profile_name)
+                except sqlite3.Error:
+                    connection.rollback()
+                    self._error(503, "editor_audit_unavailable", "Private editor save is temporarily unavailable.")
                     return
                 connection.commit()
                 self._send_json(200, json.loads(receipt["response_json"]), headers={"Idempotent-Replay": "true"})
@@ -1652,6 +1847,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             current_digest = self._editor_bundle_digest(json.loads(row["profile_json"]), json.loads(row["graphics_json"]), row["cfg_text"])
             if current != expected_revision or not hmac.compare_digest(current_digest, base_digest):
                 connection.rollback()
+                self._editor_audit("save", "rejected", "revision_conflict", profile_name=profile_name)
                 self._send_json(409, {"error": "revision_conflict", "message": "Profile changed since this editor loaded it.", "currentRevision": current, "currentDigest": current_digest})
                 return
             try:
@@ -1683,6 +1879,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "INSERT INTO editor_receipts(session_hash, request_hash, request_digest, response_json, expires_at, created_utc) VALUES (?, ?, ?, ?, ?, ?)",
                 (session_hash, request_hash, request_digest, _json_bytes(response).decode("utf-8"), time.time() + EDITOR_RECEIPT_TTL_SECONDS, _utc_now()),
             )
+            try:
+                self._editor_audit_connection(connection, "save", "accepted", "unchanged" if unchanged else "new_revision", profile_name=profile_name)
+            except sqlite3.Error:
+                connection.rollback()
+                self._error(503, "editor_audit_unavailable", "Private editor save is temporarily unavailable.")
+                return
             connection.commit()
         self._send_json(200, response)
 

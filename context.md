@@ -174,12 +174,16 @@ sync/publish tokens, local paths, Steam IDs and arbitrary CFG commands are not
 editor inputs. No editor deployment or production authentication enablement is
 claimed by this source review.
 
-Production blockers remain: the source does not implement owner-bootstrap rate
-limiting or a durable redacted security-audit stream. Deployment must provide
-private HTTPS/Tailscale access, owner identity enforcement, bounded failed-login
-handling, and audit retention for editor authentication, expiry, Origin/CSRF
-rejection, stale saves, receipt replays and disabled Apply events without
-recording tokens, cookies, CSRF values, CFG, credentials or local paths.
+The private bridge now accepts a trusted Tailscale-side proxy assertion signed
+with an active key from `CAFELAUNCHER_EDITOR_OWNER_KEYS_FILE`, bound to the
+exact configured owner identity, method/path/origin, timestamp and one-use
+nonce. Keys carry validity windows and can be revoked atomically through the
+external key file. Failed bootstrap attempts are bounded per source and durable
+redacted audit rows cover bootstrap, expiry, Origin/CSRF rejection, stale saves,
+receipt replays and successful saves. Deployment must protect the key file and
+retain those rows without recording tokens, cookies, CSRF values, CFG,
+credentials or local paths. The bearer token remains only a compatibility
+fallback and must not be the production bridge.
 Separate editor and Runner origins intentionally disable Apply; co-host them at
 one exact approved origin or review a narrowly scoped private action bridge.
 
