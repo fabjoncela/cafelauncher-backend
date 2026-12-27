@@ -133,6 +133,7 @@ class PrivateEditorTests(unittest.TestCase):
         self.assertEqual([row["revision"] for row in json.loads(graphics_history)["revisions"]], [2, 1])
         self.assertEqual(self.request("/v1/editor/profiles/FabMode/save", method="PUT", headers=self.editor_headers(cookie, "x" * 43), body=json.dumps(payload).encode())[0], 403)
         self.assertEqual(self.request("/v1/editor/profiles/FabMode/save", method="PUT", headers={**headers, "Origin": "https://attacker.example"}, body=json.dumps(payload).encode())[0], 403)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode", headers={**self.editor_headers(cookie), "Origin": f"{self.origin}/"})[0], 403)
 
     def test_expired_editor_session_and_same_origin_runner_capability(self):
         cookie, _csrf = self.authenticate()

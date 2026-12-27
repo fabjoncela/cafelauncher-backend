@@ -88,13 +88,14 @@ paths are never written to the audit table.
 
 ### Production blockers before approval
 
-This source review does not provide authentication rate limiting or a durable
-editor security-audit stream. The deployment gate must therefore supply a
-private HTTPS/Tailscale access policy, owner identity enforcement, bounded
-failed-bootstrap handling, and retained redacted audit records for bootstrap,
-expiry, rejected Origin/CSRF, stale-save, receipt replay and Apply-disabled
-events. Do not log owner tokens, cookies, CSRF values, CFG text, credentials or
-local paths.
+This source review provides bounded failed-bootstrap handling and a durable
+redacted editor security-audit table. Production still requires a private
+HTTPS/Tailscale access policy, explicit owner identity provisioning, atomic key
+rotation/revocation, and an operational retention/backup or log-shipping plan
+for the audit table. Verify that bootstrap, expiry, rejected Origin/CSRF,
+stale-save, receipt replay and Apply-disabled events are retained without
+logging owner tokens, cookies, CSRF values, CFG text, credentials or local
+paths.
 
 When `CAFELAUNCHER_EDITOR_ORIGIN` and `CAFELAUNCHER_ACTION_ORIGIN` differ,
 Apply is deliberately unavailable. Do not treat a public action cookie as

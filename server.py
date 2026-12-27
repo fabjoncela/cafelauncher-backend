@@ -543,7 +543,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         if expected is None:
             self._error(503, "actions_unconfigured", "Web actions are not configured on this server.")
             return False
-        origin = self.headers.get("Origin", "").rstrip("/")
+        origin = self.headers.get("Origin", "")
         if not origin:
             referer = urlsplit(self.headers.get("Referer", ""))
             if referer.scheme and referer.netloc:
@@ -1529,7 +1529,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         if not self._editor_enabled() or expected is None:
             self._error(404, "editor_unavailable", "The private profile editor is not enabled.")
             return False
-        origin = self.headers.get("Origin", "").rstrip("/")
+        origin = self.headers.get("Origin", "")
         fetch_site = self.headers.get("Sec-Fetch-Site", "")
         expected_host = urlsplit(expected).netloc.lower()
         if origin != expected or self.headers.get("Host", "").lower() != expected_host or (fetch_site and fetch_site != "same-origin"):
