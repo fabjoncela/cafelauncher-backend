@@ -1,0 +1,102 @@
+{
+  "contractVersion": 1,
+  "sourceOfTruth": "cafelauncher-backend.validation",
+  "snapshot": {
+    "read": [
+      "GET /v1/viewer-schema",
+      "GET /v1/editor/profiles/{profile}",
+      "GET /v1/editor/profiles/{profile}/history",
+      "GET /v1/profiles/{profile}/bundle",
+      "GET /v1/profiles/{profile}/history",
+      "GET /v1/graphics/{profile}/history",
+      "GET /v1/editor/profiles/{profile}/graphics-history"
+    ],
+    "identity": [
+      "profile",
+      "revision",
+      "createdUtc",
+      "baseDigest"
+    ],
+    "fallbackIsReadOnly": true
+  },
+  "editableProfileFields": [
+    "PointerSpeed",
+    "LogitechDPI",
+    "DisableAcceleration",
+    "ApplyNvidia",
+    "Width",
+    "Height",
+    "RefreshHz",
+    "Vibrance",
+    "Hue",
+    "ScalingMode",
+    "VoicePushToTalkKey",
+    "LaunchApps",
+    "LaunchWebsiteEnabled"
+  ],
+  "editableGraphicsFields": [
+    "RefreshPolicy",
+    "ScalingMode",
+    "Settings.Width",
+    "Settings.Height",
+    "Settings.RefreshHz",
+    "Settings.AspectRatioMode",
+    "Settings.Fullscreen",
+    "Settings.MSAASamples",
+    "Settings.ShadowQuality",
+    "Settings.DynamicShadows",
+    "Settings.TextureDetail",
+    "Settings.ShaderQuality",
+    "Settings.ParticleDetail",
+    "Settings.AmbientOcclusion",
+    "Settings.HDRDetail",
+    "Settings.NvidiaReflex",
+    "Settings.TextureFiltering",
+    "Settings.FSRDetail",
+    "Settings.VSync",
+    "Settings.CMAA"
+  ],
+  "opaquePreservedFields": [
+    "cfg"
+  ],
+  "forbiddenBrowserInputs": [
+    "faceitCredentials",
+    "steamCredentials",
+    "syncToken",
+    "publishToken",
+    "arbitraryCfgCommands",
+    "localPaths",
+    "steamAccountId"
+  ],
+  "auth": {
+    "production": "profile-password-v1",
+    "reachability": "public HTTPS dashboard; no Tailscale connection is required",
+    "session": "exact canonical profile and credential generation; Secure HttpOnly SameSite=Strict cookie; CSRF and exact origin",
+    "password": "separate profile editor password; memory-hard salted verifier; never FACEIT, Steam, sync or publish credentials",
+    "reset": "private owner-admin issuance; public /profile-reset fragment grant; one-use, short-lived, profile-bound; atomic password generation change and session invalidation"
+  },
+  "save": {
+    "authority": "profile-editor-session",
+    "method": "PUT",
+    "path": "/v1/editor/profiles/{profile}/save",
+    "required": [
+      "requestId",
+      "expectedRevision",
+      "baseDigest",
+      "profile",
+      "graphics",
+      "cfg"
+    ],
+    "conflict": "409 revision_conflict; reload before retrying",
+    "receipt": "requestId is one-use per editor session and exact profile route; replay returns the exact committed response",
+    "appendOnly": true
+  },
+  "apply": {
+    "profile": "apply-profile",
+    "graphics": "apply-graphics",
+    "authority": "existing Web Runner action ticket only when editor and Runner origins match; fresh exact profile editor session and explicit confirmation; local Windows gates remain authoritative"
+  },
+  "readOnlyGraphicsFields": {
+    "DisplayPolicy": "ApplyPreset"
+  }
+}

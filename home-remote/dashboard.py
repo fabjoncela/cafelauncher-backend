@@ -2,6 +2,7 @@
 import base64
 import fcntl
 from functools import wraps
+from datetime import datetime, timezone, timedelta
 import hashlib
 import hmac
 import http.client
@@ -16,6 +17,7 @@ import secrets
 import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import threading
 import time
@@ -2281,7 +2283,7 @@ def render_recent_jobs(rows):
             f'<p class="time-note" data-no-jobs{" hidden" if jobs else ""}>No recent jobs recorded.</p></div>')
 
 
-def render_dashboard(remote, view, *, notice="", token="", confirm="", deployment=None, receipt_ids=()):
+def render_dashboard(remote, view, *, notice="", token="", confirm="", deployment=None, receipt_ids=(), profile_admin=False):
     route = "/"
     data = preview_snapshot(remote)
     esc = html.escape
@@ -2718,7 +2720,8 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
               <dt>Windows agent version</dt><dd>{agent_build}</dd><p class="time-note">{build_hint}</p>
               <dt>Dashboard version</dt><dd>{dashboard_build}</dd>
               <dt>Last verified deployment</dt><dd>{deployed_at}</dd></dl></section>"""
-        main = f"""{preference_card}<section class="card section"><h2>{label}</h2><div id="settings-status" data-live><p>{esc(agent_status)}</p>
+        admin_link = '<section class="card section"><h2>Profile administration</h2><p class="muted">Edit profiles and manage player access.</p><a href="/admin/profiles">Open Profile Admin</a></section>' if profile_admin and not token and not confirm else ""
+        main = f"""{admin_link}{preference_card}<section class="card section"><h2>{label}</h2><div id="settings-status" data-live><p>{esc(agent_status)}</p>
           <p class="muted">{esc(checked)}</p></div>{pairing}</section>{about_card}"""
     heading = "Gaming PC" if view == "home" else PREVIEW_VIEWS[view]
     mode = "Private · Home Remote controls"
@@ -2835,6 +2838,279 @@ def verify_private_starter_serve(origin, loopback_port):
     return inspect_private_starter_serve(origin, loopback_port)["verified"]
 
 
+
+# Profile administration is private-only and independently provisioned. The
+# existing deployment copies this file atomically; no new public/TCP admin route.
+PROFILE_ADMIN_LIMIT = 4 * 1024 * 1024
+PROFILE_ADMIN_FORM_LIMIT = 12 * 1024 * 1024
+PROFILE_ADMIN_ROOT = "/run/cafelauncher-profile-admin"
+PROFILE_ADMIN_SOCKET = PROFILE_ADMIN_ROOT + "/admin.sock"
+
+
+def profile_admin_json(raw):
+    def unique(pairs):
+        output = {}
+        for key, value in pairs:
+            if key in output:
+                raise ValueError("duplicate JSON")
+            output[key] = value
+        return output
+    return json.loads(raw, object_pairs_hook=unique,
+                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError("invalid JSON")))
+
+
+
+# Exact V1 wire allowlist. Backend validation remains authoritative; this copy
+# is a presentation boundary, so an unexpected field is never rendered at all.
+PROFILE_ADMIN_CFG = dict(zip(PLAY_PROFILES, ("fab.cfg","arli.cfg","brile.cfg","arml.cfg","oli.cfg","prov.cfg")))
+PROFILE_ADMIN_INTS = {"PointerSpeed":(1,20),"LogitechDPI":(100,25600),"Width":(640,7680),
+    "Height":(480,4320),"RefreshHz":(30,600),"Vibrance":(0,100),"Hue":(-1,359)}
+PROFILE_ADMIN_BOOLS = {"DisableAcceleration","ApplyNvidia","LaunchApps","LaunchWebsiteEnabled"}
+PROFILE_ADMIN_FIELDS = set(PROFILE_ADMIN_INTS) | PROFILE_ADMIN_BOOLS | {
+    "SchemaVersion","ProfileName","ScalingMode","VoicePushToTalkKey","CfgDownloadUrl","LaunchWebsiteUrl"}
+PROFILE_ADMIN_GRAPHICS_ENUMS = {"AspectRatioMode":(0,1,2),"Fullscreen":(0,1),"MSAASamples":(0,2,4,8,16),
+    "ShadowQuality":(0,1,2,3),"DynamicShadows":(0,1),"TextureDetail":(0,1,2,3),
+    "ShaderQuality":(0,1,2),"ParticleDetail":(0,1,2,3),"AmbientOcclusion":(0,1,2,3),
+    "HDRDetail":(-1,0,1,2,3),"NvidiaReflex":(0,1,2),"TextureFiltering":(0,1,2,3,4,5),
+    "FSRDetail":(0,1,2,3,4),"VSync":(0,1),"CMAA":(0,1)}
+
+
+def profile_admin_hex(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def profile_admin_utc(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)", value):
+        raise OSError("Invalid Profile Admin receipt time")
+    try:
+        return datetime.fromisoformat(value.replace("Z","+00:00"))
+    except ValueError as exc:
+        raise OSError("Invalid Profile Admin receipt time") from exc
+
+
+def profile_admin_digest(profile, graphics, cfg):
+    return hashlib.sha256(json.dumps({"profile":profile,"graphics":graphics,"cfg":cfg},
+        ensure_ascii=False, separators=(",",":"), sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def profile_admin_validate_bundle(name, bundle):
+    if (set(bundle) != {"profile","graphics","cfg","revision","baseDigest","createdUtc"} or
+            type(bundle["revision"]) is not int or not 1 <= bundle["revision"] < 10**15 or
+            not profile_admin_hex(bundle["baseDigest"])):
+        raise OSError("Invalid Profile Admin bundle")
+    profile_admin_utc(bundle["createdUtc"])
+    profile, graphics, cfg = (bundle[k] for k in ("profile","graphics","cfg"))
+    if (not isinstance(profile, dict) or set(profile) != PROFILE_ADMIN_FIELDS or
+            profile["ProfileName"] != name or type(profile["SchemaVersion"]) is not int or profile["SchemaVersion"] != 1 or
+            any(type(profile[k]) is not bool for k in PROFILE_ADMIN_BOOLS) or
+            any(type(profile[k]) is not int or not lo <= profile[k] <= hi for k,(lo,hi) in PROFILE_ADMIN_INTS.items()) or
+            type(profile["ScalingMode"]) is not int or profile["ScalingMode"] not in (2,3,5) or
+            profile["CfgDownloadUrl"] != "/v1/cfg/" + PROFILE_ADMIN_CFG[name] or
+            not isinstance(profile["VoicePushToTalkKey"], str) or
+            (profile["VoicePushToTalkKey"] and not re.fullmatch(r"(?:[A-Z]|[0-9]|F(?:[1-9]|1[0-2])|MOUSE[1-5]|CAPSLOCK|ALT|SHIFT|CTRL|SPACE|TAB)", profile["VoicePushToTalkKey"])) or
+            not isinstance(profile["LaunchWebsiteUrl"], str) or
+            not 0 < len(profile["LaunchWebsiteUrl"]) <= 2048 or
+            any(ord(ch)<32 or ord(ch)==127 for ch in profile["LaunchWebsiteUrl"])):
+        raise OSError("Invalid Profile Admin profile")
+    try:
+        url = urlsplit(profile["LaunchWebsiteUrl"])
+        if url.scheme not in ("http","https") or not url.hostname or url.username is not None or url.password is not None:
+            raise ValueError("Invalid URL")
+        _ = url.port
+    except ValueError as exc:
+        raise OSError("Invalid Profile Admin profile") from exc
+    if (not isinstance(graphics, dict) or set(graphics) != {"SchemaVersion","ProfileName","DisplayPolicy","RefreshPolicy","ScalingMode","Settings"} or
+            graphics["ProfileName"] != name or type(graphics["SchemaVersion"]) is not int or graphics["SchemaVersion"] != 1 or
+            graphics["DisplayPolicy"] != "ApplyPreset" or graphics["RefreshPolicy"] not in ("Highest","Exact") or
+            type(graphics["ScalingMode"]) is not int or graphics["ScalingMode"] not in (2,3,5) or not isinstance(graphics["Settings"],dict)):
+        raise OSError("Invalid Profile Admin graphics")
+    settings = graphics["Settings"]
+    required = set(PROFILE_ADMIN_GRAPHICS_ENUMS) | {"Width","Height"}
+    ranges = {"Width":(640,7680),"Height":(480,4320),"RefreshHz":(24,600)}
+    if (not required <= set(settings) <= required | {"RefreshHz"} or
+            (graphics["RefreshPolicy"] == "Exact" and "RefreshHz" not in settings) or
+            any(type(settings[k]) is not int or settings[k] not in allowed for k,allowed in PROFILE_ADMIN_GRAPHICS_ENUMS.items()) or
+            any(k in settings and (type(settings[k]) is not int or not lo <= settings[k] <= hi) for k,(lo,hi) in ranges.items())):
+        raise OSError("Invalid Profile Admin graphics")
+    if (not isinstance(cfg,str) or "\0" in cfg or len(cfg.encode("utf-8")) > 2*1024*1024 or
+            not hmac.compare_digest(profile_admin_digest(profile,graphics,cfg), bundle["baseDigest"])):
+        raise OSError("Invalid Profile Admin digest")
+
+
+class ProfileAdmin:
+    """Fixed local client; no secret, arbitrary path, URL, or HTTP fallback."""
+    def __init__(self, public_origin, peer_uid, *, clock=time.monotonic, call=None):
+        u = urlsplit(public_origin)
+        if (u.scheme != "https" or not u.hostname or u.username or u.password
+                or u.path or u.query or u.fragment
+                or u.netloc != u.hostname + (f":{u.port}" if u.port else "")
+                or type(peer_uid) is not int or peer_uid <= 0):
+            raise ValueError("Invalid Profile Admin provision")
+        self.public_origin, self.peer_uid, self.clock = public_origin, peer_uid, clock
+        self.pending = {}
+        self.call = call or self._rpc
+
+    def csrf(self, profile, op):
+        now = self.clock()
+        self.pending = {k: v for k, v in self.pending.items() if v[2] > now}
+        if len(self.pending) >= 128:
+            raise ValueError("Too many forms")
+        token = secrets.token_urlsafe(32)
+        self.pending[token] = (profile, op, now + 300)
+        return token
+
+    def consume(self, token, profile, op):
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            raise ValueError("Invalid form")
+        v = self.pending.get(token)
+        if v is None or v[:2] != (profile, op) or v[2] <= self.clock():
+            raise ValueError("Invalid form")
+        del self.pending[token]
+
+    def _rpc(self, request):
+        # Directory is root/backend-owned and not writable by other users; socket is
+        # externally provisioned with least-privilege ACL. Peer check is mandatory.
+        root = os.stat(PROFILE_ADMIN_ROOT, follow_symlinks=False)
+        node = os.stat(PROFILE_ADMIN_SOCKET, follow_symlinks=False)
+        if (not stat.S_ISDIR(root.st_mode) or root.st_uid not in (0, self.peer_uid) or root.st_mode & 0o022
+                or not stat.S_ISSOCK(node.st_mode) or node.st_mode & 0o007
+                or node.st_uid != self.peer_uid):
+            raise OSError("Profile Admin local endpoint unavailable")
+        data = json.dumps(request, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+        if len(data) > PROFILE_ADMIN_LIMIT:
+            raise ValueError("Request too large")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(2)
+            sock.connect(PROFILE_ADMIN_SOCKET)
+            pid, uid, gid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+            if uid != self.peer_uid or pid <= 0:
+                raise OSError("Profile Admin peer refused")
+            sock.sendall(data + b"\n")
+            # One request/one bounded response. Read until EOF to reject trailing bytes.
+            sock.shutdown(socket.SHUT_WR)
+            deadline = time.monotonic() + 2
+            chunks = bytearray()
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Profile Admin deadline")
+                sock.settimeout(remaining)
+                part = sock.recv(min(65536, PROFILE_ADMIN_LIMIT + 2 - len(chunks)))
+                if not part:
+                    break
+                chunks.extend(part)
+                if len(chunks) > PROFILE_ADMIN_LIMIT + 1:
+                    raise OSError("Profile Admin response too large")
+            if not chunks.endswith(b"\n") or chunks.count(b"\n") != 1:
+                raise OSError("Invalid Profile Admin response")
+            return profile_admin_json(bytes(chunks[:-1]))
+
+    def request(self, op, **fields):
+        expected = {
+            "list": set(), "get": {"profileName"},
+            "save": {"profileName","requestId","expectedRevision","baseDigest","profile","graphics","cfg"},
+            "issue-reset": {"profileName","requestId"}, "cancel-reset": {"profileName","requestId"},
+        }
+        if op not in expected or set(fields) != expected[op]:
+            raise ValueError("Invalid operation")
+        if "profileName" in fields and fields["profileName"] not in PLAY_PROFILES:
+            raise ValueError("Invalid profile")
+        result = self.call({"op": op, **fields})
+        if not isinstance(result, dict) or type(result.get("ok")) is not bool:
+            raise OSError("Invalid Profile Admin response")
+        if result["ok"] and set(result) == {"ok","data"} and isinstance(result["data"], dict):
+            data = result["data"]
+            self.validate_response(op, fields, data)
+            return data
+        if not result["ok"] and set(result) == {"ok","error"} and isinstance(result["error"], str) and result["error"] in {
+                "revision_conflict","invalid_profile","invalid_graphics","invalid_cfg","invalid_request",
+                "already_used","not_found","rate_limited","unavailable","conflict"}:
+            raise ValueError("Profile Admin rejected operation; reload current data before another attempt.")
+        raise OSError("Profile Admin response unavailable")
+
+    def validate_response(self, op, fields, data):
+        if op == "list":
+            if set(data) != {"profiles"}:
+                raise OSError("Invalid profile list response")
+            return
+        if op == "get":
+            profile_admin_validate_bundle(fields["profileName"], data)
+            return
+        if (data.get("profileName") != fields["profileName"] or data.get("requestId") != fields["requestId"]):
+            raise OSError("Mismatched Profile Admin receipt")
+        if op == "save":
+            if (set(data) != {"profileName","requestId","expectedRevision","baseDigest","revision","savedBaseDigest","createdUtc","unchanged"} or
+                    type(data["expectedRevision"]) is not int or data["expectedRevision"] != fields["expectedRevision"] or
+                    data["baseDigest"] != fields["baseDigest"] or type(data["unchanged"]) is not bool or
+                    type(data["revision"]) is not int or data["revision"] != fields["expectedRevision"] + (0 if data["unchanged"] else 1) or
+                    not profile_admin_hex(data["savedBaseDigest"]) or
+                    ((data["savedBaseDigest"] == fields["baseDigest"]) != data["unchanged"])):
+                raise OSError("Mismatched Profile Admin save receipt")
+            profile_admin_utc(data["createdUtc"])
+        elif op == "issue-reset":
+            if set(data) != {"profileName","requestId","resetUrl","expiresUtc"}:
+                raise OSError("Invalid Profile Admin reset receipt")
+            self.reset_url(data["resetUrl"])
+            expires = profile_admin_utc(data["expiresUtc"])
+            now = datetime.now(timezone.utc)
+            if not now < expires <= now + timedelta(seconds=905):
+                raise OSError("Expired Profile Admin reset receipt")
+        elif op == "cancel-reset":
+            if set(data) != {"profileName","requestId","revoked"} or data["revoked"] is not True:
+                raise OSError("Unconfirmed Profile Admin reset cancellation")
+        else:
+            raise OSError("Invalid Profile Admin operation")
+
+    def reset_url(self, value):
+        if not isinstance(value, str):
+            raise OSError("Invalid reset receipt")
+        prefix = self.public_origin + "/profile-reset#"
+        if not value.startswith(prefix) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", value[len(prefix):]):
+            raise OSError("Invalid reset receipt")
+        return value
+
+
+def render_profile_admin(admin, *, profile=None, notice="", reset_url=None):
+    esc = html.escape
+    cards = []
+    if profile is None:
+        data = admin.request("list")
+        rows = data.get("profiles")
+        if not isinstance(rows, list) or len(rows) > len(PLAY_PROFILES):
+            raise OSError("Invalid profile list")
+        seen = set()
+        for item in rows:
+            if (not isinstance(item, dict) or set(item) != {"name","passwordConfigured","resetPending"}
+                    or item["name"] not in PLAY_PROFILES or item["name"] in seen
+                    or type(item["passwordConfigured"]) is not bool or type(item["resetPending"]) is not bool):
+                raise OSError("Invalid profile list")
+            name = item["name"]
+            seen.add(name)
+            state = "Password configured" if item["passwordConfigured"] else "No password configured"
+            reset = " · Reset pending" if item["resetPending"] else ""
+            cards.append(f'<section><h2>{esc(name)}</h2><p>{state}{reset}</p><a href="/admin/profiles?profile={esc(name)}">Edit profile and access</a></section>')
+    else:
+        bundle = admin.request("get", profileName=profile)
+        revision, digest = bundle.get("revision"), bundle.get("baseDigest")
+        if (type(revision) is not int or revision < 0 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or not isinstance(bundle.get("profile"), dict) or bundle["profile"].get("ProfileName") != profile
+                or not isinstance(bundle.get("graphics"), dict) or bundle["graphics"].get("ProfileName") != profile
+                or not isinstance(bundle.get("cfg"), str)):
+            raise OSError("Invalid profile bundle")
+        def token(op):
+            return f'<input type="hidden" name="csrf" value="{admin.csrf(profile, op)}"><input type="hidden" name="profile" value="{esc(profile)}">'
+        # Keep the loaded bundle exact and use backend normalizers; values rendered as text.
+        fields = "".join(f'<label for="{k}">{title}</label><textarea id="{k}" name="{k}" rows="12" spellcheck="false">{esc(json.dumps(bundle[src], ensure_ascii=False, indent=2))}</textarea>'
+                         for k,src,title in (("profileData","profile","Profile settings"), ("graphics","graphics","CS2 graphics")))
+        fields += f'<label for="cfg">CS2 CFG</label><textarea id="cfg" name="cfg" rows="12" spellcheck="false">{esc(bundle["cfg"])}</textarea><label><input type="checkbox" name="changeCfg" value="yes"> Also replace CFG text (otherwise original bytes are preserved)</label>'
+        cards.append(f'<section><h2>{esc(profile)} · Revision {revision}</h2><form method="post" action="/admin/profiles/save">{token("save")}<input type="hidden" name="revision" value="{revision}"><input type="hidden" name="baseDigest" value="{digest}">{fields}<button type="submit">Save profile (no PC action)</button></form></section>')
+        cards.append(f'<section><h2>Player access</h2><p>Issue a new one-use reset link. This cancels any unused previous link. The current password changes only when the player redeems the new link.</p><form method="post" action="/admin/profiles/issue-reset">{token("issue-reset")}<button type="submit">Generate reset link</button></form><form method="post" action="/admin/profiles/cancel-reset">{token("cancel-reset")}<button type="submit">Cancel unused reset link</button></form></section>')
+    if reset_url is not None:
+        cards.insert(0, f'<section><h2>Copy this link now</h2><p>Share privately with the intended player; it is not sent automatically.</p><label for="reset-link">One-use reset link</label><textarea id="reset-link" readonly rows="3">{esc(reset_url)}</textarea></section>')
+    message = f'<p role="status">{esc(notice)}</p>' if notice else ""
+    return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Profile Admin</title><style>body{{font:16px system-ui;background:#0c1423;color:#edf3ff;max-width:56rem;margin:0 auto;padding:1rem}}a{{color:#9bbdff}}section{{background:#152138;padding:1rem;margin:1rem 0;border-radius:.6rem}}label,textarea{{display:block;margin:.7rem 0}}textarea{{width:100%;box-sizing:border-box;background:#111b2d;color:#fff;padding:.5rem}}button{{font:inherit;padding:.6rem;margin:.4rem 0}}a:focus,button:focus,textarea:focus{{outline:3px solid #9bbdff}}</style></head><body><a href="/?view=settings">Home Remote Settings</a> · <a href="/admin/profiles">All profiles</a><h1>Private Profile Admin</h1>{message}{"".join(cards)}</body></html>'
+
+
 class Handler(BaseHTTPRequestHandler):
     # Loopback-only origin behind Serve. Tailscale itself injects this identity header.
     server_version = "CafeHome"
@@ -2893,9 +3169,101 @@ class Handler(BaseHTTPRequestHandler):
             if len(ids) <= 16 and all(re.fullmatch(r"(?:[A-Za-z0-9_-]{24,64}|wake:[0-9]{1,16})", key) for key in ids):
                 receipt_ids = frozenset(ids)
         self.send(status, render_dashboard(remote, view, notice=notice, token=token, confirm=confirm,
-                                           deployment=deployment, receipt_ids=receipt_ids), "text/html; charset=utf-8")
+                                           deployment=deployment, receipt_ids=receipt_ids,
+                                           profile_admin=getattr(self.server, "profile_admin", None) is not None), "text/html; charset=utf-8")
+
+    def profile_admin_access(self, *, mutate=False):
+        admin = getattr(self.server, "profile_admin", None)
+        if admin is None:
+            self.send(404, "Not found.")
+            return None
+        fetch_site = self.headers.get_all("Sec-Fetch-Site", [])
+        if (not self.private_starter_origin() or
+                (mutate and (self.headers.get_all("Origin", []) != [self.server.origin] or fetch_site != ["same-origin"])) or
+                (not mutate and fetch_site not in ([], ["same-origin"], ["none"])) or
+                not self.local_starter_route_verified()):
+            self.send(403, "Owner-only private route required.")
+            return None
+        return admin
+
+    def profile_admin_get(self):
+        admin = self.profile_admin_access()
+        if admin is None:
+            return
+        try:
+            path = urlsplit(self.path)
+            if path.path != "/admin/profiles":
+                return self.send(404, "Not found.")
+            # Python 3.10 strict parsing raises on an empty query; the list route
+            # has no fields. Keep blank values for nonempty queries so an unknown
+            # or blank profile selector is rejected, not interpreted as the list.
+            query = parse_qs(path.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1, errors="strict") if path.query else {}
+            if query and (set(query) != {"profile"} or len(query["profile"]) != 1 or query["profile"][0] not in PLAY_PROFILES):
+                raise ValueError("Invalid profile")
+            return self.send(200, render_profile_admin(admin, profile=query["profile"][0] if query else None), "text/html; charset=utf-8")
+        except (ValueError, OSError, TimeoutError, RecursionError, TypeError):
+            return self.send(503, "Profile administration unavailable. Reload later.")
+
+    def profile_admin_post(self):
+        admin = self.profile_admin_access(mutate=True)
+        if admin is None:
+            return
+        try:
+            op = self.path.removeprefix("/admin/profiles/")
+            if op not in {"save","issue-reset","cancel-reset"}:
+                return self.send(404, "Not found.")
+            lengths = self.headers.get_all("Content-Length", [])
+            if (len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,8}", lengths[0])
+                    or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded"):
+                raise ValueError("Invalid form")
+            length = int(lengths[0])
+            if not 0 < length <= PROFILE_ADMIN_FORM_LIMIT:
+                raise ValueError("Invalid length")
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise ValueError("Incomplete form")
+            data = parse_qs(body.decode("utf-8"), keep_blank_values=True, strict_parsing=True, max_num_fields=8, errors="strict")
+            required = {"csrf","profile"} | ({"revision","baseDigest","profileData","graphics","cfg"} if op=="save" else set())
+            allowed_sets = (required, required | {"changeCfg"}) if op == "save" else (required,)
+            if set(data) not in allowed_sets or any(len(v) != 1 for v in data.values()):
+                raise ValueError("Invalid form")
+            data = {k:v[0] for k,v in data.items()}
+            profile = data["profile"]
+            if profile not in PLAY_PROFILES:
+                raise ValueError("Invalid profile")
+            admin.consume(data["csrf"], profile, op)
+            payload = {"profileName":profile, "requestId":secrets.token_urlsafe(32)}
+            if op == "save":
+                if not re.fullmatch(r"[0-9]{1,15}", data["revision"]) or not re.fullmatch(r"[0-9a-f]{64}", data["baseDigest"]):
+                    raise ValueError("Invalid revision")
+                profile_obj, graphics = profile_admin_json(data["profileData"]), profile_admin_json(data["graphics"])
+                if not isinstance(profile_obj, dict) or not isinstance(graphics, dict):
+                    raise ValueError("Invalid draft")
+                if "changeCfg" in data and data["changeCfg"] != "yes":
+                    raise ValueError("Invalid CFG confirmation")
+                if "changeCfg" not in data:
+                    current = admin.request("get", profileName=profile)
+                    if (current.get("revision") != int(data["revision"]) or current.get("baseDigest") != data["baseDigest"] or not isinstance(current.get("cfg"), str)):
+                        raise ValueError("Profile changed")
+                    cfg = current["cfg"]
+                else:
+                    cfg = data["cfg"]
+                payload.update(expectedRevision=int(data["revision"]), baseDigest=data["baseDigest"], profile=profile_obj, graphics=graphics, cfg=cfg)
+            result = admin.request(op, **payload)
+            if op == "issue-reset":
+                reset_url = admin.reset_url(result.get("resetUrl"))
+                # Render link as a one-time response only; no extra RPC can discard it.
+                link = html.escape(reset_url)
+                return self.send(200, f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Copy reset link</title><h1>Copy this one-use reset link now</h1><p>Share privately with the intended player. No automatic message is sent.</p><textarea readonly rows="5" cols="40">{link}</textarea><p><a href="/admin/profiles?profile={html.escape(profile)}">Done</a></p></html>', "text/html; charset=utf-8")
+            return self.redirect("/admin/profiles?profile=" + profile)
+        except (ValueError, OSError, TimeoutError, RecursionError, TypeError):
+            # Never replay on timeout or mis-hold. One-use form remains consumed;
+            # re-reading current state is a separate deliberate owner operation.
+            return self.send(400, "Profile Admin operation was rejected or unconfirmed. Reload the profile and inspect current state before choosing another action. Do not retry the old submission.")
 
     def do_GET(self):
+        if self.path == "/admin/profiles" or self.path.startswith("/admin/profiles?"):
+            return self.profile_admin_get()
         if not self.owner():
             return self.send(403, "Owner access required.")
         if self.path in HOME_REMOTE_ASSETS:
@@ -3175,6 +3543,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, json.dumps(payload), "application/json")
 
     def do_POST(self):
+        if self.path.startswith("/admin/profiles/"):
+            return self.profile_admin_post()
         if self.path.startswith("/device/"):
             try:
                 self.device_request()
@@ -3306,6 +3676,15 @@ def main():
     confirmation = WakeConfirmation(peer) if peer is not None else None
     with HTTPServer(("127.0.0.1", port), Handler) as server:
         server.owner, server.origin = owner, origin
+        server.profile_admin = None
+        if os.environ.get("CAFE_PROFILE_ADMIN_ENABLED") == "1":
+            try:
+                server.profile_admin = ProfileAdmin(os.environ["CAFE_PROFILE_ADMIN_PUBLIC_ORIGIN"], int(os.environ["CAFE_PROFILE_ADMIN_PEER_UID"]))
+                if server.profile_admin.public_origin == origin:
+                    raise ValueError("Public and private origins must differ")
+            except (ValueError, KeyError):
+                server.profile_admin = None
+                logging.warning("Profile Admin configuration unavailable; Home Remote remains enabled.")
         state = Path.home() / ".local/state/cafe-home-remote/deploy"
         server.deployment_info = DeploymentInfo(__file__, state)
         server.remote = Remote(db, lambda: send_wake(mac, broadcast), confirmation=confirmation)

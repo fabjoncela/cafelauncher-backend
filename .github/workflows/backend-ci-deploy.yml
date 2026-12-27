@@ -40,6 +40,21 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run backend tests
         run: python -m unittest -v test_backend test_error_reports
+      - name: Run private editor authorization and stale-save tests
+        run: python -m unittest -v test_editor.PrivateEditorTests
+      - name: Verify disposable Linux private-admin socket peer authority
+        if: matrix.python-version == '3.10'
+        run: sudo -n "$(command -v python)" -B -m unittest -v test_editor_admin_socket_review
+      - name: Verify editor frontend state and parity
+        run: node test_editor_frontend.js
+      - name: Install pinned disposable editor browser
+        if: matrix.python-version == '3.10'
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install chromium --only-shell --with-deps
+      - name: Exercise real browser against disposable loopback HTTPS editor
+        if: matrix.python-version == '3.10'
+        run: python -B -m unittest -v test_editor_browser_review
       - name: Verify exact vendored editor source
         run: python -B tools/verify_editor_review_source.py --launcher-root launcher-editor-source
       - name: Exercise disposable public editor read adapter

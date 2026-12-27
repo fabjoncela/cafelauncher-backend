@@ -1,0 +1,451 @@
+"""Disposable per-profile editor auth, reset, and scope tests. No live credentials."""
+import base64
+import hashlib
+import http.client
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+
+from test_backend import graphics_payload, profile_payload
+import server
+
+
+class PrivateEditorTests(unittest.TestCase):
+    origin = "https://editor.cafelauncher.example"
+    fab_password = "fixture-fab-passphrase-" + "f"*20
+    oli_password = "fixture-oli-passphrase-" + "o"*20
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        environment = patch.dict(os.environ, {
+            "CAFELAUNCHER_DATA_DIR": self.temp.name,
+            "CAFELAUNCHER_SYNC_TOKEN": "sync-token-" + "s"*40,
+            "CAFELAUNCHER_PUBLISH_TOKEN": "publish-token-" + "p"*40,
+            "CAFELAUNCHER_EDITOR_ENABLED": "1",
+            "CAFELAUNCHER_EDITOR_AUTH_MODE": "profile-password-v1",
+            "CAFELAUNCHER_EDITOR_ORIGIN": self.origin,
+            "CAFELAUNCHER_ACTION_ORIGIN": self.origin,
+            "CAFELAUNCHER_EDITOR_OWNER_TOKEN": "obsolete-owner-token-" + "x"*40,
+        })
+        environment.start()
+        self.addCleanup(environment.stop)
+        # Cheap parameters ONLY for disposable functional fixture. Production
+        # defaults and native real-KDF measurement are separate evidence.
+        kdf = patch.object(server, "EDITOR_PASSWORD_SCRYPT_N", 1 << 10)
+        kdf.start()
+        self.addCleanup(kdf.stop)
+        slots=patch.object(server,"EDITOR_PASSWORD_KDF_SLOTS",threading.BoundedSemaphore(2))
+        slots.start()
+        self.addCleanup(slots.stop)
+        server._initialize()
+        with server._connect() as db:
+            for name in ("FabMode", "OliMode"):
+                db.execute("INSERT INTO profile_revisions(profile_name, revision, created_utc, profile_json, graphics_json, cfg_text) VALUES (?,1,?,?,?,?)", (name, server._utc_now(), json.dumps(profile_payload(name)), json.dumps(graphics_payload(name)), 'sensitivity "1.2"\n'))
+        self.httpd = server.BoundedHTTPServer(("127.0.0.1",0), server.ApiHandler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.addCleanup(self.stop_http)
+        for profile,password in (("FabMode",self.fab_password),("OliMode",self.oli_password)):
+            self.assertEqual(self.reset(self.issue(profile),password)[0],200)
+
+    def stop_http(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(2)
+
+    @staticmethod
+    def request_id():
+        return base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+
+    def headers(self,cookie=None,csrf=None):
+        result = {"Origin": self.origin,"Host":"editor.cafelauncher.example","Sec-Fetch-Site":"same-origin"}
+        if cookie: result["Cookie"]=cookie
+        if csrf: result["X-Cafe-Editor-CSRF"]=csrf
+        return result
+
+    def request(self,path,*,method="GET",body=None,headers=None,token=None):
+        headers=dict(headers or {})
+        if token: headers["Authorization"]="Bearer "+token
+        if body is not None: headers["Content-Type"]="application/json"
+        try:
+            with urlopen(Request(self.base+path,data=body,headers=headers,method=method),timeout=5) as response:
+                return response.status,response.headers,response.read()
+        except HTTPError as error:
+            return error.code,error.headers,error.read()
+
+    def login(self,profile,password):
+        return self.request("/v1/editor/session",method="POST",headers=self.headers(),body=json.dumps({"profileName":profile,"password":password}).encode())
+
+    def authenticate(self,profile="FabMode",password=None):
+        status,headers,body=self.login(profile,password or (self.fab_password if profile=="FabMode" else self.oli_password))
+        self.assertEqual(status,200,body)
+        result=json.loads(body)
+        self.assertEqual(result["profileName"],profile)
+        self.assertEqual([p["name"] for p in result["schema"]["profiles"]],[profile])
+        return headers["Set-Cookie"].split(";",1)[0],result["csrfToken"]
+
+    def issue(self,profile,request_id=None):
+        result=server.ApiHandler.editor_admin_reset("issue-reset",profile,request_id or self.request_id())
+        self.assertTrue(result["ok"],result)
+        url=urlsplit(result["data"]["resetUrl"])
+        self.assertEqual(url.path,"/profile-reset")
+        self.assertFalse(url.query)
+        self.assertRegex(url.fragment,r"^[A-Za-z0-9_-]{43}$")
+        return url.fragment
+
+    def reset(self,grant,password,headers=None):
+        return self.request("/v1/editor/reset",method="POST",headers=headers or {**self.headers(),"X-Cafe-Reset-Intent":"reset-password"},body=json.dumps({"grant":grant,"password":password}).encode())
+
+    def current(self,cookie,profile="FabMode"):
+        status,_,body=self.request("/v1/editor/profiles/"+profile,headers=self.headers(cookie))
+        self.assertEqual(status,200,body)
+        return json.loads(body)
+
+    def save_payload(self,current,request_id=None):
+        return {"requestId":request_id or self.request_id(),"expectedRevision":current["revision"],"baseDigest":current["baseDigest"],"profile":{**current["profile"],"PointerSpeed":11},"graphics":current["graphics"],"cfg":current["cfg"]}
+
+    def save(self,profile,cookie,csrf,payload):
+        return self.request("/v1/editor/profiles/"+profile+"/save",method="PUT",headers=self.headers(cookie,csrf),body=json.dumps(payload).encode())
+
+    def test_default_off_legacy_tokens_and_generic_invalid_login(self):
+        with patch.dict(os.environ,{"CAFELAUNCHER_EDITOR_AUTH_MODE":"owner-bearer-old"}):
+            self.assertEqual(self.login("FabMode",self.fab_password)[0],404)
+            self.assertEqual(self.request("/profile-reset",headers=self.headers())[0],404)
+        with patch.dict(os.environ,{"CAFELAUNCHER_EDITOR_ENABLED":"0"}):
+            self.assertEqual(self.login("FabMode",self.fab_password)[0],404)
+        for token in ("sync-token-"+"s"*40,"publish-token-"+"p"*40,os.environ["CAFELAUNCHER_EDITOR_OWNER_TOKEN"]):
+            self.assertEqual(self.request("/v1/editor/session",method="POST",headers=self.headers(),token=token,body=b"{}")[0],401)
+        a=self.login("Unknown",self.fab_password)
+        b=self.login("ArliMode",self.fab_password)
+        c=self.login("FabMode","wrong-fixture-password-"+"z"*30)
+        self.assertEqual([a[0],b[0],c[0]],[401,401,401])
+        self.assertEqual(a[2],b[2])
+        self.assertEqual(b[2],c[2])
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers=self.headers("CafeLauncherActionSession="+"x"*43))[0],401)
+        self.assertEqual(self.request("/v1/editor/admin")[0],404)
+        self.assertEqual(self.request("/v1/editor/issue-reset",method="POST",headers=self.headers(),body=b"{}")[0],404)
+
+    def test_logout_scope_origin_csrf_and_nonfinite_json(self):
+        cookie,csrf=self.authenticate(); other,other_csrf=self.authenticate("OliMode")
+        path="/v1/editor/logout"
+        self.assertEqual(self.request(path,method="POST",headers=self.headers(cookie),body=b"{}")[0],403)
+        self.assertEqual(self.request(path,method="POST",headers={**self.headers(cookie,csrf),"Origin":"https://other.example"},body=b"{}")[0],403)
+        for raw in (b'{"extra":NaN}',b'{"extra":Infinity}',b'{"extra":-Infinity}'):
+            self.assertEqual(self.request(path,method="POST",headers=self.headers(cookie,csrf),body=raw)[0],400)
+            with self.assertRaises(ValueError):
+                json.loads(raw,parse_constant=server.reject_json_constant)
+        self.assertEqual(self.request(path,method="POST",headers=self.headers(cookie,csrf),body=b'{"profileName":"OliMode"}')[0],400)
+        self.assertEqual(self.request("/v1/editor/session",headers=self.headers(cookie))[0],200)
+        status,headers,body=self.request(path,method="POST",headers=self.headers(cookie,csrf),body=b"{}")
+        self.assertEqual((status,json.loads(body)),(200,{"signedOut":True}))
+        self.assertIn("Max-Age=0",headers["Set-Cookie"])
+        self.assertEqual(self.request("/v1/editor/session",headers=self.headers(cookie))[0],401)
+        self.assertEqual(self.request("/v1/editor/session",headers=self.headers(other))[0],200)
+        self.assertEqual(self.request("/v1/editor/profiles/OliMode",headers=self.headers(other))[0],200)
+        self.assertEqual(self.request("/v1/editor/session",headers=self.headers(self.authenticate()[0]))[0],200)
+
+    def test_exact_profile_scope_for_every_route_and_receipt(self):
+        cookie,csrf=self.authenticate()
+        current=self.current(cookie)
+        payload=self.save_payload(current)
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],200)
+        for path in ("OliMode","OliMode/history","OliMode/history/1","OliMode/graphics-history?limit=2"):
+            self.assertEqual(self.request("/v1/editor/profiles/"+path,headers=self.headers(cookie))[0],403)
+        self.assertEqual(self.save("OliMode",cookie,csrf,payload)[0],403)
+        current=self.current(cookie)
+        override=self.save_payload(current)
+        override["profile"]["ProfileName"]="OliMode"
+        self.assertEqual(self.save("FabMode",cookie,csrf,override)[0],422)
+        override=self.save_payload(current);override["graphics"]={**override["graphics"],"ProfileName":"OliMode"}
+        self.assertEqual(self.save("FabMode",cookie,csrf,override)[0],422)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode?profileName=OliMode",headers=self.headers(cookie))[0],404)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode/graphics-history?profileName=OliMode",headers=self.headers(cookie))[0],400)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers={**self.headers(cookie),"X-Profile-Name":"OliMode"})[0],403)
+        other,_=self.authenticate("OliMode")
+        self.assertEqual(self.current(other,"OliMode")["revision"],1)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers=self.headers(other))[0],403)
+        self.assertEqual(json.loads(self.request("/v1/editor/session",headers=self.headers(cookie))[2])["profileName"],"FabMode")
+
+    def test_cas_idempotence_history_origin_and_expiry(self):
+        cookie,csrf=self.authenticate()
+        current=self.current(cookie)
+        payload=self.save_payload(current)
+        result=self.save("FabMode",cookie,csrf,payload)
+        self.assertEqual(result[0],200)
+        self.assertEqual(json.loads(result[2])["revision"],2)
+        replay=self.save("FabMode",cookie,csrf,payload)
+        self.assertEqual(replay[1]["Idempotent-Replay"],"true")
+        self.assertEqual(replay[2],result[2])
+        self.assertEqual(self.save("FabMode",cookie,csrf,self.save_payload(current))[0],409)
+        changed={**payload,"cfg":'sensitivity "2"\n'}
+        self.assertEqual(self.save("FabMode",cookie,csrf,changed)[0],409)
+        for route in ("history","graphics-history"):
+            status,_,body=self.request("/v1/editor/profiles/FabMode/"+route,headers=self.headers(cookie))
+            self.assertEqual(status,200)
+            self.assertEqual([r["revision"] for r in json.loads(body)["revisions"]],[2,1])
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode/history/1",headers=self.headers(cookie))[0],200)
+        self.assertEqual(self.current(cookie)["revision"],2)
+        headers=self.headers(cookie);del headers["Origin"]
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers=headers)[0],200)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers={**headers,"Sec-Fetch-Site":"cross-site"})[0],403)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers={**headers,"Host":"wrong.invalid"})[0],403)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers={**self.headers(cookie),"Sec-Fetch-Site":""})[0],403)
+        self.assertEqual(self.request("/editor",headers={**self.headers(),"Host":"wrong.invalid"})[0],403)
+        self.assertEqual(self.request("/profile-reset",headers={**self.headers(),"Host":"wrong.invalid"})[0],403)
+        self.assertEqual(self.save("FabMode",cookie,"x"*43,payload)[0],403)
+        with server._connect() as db: db.execute("UPDATE editor_sessions SET expires_at=?",(time.time()-1,))
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers=self.headers(cookie))[0],401)
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],401)
+
+    def test_hash_only_reset_grant_atomic_one_use_and_old_session_revocation(self):
+        old_cookie,old_csrf=self.authenticate()
+        other_cookie,_=self.authenticate("OliMode")
+        rid=self.request_id()
+        grant=self.issue("FabMode",rid)
+        self.assertFalse(server.ApiHandler.editor_admin_reset("issue-reset","FabMode",rid)["ok"])
+        with server._connect() as db:
+            row=db.execute("SELECT * FROM editor_reset_grants WHERE profile_name='FabMode'").fetchone()
+            self.assertEqual(row["grant_hash"],hashlib.sha256(grant.encode()).hexdigest())
+            self.assertNotIn(grant,str(tuple(row)))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM editor_reset_grants").fetchone()[0],1)
+        self.assertEqual(self.request("/profile-reset",headers=self.headers())[0],200)
+        self.assertEqual(self.request("/v1/editor/reset")[0],404)
+        self.assertIn(self.request("/profile-reset",method="HEAD")[0],(200,405,501))
+        self.assertEqual(self.reset(grant,self.fab_password,headers={**self.headers(),"Origin":"https://evil.invalid","X-Cafe-Reset-Intent":"reset-password"})[0],403)
+        password="new-fixture-fab-password-"+"n"*24
+        other="alternative-fixture-password-"+"a"*24
+        # Both valid requests must reach the KDF before either can commit.
+        ready=threading.Barrier(2)
+        native=server.ApiHandler._editor_password_hash
+        def racing(value,salt):
+            ready.wait(timeout=3)
+            return native(value,salt)
+        with patch.object(server.ApiHandler,"_editor_password_hash",staticmethod(racing)), ThreadPoolExecutor(max_workers=2) as pool:
+            statuses=list(pool.map(lambda p:self.reset(grant,p)[0],(password,other)))
+        self.assertEqual(statuses.count(200),1)
+        self.assertEqual(statuses.count(400),1)
+        winner=(password,other)[statuses.index(200)]
+        self.assertEqual(self.reset(grant,winner)[0],400)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode",headers=self.headers(old_cookie))[0],401)
+        self.assertEqual(self.save("FabMode",old_cookie,old_csrf,self.save_payload(self.current(other_cookie,"OliMode")))[0],401)
+        self.assertEqual(self.current(other_cookie,"OliMode")["revision"],1)
+        self.assertEqual(self.login("FabMode",self.fab_password)[0],401)
+        self.authenticate("FabMode",winner)
+        with server._connect() as db:
+            credential=db.execute("SELECT * FROM editor_profile_credentials WHERE profile_name='FabMode'").fetchone()
+            self.assertEqual(credential["generation"],2)
+            self.assertEqual(len(credential["salt"]),32)
+            self.assertEqual(len(credential["verifier"]),32)
+            self.assertNotIn(winner,str(tuple(credential)))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM editor_reset_grants").fetchone()[0],0)
+
+    def test_reset_between_session_check_and_save_commit_refuses(self):
+        cookie,csrf=self.authenticate()
+        payload=self.save_payload(self.current(cookie))
+        new_password="race-fixture-password-"+"q"*30
+        grant=self.issue("FabMode")
+        original=server.ApiHandler._editor_closed_json
+        fixture=self
+        fired=[]
+        def reset_during_parse(handler,maximum):
+            result=original(handler,maximum)
+            if handler.path.endswith("/save") and not fired:
+                fired.append(True)
+                fixture.assertEqual(fixture.reset(grant,new_password)[0],200)
+            return result
+        with patch.object(server.ApiHandler,"_editor_closed_json",reset_during_parse):
+            self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],401)
+        self.assertEqual(len(fired),1)
+        fresh,_=self.authenticate("FabMode",new_password)
+        self.assertEqual(self.current(fresh)["revision"],1)
+
+    def test_private_dispatch_closed_ops_and_shared_admin_save_receipt(self):
+        dispatch=server.ProfileAdminSocket.dispatch
+        self.assertEqual(dispatch({"op":"list","extra":"x"}),{"ok":False,"error":"invalid_request"})
+        self.assertEqual(dispatch({"op":"sql","query":"profiles"}),{"ok":False,"error":"invalid_request"})
+        entries=dispatch({"op":"list"})["data"]["profiles"]
+        self.assertEqual(set(e["name"] for e in entries),set(server.PROFILE_CFG_FILES))
+        self.assertTrue(all(set(e)=={"name","passwordConfigured","resetPending"} for e in entries))
+        current=dispatch({"op":"get","profileName":"FabMode"})["data"]
+        payload=self.save_payload(current)
+        request={"op":"save","profileName":"FabMode",**payload}
+        saved=dispatch(request)
+        self.assertTrue(saved["ok"])
+        self.assertEqual(set(saved["data"]),{"profileName","requestId","expectedRevision","baseDigest","revision","savedBaseDigest","createdUtc","unchanged"})
+        self.assertEqual(saved["data"]["profileName"],"FabMode")
+        self.assertEqual(saved["data"]["requestId"],payload["requestId"])
+        self.assertEqual(saved["data"]["revision"],2)
+        self.assertEqual(dispatch(request),saved)
+        self.assertEqual(dispatch({**request,"profileName":"OliMode"})["error"],"already_used")
+        self.assertEqual(dispatch({**request,"requestId":self.request_id()})["error"],"revision_conflict")
+        current=dispatch({"op":"get","profileName":"FabMode"})["data"]
+        self.assertEqual(current["revision"],2)
+        malformed={"op":"save","profileName":"FabMode",**self.save_payload(current)}
+        malformed["cfg"]="malformed"
+        self.assertEqual(dispatch(malformed)["error"],"invalid_request")
+
+    def test_exact_private_client_parser_against_backend_writer(self):
+        import importlib.util
+        from pathlib import Path
+        import sys
+        module_path=Path(__file__).resolve().parent/"home-remote"/"dashboard.py"
+        spec=importlib.util.spec_from_file_location("profile_admin_review_dashboard",module_path)
+        dashboard=importlib.util.module_from_spec(spec)
+        sys.modules[spec.name]=dashboard
+        try:
+            spec.loader.exec_module(dashboard)
+            client=dashboard.ProfileAdmin(self.origin,21001,call=server.ProfileAdminSocket.dispatch)
+            self.assertEqual(len(client.request("list")["profiles"]),len(server.PROFILE_CFG_FILES))
+            current=client.request("get",profileName="FabMode")
+            request={"profileName":"FabMode",**self.save_payload(current)}
+            receipt=client.request("save",**request)
+            self.assertEqual(receipt["revision"],2)
+            self.assertEqual(client.request("save",**request),receipt)
+            with self.assertRaises(ValueError):
+                client.request("save",**{**request,"profileName":"OliMode"})
+            grant=client.request("issue-reset",profileName="FabMode",requestId=self.request_id())
+            self.assertTrue(grant["resetUrl"].startswith(self.origin+"/profile-reset#"))
+            self.assertTrue(client.request("cancel-reset",profileName="FabMode",requestId=self.request_id())["revoked"])
+        finally:
+            sys.modules.pop(spec.name,None)
+
+    def test_reset_rotation_expiry_cancel_and_malformed_requests(self):
+        first=self.issue("FabMode")
+        second=self.issue("FabMode")
+        self.assertEqual(self.reset(first,self.fab_password)[0],400)
+        self.assertEqual(self.reset(second,self.fab_password,headers=self.headers())[0],400)
+        self.assertEqual(self.reset(second,"short")[0],400)
+        with server._connect() as db: db.execute("UPDATE editor_reset_grants SET expires_at=?",(time.time()-1,))
+        self.assertEqual(self.reset(second,self.fab_password)[0],400)
+        third=self.issue("FabMode")
+        rid=self.request_id()
+        result=server.ApiHandler.editor_admin_reset("cancel-reset","FabMode",rid)
+        self.assertTrue(result["ok"])
+        self.assertTrue(server.ApiHandler.editor_admin_reset("cancel-reset","FabMode",rid)["ok"])
+        self.assertFalse(server.ApiHandler.editor_admin_reset("cancel-reset","OliMode",rid)["ok"])
+        self.assertEqual(self.reset(third,self.fab_password)[0],400)
+        self.assertEqual(self.current(self.authenticate()[0])["revision"],1)
+
+    def test_bounded_password_kdf_unknown_dummy_and_fixed_buckets(self):
+        original=server.ApiHandler._editor_password_hash
+        salts=[]
+        def observed(password,salt):
+            salts.append(salt)
+            return original(password,salt)
+        with patch.object(server.ApiHandler,"_editor_password_hash",staticmethod(observed)), patch.object(server,"EDITOR_PASSWORD_PROFILE_LIMIT",2):
+            self.assertEqual(self.login("made-up-A",self.fab_password)[0],401)
+            self.assertEqual(self.login("made-up-B",self.fab_password)[0],401)
+            self.assertEqual(self.login("made-up-C",self.fab_password)[0],429)
+            self.assertEqual(salts,[server.EDITOR_PASSWORD_DUMMY_SALT]*2)
+            self.assertEqual(self.login("FabMode","wrong-"+"z"*30)[0],401)
+            self.assertEqual(self.login("FabMode",self.fab_password)[0],200)
+            self.assertEqual(self.login("FabMode",self.fab_password)[0],429)
+            self.assertEqual(len(salts),4)
+            self.assertFalse(any(salt==server.EDITOR_PASSWORD_DUMMY_SALT for salt in salts[2:]))
+        with server._connect() as db:
+            buckets={r[0] for r in db.execute("SELECT bucket FROM editor_password_attempts")}
+            self.assertIn("login-unknown",buckets)
+            self.assertNotIn("login-made-up-A",buckets)
+            db.execute("DELETE FROM editor_password_attempts WHERE bucket LIKE 'login-%'")
+        acquired=0
+        try:
+            for _ in range(2):
+                self.assertTrue(server.EDITOR_PASSWORD_KDF_SLOTS.acquire(timeout=2))
+                acquired+=1
+            with patch.object(server.ApiHandler,"_editor_password_hash",side_effect=AssertionError("must not KDF")):
+                self.assertEqual(self.login("FabMode",self.fab_password)[0],429)
+        finally:
+            for _ in range(acquired):
+                server.EDITOR_PASSWORD_KDF_SLOTS.release()
+        self.assertEqual(self.login("FabMode",self.fab_password)[0],200)
+
+    def test_global_kdf_quota_and_password_duplicate_json(self):
+        with patch.object(server,"EDITOR_PASSWORD_GLOBAL_LIMIT",3):
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                results=list(pool.map(lambda i:self.login("unknown-"+str(i),self.fab_password)[0],range(8)))
+            # KDF slots may refuse concurrent arrivals before quota consumption.
+            self.assertTrue(1 <= results.count(401) <= 3)
+            self.assertTrue(all(status in (401,429) for status in results))
+            for i in range(3-results.count(401)):
+                self.assertEqual(self.login("unknown-fill-"+str(i),self.fab_password)[0],401)
+            self.assertEqual(self.login("unknown-final",self.fab_password)[0],429)
+        bad=b'{"profileName":"FabMode","profileName":"OliMode","password":"fixture-fake-password-fake"}'
+        self.assertEqual(self.request("/v1/editor/session",method="POST",headers=self.headers(),body=bad)[0],400)
+        self.assertEqual(self.login("FabMode","z"*257)[0],401)
+
+    def test_rejected_audit_bounds_and_owner_save(self):
+        cookie,csrf=self.authenticate()
+        payload=self.save_payload(self.current(cookie))
+        def reject(kind):
+            if kind=="origin":return self.request("/v1/editor/session",method="POST",headers={**self.headers(),"Origin":"https://evil.invalid"},body=b"{}")[0]
+            if kind=="cookie":return self.request("/v1/editor/profiles/FabMode",headers=self.headers("CafeLauncherEditorSession="+"z"*43))[0]
+            return self.save("FabMode",cookie,"x"*43,payload)[0]
+        with patch.object(server,"EDITOR_REJECTED_AUDIT_WINDOW_LIMIT",6),patch.object(server,"EDITOR_REJECTED_AUDIT_RETAIN_LIMIT",8):
+            for kind,status in (("origin",403),("cookie",401),("csrf",403)):self.assertEqual(reject(kind),status)
+            kinds=["origin","cookie","csrf"]*8
+            with ThreadPoolExecutor(max_workers=8) as pool:self.assertEqual(list(pool.map(reject,kinds)),[403,401,403]*8)
+            with server._connect() as db:
+                self.assertEqual(db.execute("SELECT written FROM editor_rejected_audit_budget").fetchone()[0],6)
+                rows=db.execute("SELECT detail_code,subject_hash,profile_name FROM editor_audit_events WHERE outcome='rejected'").fetchall()
+                self.assertEqual(len(rows),6)
+                self.assertTrue({"origin_or_fetch_metadata","expired_or_unknown","csrf"}<={r["detail_code"] for r in rows})
+                self.assertTrue(all(r["subject_hash"] is None and r["profile_name"] is None for r in rows))
+                accepted=db.execute("SELECT COUNT(*) FROM editor_audit_events WHERE outcome='accepted'").fetchone()[0]
+            self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],200)
+            with server._connect() as db:db.execute("UPDATE editor_rejected_audit_budget SET window_started=?",(time.time()-server.EDITOR_REJECTED_AUDIT_WINDOW_SECONDS-1,))
+            for kind in kinds:self.assertIn(reject(kind),(401,403))
+            with server._connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM editor_audit_events WHERE outcome='rejected'").fetchone()[0],8)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM editor_audit_events WHERE outcome='accepted'").fetchone()[0],accepted+1)
+
+    def test_access_log_redacts_editor_and_reset_path_aliases(self):
+        canary="FIXTURE-SECRET-PATH-CANARY"
+        paths=("/v1//editor/profiles/"+canary,
+               "/v1///%65ditor/profiles/"+canary,
+               "/%65ditor//"+canary,
+               "/profile-reset///"+canary,
+               "/%70rofile-reset//"+canary,
+               "/profile-reset?grant="+canary,
+               "/profile-reset/reset.js?grant="+canary)
+        with patch.object(server,"print",create=True) as emitted:
+            for path in paths:
+                self.assertIn(self.request(path,headers=self.headers())[0],(401,404))
+            for method in ("POST","PUT"):
+                self.assertIn(self.request("/v1///editor/"+canary,method=method,headers=self.headers(),body=b"{}")[0],(401,404))
+        lines=[str(call.args[0]) for call in emitted.call_args_list if call.args]
+        self.assertEqual(len(lines),len(paths)+2)
+        self.assertTrue(all("/[request]" in line and canary not in line for line in lines))
+        self.assertTrue(any("/profile-reset/[request]" in line for line in lines))
+        self.assertTrue(any("/editor/[request]" in line for line in lines))
+
+    def test_duplicate_headers_and_cookie_names(self):
+        cookie,csrf=self.authenticate()
+        payload=json.dumps(self.save_payload(self.current(cookie))).encode()
+        def duplicate(name,value,method,path,body=None):
+            conn=http.client.HTTPConnection("127.0.0.1",self.httpd.server_address[1],timeout=5)
+            try:
+                conn.putrequest(method,path,skip_host=True)
+                for header,val in self.headers(cookie,csrf).items():conn.putheader(header,val)
+                conn.putheader(name,value)
+                if body is not None:
+                    conn.putheader("Content-Length",str(len(body)));conn.putheader("Content-Type","application/json")
+                conn.endheaders(body)
+                response=conn.getresponse();status=response.status;response.read();return status
+            finally:conn.close()
+        self.assertEqual(duplicate("Cookie",cookie,"GET","/v1/editor/profiles/FabMode"),403)
+        self.assertEqual(duplicate("X-Cafe-Editor-CSRF",csrf,"PUT","/v1/editor/profiles/FabMode/save",payload),403)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode/save",method="PUT",headers=self.headers(cookie+"; "+cookie,csrf),body=payload)[0],403)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode/save",method="PUT",headers=self.headers(cookie,csrf),body=payload)[0],200)
+
+if __name__ == "__main__":
+    unittest.main()

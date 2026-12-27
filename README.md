@@ -40,6 +40,76 @@ http://127.0.0.1:8090/v1/health
 
 The server requires two different tokens at startup: one for profile sync and one for artifact publishing. Each must be at least 32 characters; there are no default development tokens. Public read routes do not require a bearer token. Sync and publishing routes require the matching bearer token.
 
+## Public per-profile password editor (review branch)
+
+Default-off, separate from anonymous Web Runner actions. Enable only after
+approval of the complete private administrator bridge and production ingress
+acceptance: `CAFELAUNCHER_EDITOR_ENABLED=1`,
+`CAFELAUNCHER_EDITOR_AUTH_MODE=profile-password-v1`, exact HTTPS
+`CAFELAUNCHER_EDITOR_ORIGIN`, and matching `CAFELAUNCHER_ACTION_ORIGIN` for
+editor Apply. Old owner bearer/bridge credentials cannot authenticate this
+public editor. Existing sync/publish tokens and public reads/action tickets
+remain unchanged.
+
+The player selects an exact supported profile and signs in with its separate
+editor password. Scrypt-v1 uses fixed N=131072, r=8, p=1, 32-byte random salt,
+32-byte verifier, explicit 192 MiB max memory, and two concurrent KDF slots.
+Passwords are NFC-normalized, at least 15 characters, at most 256 UTF-8 bytes.
+Store only salt/verifier/generation, no plaintext. Global and per-profile
+fixed pre-KDF quotas (including one unknown-profile bucket) and dummy
+verification for unknown credentials bound expensive work; a public ingress
+abuse-control design remains mandatory because shared buckets can be denied
+by attack. No untrusted forwarded headers are used. Measure actual production
+hardware separately before enablement.
+
+An editor cookie is Secure, HttpOnly, SameSite=Strict, short-lived and bound
+to exact profile and credential generation; every editor route checks it.
+A save rechecks generation inside its transaction, including receipt replay.
+Sign out revokes only the current editor session; switch profiles by signing in again.
+Graphics DisplayPolicy is fixed/read-only ApplyPreset, matching existing validation.
+Existing profile/graphics validator, revision/base-digest CAS and append-only
+history are preserved. Editor Apply checks a fresh scoped editor session,
+saved revision and exact origin before creating the existing public action
+ticket; the public Web Runner action API itself remains intentionally anonymous.
+
+Only an independently authorized local private-admin bridge may call the
+backend profile list/get/save/reset issue/cancel helpers. The production
+backend attempts a Linux Unix socket only when the explicit
+`CAFELAUNCHER_EDITOR_ADMIN_ENABLED=1`, `CAFELAUNCHER_EDITOR_ADMIN_UID`
+(exact separate private-dashboard nonroot UID) and
+`CAFELAUNCHER_EDITOR_ADMIN_GID` (reviewed shared group) are configured.
+The fixed path is `/run/cafelauncher-profile-admin/admin.sock`; its existing
+directory must be backend/root-owned, correct group, not symlinked, not group
+writable and inaccessible to others. Socket mode 0660, exact backend owner
+and group, reverse Linux SO_PEERCRED exact dashboard UID are required. No TCP
+listener or generic command. On startup config/admission failure only the
+new profile editor is disabled for that process; existing public backend
+remains available. These environment settings and OS ACLs are **not installed
+or activated by this review**. No public admin route issues grants. Each private
+issue creates at most one active random grant for an exact profile, stores
+only its hash, current generation and 15-minute expiry, and returns the link
+once. A deliberate new issue cancels the previous grant. The reset link uses
+the URL fragment (not a query), scrubbed immediately by the reset page. GET
+and link previews do not consume it. Reset target-name preview is deferred;
+confirm the intended profile with the administrator before choosing a password.
+Explicit same-origin JSON reset POST
+requires the high-entropy grant, custom intent, exact Origin and Host;
+atomically consumes the matching grant, changes the password verifier and
+generation, deletes the profile's old sessions. Concurrent reset attempts
+cannot both commit. No automatic login, delivery, replay or real credential
+provisioning is implied. A lost response requires checking the new login or
+asking the private administrator for a deliberate new grant.
+
+The closed rejected-audit budget remains 20 records/60 seconds, retaining
+the newest 2,000 rejected records, with no raw subject/profile/path/password/
+grant/cookie in rejection records. Accepted writes and receipts remain
+transactional. Bounded KDF and rejection-audit work do not solve network DoS;
+production ingress and audit retention must still be verified. Private Home
+Remote controls, pairing, Starter, sync/publish, and ordinary public actions
+remain separate. The editor is not production-ready until private bridge
+peer authority, HTTPS browser acceptance, real ingress configuration and
+explicit deployment approval are complete.
+
 ## API contract
 
 ### Public reads
