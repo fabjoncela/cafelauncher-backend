@@ -598,6 +598,69 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(self.request(status, headers=check_headers(check))[0], 404)
             self.assertEqual(create(explicit)[0], 503)
 
+    def test_runner_recent_ack_is_observational_bounded_and_session_scoped(self) -> None:
+        session, csrf = self.create_action_session()
+        other, _ = self.create_action_session()
+        browser = self.action_browser_headers(session, csrf)
+        recent = "/v1/actions/readiness/recent"
+        challenge_path = "/v1/actions/readiness/challenge/explicit"
+        ack_path = "/v1/actions/readiness/ack"
+        get = lambda cookie=session: self.request(recent, headers=self.action_browser_headers(cookie))
+        flags = {"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"0",
+                 "CAFELAUNCHER_RUNNER_READINESS_EXPLICIT_ENABLED":"1",
+                 "CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.17"}
+        with patch.dict(os.environ, flags):
+            self.assertEqual(get()[0],404)
+            self.assertEqual(get(other)[0],404)
+            self.assertEqual(self.request(recent, headers={"Origin":"https://cafelauncher.example:10000","Sec-Fetch-Site":"same-origin"})[0],401)
+            self.assertEqual(self.request(recent, headers=self.action_browser_headers(session, origin="https://other.invalid"))[0],403)
+            challenge = json.loads(self.request(challenge_path, method="POST", body=b"{}", headers=browser)[2])
+            cap = challenge["ackCapability"]
+            self.assertEqual(self.request(ack_path, method="POST", body=b'{"protocolVersion":1,"runnerVersion":"0.7.16"}', token=cap)[0],422)
+            self.assertEqual(get()[0],404)
+            body = b'{"protocolVersion":1,"runnerVersion":"0.7.17"}'
+            self.assertEqual(self.request(ack_path, method="POST", body=body, token=cap)[0],204)
+            code, headers, raw = get()
+            self.assertEqual(code,200)
+            self.assertEqual(headers["Cache-Control"],"no-store")
+            result = json.loads(raw)
+            self.assertEqual(set(result),{"state","runnerVersion","acknowledgedUtc","expiresInSeconds"})
+            self.assertEqual(result["state"],"RECENT")
+            self.assertEqual(result["runnerVersion"],"0.7.17")
+            self.assertGreater(result["expiresInSeconds"],0)
+            self.assertLessEqual(result["expiresInSeconds"],120)
+            # Reload/new same-origin tab keeps the same cookie/session.
+            self.assertEqual(self.request("/v1/actions/session", headers=self.action_browser_headers(session))[0],200)
+            self.assertEqual(get()[0],200)
+            self.assertEqual(get(other)[0],404)
+            self.assertEqual(self.request(ack_path, method="POST", body=body, token=cap)[0],404)
+            with server._connect() as db:
+                row = db.execute("SELECT * FROM runner_recent_acknowledgments").fetchone()
+                self.assertNotIn(cap,tuple(row))
+                self.assertNotIn(challenge["checkId"],tuple(row))
+                original_expiry = row["expires_at"]
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0],0)
+                db.execute("UPDATE runner_readiness_checks SET expires_at = ?", (time.time()-1,))
+                db.commit()
+            self.assertEqual(get()[0],200)
+            with server._connect() as db:
+                self.assertEqual(db.execute("SELECT expires_at FROM runner_recent_acknowledgments").fetchone()[0],original_expiry)
+            with patch.dict(os.environ, {**flags,"CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION":"0.7.16"}):
+                self.assertEqual(get()[0],404)
+            with patch.dict(os.environ, {**flags,"CAFELAUNCHER_RUNNER_READINESS_ENABLED":"1","CAFELAUNCHER_RUNNER_READINESS_EXPLICIT_ENABLED":"0"}):
+                self.assertEqual(get()[0],404)
+            with patch.dict(os.environ, {**flags,"CAFELAUNCHER_RUNNER_READINESS_EXPLICIT_ENABLED":"0"}):
+                self.assertEqual(get()[0],503)
+            with server._connect() as db:
+                db.execute("UPDATE runner_recent_acknowledgments SET expires_at = ?", (time.time()-1,))
+                db.commit()
+            self.assertEqual(get()[0],404)
+            with server._connect() as db:
+                db.execute("UPDATE runner_recent_acknowledgments SET expires_at = ?", (time.time()+60,))
+                db.execute("UPDATE action_sessions SET expires_at = ?", (time.time()-1,))
+                db.commit()
+            self.assertEqual(get()[0],401)
+
     def test_profile_action_pins_revision_and_rejects_stale_page(self) -> None:
         request_id, session_cookie, csrf = self.create_action("apply-graphics", "FabMode")
         headers = self.action_browser_headers(session_cookie, csrf)

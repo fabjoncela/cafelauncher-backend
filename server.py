@@ -143,6 +143,7 @@ ACTION_SESSION_COOKIE = "CafeLauncherActionSession"
 ACTION_SESSION_TTL_SECONDS = 3600
 ACTION_REQUEST_TTL_SECONDS = 90
 RUNNER_READINESS_TTL_SECONDS = 20
+RUNNER_RECENT_ACK_TTL_SECONDS = 120
 MAX_RUNNER_READINESS_CHECKS = 256
 # The local runner stops a launcher subprocess after 120 seconds. Keep a short
 # reporting margin so a lost runner result becomes INTERRUPTED promptly.
@@ -336,6 +337,13 @@ def _initialize() -> None:
                 runner_version TEXT,
                 acknowledged_utc TEXT,
                 admission_mode TEXT NOT NULL DEFAULT 'automatic'
+            );
+            CREATE TABLE IF NOT EXISTS runner_recent_acknowledgments (
+                session_hash TEXT PRIMARY KEY,
+                admission_mode TEXT NOT NULL,
+                runner_version TEXT NOT NULL,
+                acknowledged_utc TEXT NOT NULL,
+                expires_at REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS action_requests (
                 request_hash TEXT PRIMARY KEY,
@@ -947,16 +955,44 @@ class ApiHandler(BaseHTTPRequestHandler):
         with _connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             now = time.time()
+            acknowledged = _utc_now()
+            capability_hash = self._action_hash(authorization[7:])
             updated = connection.execute(
                 "UPDATE runner_readiness_checks SET runner_version = ?, acknowledged_utc = ? "
                 "WHERE capability_hash = ? AND expires_at > ? AND acknowledged_utc IS NULL AND admission_mode = ? "
                 "AND session_hash IN (SELECT session_hash FROM action_sessions WHERE expires_at > ?)",
-                (payload["runnerVersion"], _utc_now(), self._action_hash(authorization[7:]), now, admission, now),
+                (payload["runnerVersion"], acknowledged, capability_hash, now, admission, now),
             )
             if updated.rowcount != 1:
                 connection.rollback()
                 self._error(404, "readiness_not_found", "Runner connection check was not accepted.")
                 return
+            # Separate observational receipt: never extends a nonce, stores
+            # a capability/check identifier, or grants action authority.
+            connection.execute("DELETE FROM runner_recent_acknowledgments "
+                               "WHERE expires_at <= ? OR admission_mode != ? "
+                               "OR session_hash NOT IN (SELECT session_hash FROM action_sessions WHERE expires_at > ?)",
+                               (now, admission, now))
+            version = payload["runnerVersion"]
+            if all(self._runner_version_is_current(version, minimum_runner_version(action)) for action in ACTION_PROFILES):
+                session = connection.execute(
+                    "SELECT checks.session_hash, sessions.expires_at FROM runner_readiness_checks checks "
+                    "JOIN action_sessions sessions USING (session_hash) WHERE checks.capability_hash = ?",
+                    (capability_hash,),
+                ).fetchone()
+                if session is not None:
+                    exists = connection.execute("SELECT 1 FROM runner_recent_acknowledgments WHERE session_hash = ?",
+                                                (session["session_hash"],)).fetchone()
+                    count = connection.execute("SELECT COUNT(*) FROM runner_recent_acknowledgments").fetchone()[0]
+                    if exists or count < MAX_RUNNER_READINESS_CHECKS:
+                        connection.execute(
+                            "INSERT INTO runner_recent_acknowledgments (session_hash, admission_mode, runner_version, acknowledged_utc, expires_at)"
+                            " VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_hash) DO UPDATE SET "
+                            "admission_mode=excluded.admission_mode, runner_version=excluded.runner_version, "
+                            "acknowledged_utc=excluded.acknowledged_utc, expires_at=excluded.expires_at",
+                            (session["session_hash"], admission, version, acknowledged,
+                             min(now + RUNNER_RECENT_ACK_TTL_SECONDS, float(session["expires_at"]))),
+                        )
             connection.commit()
         self._send_bytes(204, b"", "application/octet-stream", cache_control="no-store")
 
@@ -992,6 +1028,38 @@ class ApiHandler(BaseHTTPRequestHandler):
                    all(self._runner_version_is_current(version, minimum_runner_version(action)) for action in ACTION_PROFILES))
         self._send_json(200, {"checkId": check_id, "state": "CONNECTED" if current else "UPDATE_REQUIRED",
                               "runnerVersion": version, "acknowledgedUtc": row["acknowledged_utc"]}, cache_control="no-store")
+
+    def _get_runner_recent_acknowledgment(self) -> None:
+        if not self._check_action_origin():
+            return
+        admission = self._runner_readiness_admission()
+        if admission is None:
+            return
+        browser = self._action_browser_session(require_csrf=False)
+        if browser is None:
+            return
+        session_hash, _ = browser
+        with _connect() as connection:
+            now = time.time()
+            row = connection.execute(
+                "SELECT recent.runner_version, recent.acknowledged_utc, "
+                "MIN(recent.expires_at, sessions.expires_at) AS expires_at "
+                "FROM runner_recent_acknowledgments recent JOIN action_sessions sessions USING (session_hash) "
+                "WHERE recent.session_hash = ? AND recent.admission_mode = ? "
+                "AND recent.expires_at > ? AND sessions.expires_at > ?",
+                (session_hash, admission, now, now),
+            ).fetchone()
+        version = row["runner_version"] if row else None
+        if (row is None or version != admission.split(":", 1)[1] or
+            not all(self._runner_version_is_current(version, minimum_runner_version(action)) for action in ACTION_PROFILES)):
+            self._error(404, "recent_readiness_not_found", "No recent Runner acknowledgment.")
+            return
+        seconds = max(0, min(RUNNER_RECENT_ACK_TTL_SECONDS, int(float(row["expires_at"]) - time.time())))
+        if seconds == 0:
+            self._error(404, "recent_readiness_not_found", "No recent Runner acknowledgment.")
+            return
+        self._send_json(200, {"state": "RECENT", "runnerVersion": version,
+                              "acknowledgedUtc": row["acknowledged_utc"], "expiresInSeconds": seconds}, cache_control="no-store")
 
     def _create_action_request(self) -> None:
         if not self._check_action_origin():
@@ -2408,6 +2476,9 @@ class ApiHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/v1/actions/readiness/status" and not parsed.query:
             self._get_runner_readiness()
+            return
+        if parsed.path == "/v1/actions/readiness/recent" and not parsed.query:
+            self._get_runner_recent_acknowledgment()
             return
         if parts == ["v1", "actions", "session"]:
             self._get_action_session()
