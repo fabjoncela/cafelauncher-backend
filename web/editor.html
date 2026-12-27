@@ -2,18 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>CafeLauncher private profile editor</title><link rel="stylesheet" href="/editor/editor.css">
+  <title>CafeLauncher owner profile editor</title><link rel="stylesheet" href="/editor/editor.css">
 </head>
 <body>
 <main>
   <header><p class="eyebrow">PUBLIC OWNER-TOKEN EDITOR</p><h1>Edit Profile / CS2 Settings</h1><p>Owner-only, revision-checked editing. This page never handles FACEIT or other login credentials.</p></header>
+  <p id="status" role="status" aria-live="polite">Authenticate to edit profiles.</p>
   <section id="auth-panel" class="card">
     <h2>Owner authentication</h2><p>This editor is reachable on the public HTTPS dashboard, but profile writes require the separately provisioned owner token. The token is sent once to this same-origin backend and never stored.</p>
     <label>Owner token <input id="owner-token" type="password" autocomplete="off"></label><button id="authenticate">Authenticate</button>
   </section>
   <section id="editor-panel" class="card" hidden>
     <div class="toolbar"><label>Profile <select id="profile-select"></select></label><button id="reload">Reload</button><span id="revision"></span></div>
-    <p id="status" role="status" aria-live="polite">Choose a profile.</p>
     <div id="fields" class="fields"></div>
     <div class="toolbar"><button id="save">Save new revision</button><button id="retry-save" hidden>Retry exact save</button><button id="discard">Discard edits</button><button id="history">Load history</button><button id="graphics-history">Load CS2 graphics history</button></div>
     <div class="toolbar"><button id="apply-profile" disabled>Apply profile on this PC…</button><button id="apply-graphics" disabled>Apply CS2 graphics on this PC…</button></div>
