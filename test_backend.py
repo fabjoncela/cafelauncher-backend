@@ -485,7 +485,8 @@ class ApiTests(unittest.TestCase):
             return self.request(create_path, method="POST", body=b"{}", headers=headers)
         with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED": "0"}):
             self.assertEqual(create()[0], 503)
-        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED": "1"}):
+        with patch.dict(os.environ, {"CAFELAUNCHER_RUNNER_READINESS_ENABLED": "1",
+                                     "CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION": "0.7.15"}):
             self.assertEqual(create(self.action_browser_headers(session, "x"*43))[0], 403)
             self.assertEqual(create(self.action_browser_headers(session, csrf, origin="https://other.invalid"))[0], 403)
             code, headers, body = create()
@@ -522,9 +523,10 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(self.request(status_path, headers=headers)[0], 404)
             self.assertEqual(self.request(ack_path, method="POST", body=ack, token=cap)[0], 404)
             challenge = json.loads(create()[2])
-            self.assertEqual(self.request(ack_path, method="POST", body=b'{"protocolVersion":1,"runnerVersion":"0.7.11"}', token=challenge["ackCapability"])[0],204)
+            self.assertEqual(self.request(ack_path, method="POST", body=b'{"protocolVersion":1,"runnerVersion":"0.7.11"}', token=challenge["ackCapability"])[0],422)
+            self.assertEqual(self.request(ack_path, method="POST", body=ack, token=challenge["ackCapability"])[0],204)
             headers["X-Cafe-Readiness-Id"] = challenge["checkId"]
-            self.assertEqual(json.loads(self.request(status_path,headers=headers)[2])["state"],"UPDATE_REQUIRED")
+            self.assertEqual(json.loads(self.request(status_path,headers=headers)[2])["state"],"CONNECTED")
             with server._connect() as db:
                 db.execute("UPDATE action_sessions SET expires_at = ?", (time.time()-1,))
                 db.commit()
@@ -836,7 +838,7 @@ class ApiTests(unittest.TestCase):
         self.assertIn(b"formatCs2Resolution", app_js)
         self.assertIn(b"profileRevision: profile === null ? null : selectedProfileRevision", app_js)
         self.assertIn(b"Math.min(1000, delay + 150)", app_js)
-        self.assertIn(b"cafelauncher://v1/warmup", app_js)
+        self.assertNotIn(b"cafelauncher://v1/warmup", app_js)
         self.assertIn(b"profile_revision_changed", app_js)
         self.assertIn(b'graphics?.RefreshPolicy === "Highest"', app_js)
         self.assertIn(b'graphics?.RefreshPolicy === "Exact"', app_js)
