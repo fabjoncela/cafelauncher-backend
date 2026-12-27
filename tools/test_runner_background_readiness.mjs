@@ -24,6 +24,57 @@ const sandbox=vm.createContext({
   window:{location,requestAnimationFrame:f=>{frame=f;},setTimeout:f=>{timer=f;}},
 });
 vm.runInContext(source.slice(a,b)+source.slice(c,d),sandbox);
+// Startup schedules the passive receipt only after the action session, but
+// before unrelated schema/profile summary requests settle. Retain the actual
+// post-paint scheduler and prove an existing pending action still wins.
+const initStart=source.indexOf("async function initialize()");
+const initEnd=source.indexOf("function newRequestId()",initStart);
+const scheduleStart=source.indexOf("function scheduleInitialRunnerCheck()",c);
+assert.ok(initStart>=0 && initEnd>initStart && scheduleStart>c);
+assert.doesNotMatch(source,/initialize\(\)\.then\(scheduleInitialRunnerCheck\)/);
+function deferred(){
+  let resolve,reject;
+  const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});
+  return {promise,resolve,reject};
+}
+const turn=()=>new Promise(resolve=>setImmediate(resolve));
+for(const pendingId of [null,"p".repeat(43)]){
+  const session=deferred(),schema=deferred(),summary=deferred();
+  const requests=[],frames=[],timers=[],disabled=[];
+  let passiveCalls=0,watched=null;
+  const select={options:[],disabled:true,replaceChildren(){this.options=[];},append(option){this.options.push(option);}};
+  const boot=vm.createContext({
+    performance:{now:()=>0},csrfToken:"",runnerReadinessMode:"off",activeRequest:false,
+    profileSelect:select,profileCfgFiles:new Map(),CANONICAL_PROFILE_NAMES:new Set(["FabMode"]),
+    readJson:async value=>value,restoreSelectedProfile:()=>{},
+    refreshSelectedProfileSummary:()=>summary.promise,setActionsDisabled:value=>disabled.push(value),
+    setServiceStatus:()=>{},rememberDashboardError:()=>{throw Error("Unexpected startup failure");},
+    getPendingRequest:()=>pendingId,watchRequest:async id=>{watched=id;return true;},
+    checkRecentRunnerOnPageOpen:async()=>{passiveCalls++;},
+    document:{createElement:()=>({dataset:{}})},
+    fetch:(path,options)=>{requests.push([path,options]);return path==="/v1/actions/session"?session.promise:schema.promise;},
+    window:{requestAnimationFrame:callback=>frames.push(callback),setTimeout:callback=>timers.push(callback)}
+  });
+  vm.runInContext(source.slice(initStart,initEnd)+source.slice(scheduleStart,d),boot);
+  const initializing=boot.initialize();
+  assert.deepEqual(requests.map(r=>r[0]),["/v1/actions/session"]);
+  assert.equal(frames.length,0);
+  session.resolve({csrfToken:"fixture-csrf",runnerReadinessMode:"explicit"});
+  await turn();
+  assert.deepEqual(requests.map(r=>r[0]),["/v1/actions/session","/v1/viewer-schema"]);
+  assert.equal(frames.length,1);assert.equal(passiveCalls,0);assert.equal(timers.length,0);
+  frames.shift()();assert.equal(passiveCalls,0);assert.equal(timers.length,1);
+  timers.shift()();assert.equal(passiveCalls,pendingId?0:1);
+  assert.equal(disabled.length,0); // profile schema is intentionally still pending
+  schema.resolve({profiles:[{name:"FabMode",cfg:"fab.cfg"}]});await turn();
+  assert.equal(disabled.length,0); // profile summary is intentionally still pending
+  summary.resolve();await initializing;
+  assert.equal(frames.length,0);assert.equal(timers.length,0);
+  assert.equal(passiveCalls,pendingId?0:1);assert.equal(watched,pendingId);
+  assert.equal(disabled.at(-1),false);
+  assert.deepEqual(requests.map(r=>r[0]),["/v1/actions/session","/v1/viewer-schema"]);
+}
+
 const stamp="Sat, 26 Dec 2026 16:00:00 GMT";
 const entry={requestId:"a".repeat(43),action:"do-all",profile:"BrileMode",state:"COMPLETED"};
 const state={...entry,runnerVersion:"0.7.17",runnerUpdateRequired:false,events:[{state:"COMPLETED",createdUtc:"2026-12-26T15:59:58Z"}]};
