@@ -138,5 +138,79 @@ class EditorBrowserReview(unittest.TestCase):
                         httpd.server_close()
                         th.join(2)
 
+
+class DedicatedAdminBrowserReview(unittest.TestCase):
+    def test_real_https_cross_port_home_settings_navigation(self):
+        # Disposable exact Home renderer and dedicated handler, real Chromium
+        # navigation across two HTTPS origins on the same hostname. Tailscale
+        # owner identity and topology are inert fixture values only.
+        import sys
+        from http.server import HTTPServer
+        from contextlib import ExitStack
+        module_dir = Path(__file__).resolve().parent / "home-remote"
+        sys.path.insert(0, str(module_dir))
+        try:
+            from dashboard import Handler, Remote, ProfileAdmin
+            from profile_admin_service import DedicatedProfileAdminHandler
+        finally:
+            sys.path.remove(str(module_dir))
+        with tempfile.TemporaryDirectory(prefix="cafe-admin-browser-") as root, ExitStack() as stack:
+            cert, key = Path(root)/"cert.pem", Path(root)/"key.pem"
+            subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
+                            "-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost",
+                            "-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(cert,key)
+            home=stack.enter_context(HTTPServer(("127.0.0.1",0),Handler))
+            admin=stack.enter_context(HTTPServer(("127.0.0.1",0),DedicatedProfileAdminHandler))
+            for service in (home,admin):
+                service.socket=tls.wrap_socket(service.socket,server_side=True)
+                service.owner="fixture-owner@test"
+                service.origin=f"https://localhost:{service.server_port}"
+            home.profile_admin_link=admin.origin
+            calls=[]
+            def rpc(request):
+                calls.append(request)
+                if request["op"]!="list": raise AssertionError("Unexpected browser mutation")
+                return {"ok":True,"data":{"profiles":[{"name":"FabMode","passwordConfigured":False,"resetPending":False}]}}
+            admin.profile_admin=ProfileAdmin("https://public.fixture.invalid",21001,call=rpc)
+            admin.profile_admin.home_origin=home.origin
+            admin.verify_starter_serve=lambda *_:True
+            ready=threading.Event()
+            def serve_home():
+                home.remote=Remote(":memory:",lambda:None,lambda:1000)
+                ready.set()
+                try:home.serve_forever()
+                finally:home.remote.db.close()
+            ht=threading.Thread(target=serve_home,daemon=True);at=threading.Thread(target=admin.serve_forever,daemon=True)
+            ht.start();at.start()
+            self.assertTrue(ready.wait(3))
+            try:
+                with sync_playwright() as playwright:
+                    # Local development may point at an already-installed Chromium;
+                    # hosted CI uses the existing pinned Playwright Chromium.
+                    executable=os.environ.get("CAFE_TEST_CHROMIUM_EXECUTABLE")
+                    args={"executable_path":executable} if executable else {}
+                    browser=playwright.chromium.launch(headless=True,**args)
+                    context=browser.new_context(ignore_https_errors=True,extra_http_headers={"Tailscale-User-Login":"fixture-owner@test"})
+                    page=context.new_page()
+                    self.assertEqual(page.goto(home.origin+"/?view=settings").status,200)
+                    link=page.get_by_role("link",name="Open Profile Admin")
+                    self.assertEqual(link.get_attribute("referrerpolicy"),"origin")
+                    with page.expect_response(lambda r:r.url==admin.origin+"/admin/profiles") as seen:
+                        link.click()
+                    response=seen.value
+                    self.assertEqual(response.status,200)
+                    headers=response.request.all_headers()
+                    self.assertEqual(headers.get("sec-fetch-site"),"same-site")
+                    self.assertEqual(headers.get("sec-fetch-mode"),"navigate")
+                    self.assertEqual(headers.get("sec-fetch-dest"),"document")
+                    self.assertEqual(headers.get("sec-fetch-user"),"?1")
+                    self.assertEqual(headers.get("referer"),home.origin+"/")
+                    expect(page.get_by_role("heading",name="Private Profile Admin")).to_be_visible()
+                    self.assertEqual(calls,[{"op":"list"}])
+                    browser.close()
+            finally:
+                home.shutdown();admin.shutdown();ht.join(2);at.join(2)
+
 if __name__ == "__main__":
     unittest.main()
