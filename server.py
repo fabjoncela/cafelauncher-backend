@@ -78,7 +78,7 @@ EDITOR_REJECTED_AUDIT_WINDOW_LIMIT = 20
 EDITOR_REJECTED_AUDIT_RETAIN_LIMIT = 2000
 EDITOR_OWNER_ISSUE_LIMIT = 8
 EDITOR_OWNER_MAX_SESSIONS = 4
-EDITOR_PASSWORD_MIN_CHARS = 15
+EDITOR_PASSWORD_MIN_CHARS = 8
 EDITOR_PASSWORD_MAX_BYTES = 256
 EDITOR_PASSWORD_KDF_NAME = "scrypt-v1"
 EDITOR_PASSWORD_SCRYPT_N = 1 << 17
@@ -1705,6 +1705,12 @@ class ApiHandler(BaseHTTPRequestHandler):
             )
             headers["X-Frame-Options"] = "DENY"
         if filename == "app.html":
+            origin = self._editor_origin()
+            editor_link = (self._editor_enabled() and origin is not None
+                           and len(self.headers.get_all("Host", [])) == 1
+                           and self.headers.get("Host", "").lower() == urlsplit(origin).netloc.lower())
+            body = body.replace(b"<!-- PROFILE_EDITOR_LINK -->",
+                                b'<a class="profile-editor-link" href="/editor">Edit Profile</a>' if editor_link else b"")
             body = body.replace(b"<!-- EDITOR_PREVIEW_REVIEW_ENTRY -->",
                                 EDITOR_PREVIEW_ENTRY if _editor_preview_review_enabled() else b"")
             body = body.replace(b"@@APP_VERSION@@", html.escape(APP_VERSION).encode("ascii"))

@@ -5,9 +5,10 @@
 <h1>Reset profile editor password</h1>
 <p id="reset-status" role="status" aria-live="polite">Checking link…</p>
 <section id="reset-panel" hidden>
-<p>This link is bound to the profile selected by the administrator. This page does not independently display that profile name: confirm the intended profile with the administrator before setting a password. Choose a separate profile editor password, at least 15 characters. Ordinary Web Runner actions do not require this password.</p>
-<label>New password <input id="reset-password" type="password" autocomplete="new-password" maxlength="256"></label>
-<label>Confirm password <input id="reset-confirm" type="password" autocomplete="new-password" maxlength="256"></label>
+<p>This link is bound to the profile selected by the administrator. This page does not independently display that profile name: confirm the intended profile with the administrator before setting a password. Choose a separate profile editor password, at least 8 characters. Ordinary Web Runner actions do not require this password.</p>
+<label>New password <input id="reset-password" type="password" autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="256"></label>
+<label>Confirm password <input id="reset-confirm" type="password" autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="256"></label>
+<label><input id="reset-show-passwords" type="checkbox"> Show passwords</label>
 <button id="reset-submit">Set password</button>
 </section><p><a href="/editor">Open profile editor</a></p>
 </main><script src="/profile-reset/reset.js" defer></script></body>

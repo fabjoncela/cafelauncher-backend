@@ -54,7 +54,7 @@ remain unchanged.
 The player selects an exact supported profile and signs in with its separate
 editor password. Scrypt-v1 uses fixed N=131072, r=8, p=1, 32-byte random salt,
 32-byte verifier, explicit 192 MiB max memory, and two concurrent KDF slots.
-Passwords are NFC-normalized, at least 15 characters, at most 256 UTF-8 bytes.
+Passwords are NFC-normalized, at least 8 characters, at most 256 UTF-8 bytes.
 Store only salt/verifier/generation, no plaintext. Global and per-profile
 fixed pre-KDF quotas (including one unknown-profile bucket) and dummy
 verification for unknown credentials bound expensive work; a public ingress
