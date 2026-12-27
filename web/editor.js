@@ -139,7 +139,7 @@ async function save(retry=false) {
   }catch(e){
     if(expireEditorSession(e))return;
     if(e.status===409){pendingSave=null;clearView();status("Save refused: "+e.message+". Reload and review the latest revision.");}
-    else if(!e.status||e.status>=500){status("Save result uncertain. Retry the exact request or explicitly discard and reload; no new save can start.");}
+    else if(!e.status||e.status>=500||e.status===429){status("Save is rate-limited or its result is uncertain. Retry the exact request when available or explicitly discard and reload; no new save can start.");}
     else {pendingSave=null;status("Save refused: "+e.message);}
   }finally{busy=false;refreshControls();}
 }
@@ -169,7 +169,7 @@ async function history(graphicsOnly=false) {
           }else{
             const old=await json(await fetch(route(name)+"/history/"+entry.revision,{credentials:"same-origin",cache:"no-store"}));
             if(!bound(name,epoch,revision,digest)||old?.profile?.ProfileName!==name||old.revision!==entry.revision)throw Error("Historical profile identity mismatch.");
-            current={...old,revision,baseDigest:digest};
+            current={...old,cfg:current.cfg,revision,baseDigest:digest};
           }
           draftLoaded=true;viewEpoch++;$("history-list").replaceChildren();$("graphics-history-list").replaceChildren();render();
           status("History loaded as an unsaved draft against current revision "+revision+". Save creates a new revision.");

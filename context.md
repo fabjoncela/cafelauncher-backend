@@ -183,3 +183,19 @@ Pre-KDF global/profile quotas and bounded KDF concurrency plus bounded
 rejection audit protect processing and storage but do not establish real
 ingress network abuse protection. Do not deploy until private peer admission,
 actual hosted HTTPS browser tests and production ingress/retention review pass.
+
+### Public editor ingress and retention follow-up (source review)
+
+Four editor-only post-header slots (two bootstrap slots) and bounded absolute
+JSON body receipt prevent a slow editor body from consuming every normal
+public worker; general pre-header slow-drip and ingress pressure remain
+separate operational gates. Exact authenticated profile read/save quotas
+are fixed canonical keys (120 reads / 8 saves including replay per minute),
+process-local; no address or token bins, no changes to ordinary public
+Runner actions or private IPC. Rate-limited exact save retries remain
+latched; public player CFG is opaque exact-current, private admin can still
+replace explicitly, old profile/graphics drafts retain current CFG.
+Aggregate read-only retention monitor reports counts/age and DB growth; no
+automatic accepted audit/history/save receipt deletion is introduced. Owner
+retention policy and real ingress resource/flood checks remain prerequisites
+for enabling the editor, rather than weakening private auth or public actions.
