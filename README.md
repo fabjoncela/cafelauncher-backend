@@ -12,7 +12,7 @@ The service provides anonymous read endpoints for profile bundles and release as
 - Twenty-nine standard-library unit and HTTP integration tests cover validation, import, CFG serving, backup, sync conflicts/history, publishing retries, staged-release cleanup, asset integrity, GitHub mirror ref-conflict/restart recovery, and the web-action session/ticket/claim/result flow including origin, CSRF, concurrent idempotency, browser-session isolation, interrupted-result consistency, and expired-upload handling.
 - `github_mirror.py` publishes an atomic public GitHub snapshot and keeps a durable SQLite generation marker for restart-safe retries.
 - CafeLauncher uses this API as its primary profile, graphics, CFG, and graphics-history source. When the API is unavailable, the launcher can read the public GitHub mirror; pending client edits remain local until the API returns.
-- In this local, undeployed checkout, `/` serves the optional CafeLauncher web action app, `/status` serves the prior status dashboard, and `/viewer` remains the read-only profile viewer. The action app is disabled for execution until `CAFELAUNCHER_ACTION_ORIGIN` is set and a compatible runner is installed on the client PC. The status page retains API health, profile count, latest profile save, mirror generation and last successful sync, backend-hosted releases, copyable diagnostics, and the deployed commit.
+- In the current source, `/` serves the optional CafeLauncher web action app, `/status` serves the prior status dashboard, and `/viewer` remains the read-only profile viewer. The action app is disabled for execution until `CAFELAUNCHER_ACTION_ORIGIN` is set and a compatible runner is installed on the client PC. The status page retains API health, profile count, latest profile save, mirror generation and last successful sync, backend-hosted releases, copyable diagnostics, and the deployed commit.
 - The backend is deployed on the Ubuntu server as two `systemd` services, with SQLite/assets under `/var/lib/cafelauncher-backend` and the API bound to `127.0.0.1:8090`. Its public HTTPS path is provided by the existing Tailscale Funnel route; see [`deploy/DEPLOYMENT.md`](deploy/DEPLOYMENT.md).
 - `.github/workflows/backend-ci-deploy.yml` runs tests on Python 3.10 and 3.14, then deploys successful `main` pushes through the dedicated server runner.
 - Backend CI checks viewer metadata against the current CafeLauncher source. CafeLauncher CI runs the same parity check when profile, graphics, or launcher schema files change. Launcher-supported fields and profiles must exist in the backend; the backend may add metadata before the matching launcher feature merges.
@@ -40,9 +40,11 @@ http://127.0.0.1:8090/v1/health
 
 The server requires two different tokens at startup: one for profile sync and one for artifact publishing. Each must be at least 32 characters; there are no default development tokens. Public read routes do not require a bearer token. Sync and publishing routes require the matching bearer token.
 
-## Public per-profile password editor (review branch)
+## Public per-profile password editor (approved deployed pilot)
 
-Default-off, separate from anonymous Web Runner actions. Enable only after
+Default-off for new installations and separate from anonymous Web Runner actions.
+The December 27 approved pilot is deployed; see the [current checkpoint](home-remote/CURRENT-EDITOR-RUNNER-CHECKPOINT.md).
+Enable a new installation only after
 approval of the complete private administrator bridge and production ingress
 acceptance: `CAFELAUNCHER_EDITOR_ENABLED=1`,
 `CAFELAUNCHER_EDITOR_AUTH_MODE=profile-password-v1`, exact HTTPS
@@ -59,8 +61,7 @@ Store only salt/verifier/generation, no plaintext. Global and per-profile
 fixed pre-KDF quotas (including one unknown-profile bucket) and dummy
 verification for unknown credentials bound expensive work; a public ingress
 abuse-control design remains mandatory because shared buckets can be denied
-by attack. No untrusted forwarded headers are used. Measure actual production
-hardware separately before enablement.
+by attack. No untrusted forwarded headers are used. The approved pilot requires continued measurement of actual production load.
 
 An editor cookie is Secure, HttpOnly, SameSite=Strict, short-lived and bound
 to exact profile and credential generation; every editor route checks it.
@@ -76,7 +77,7 @@ Only an independently authorized local private-admin bridge may call the
 backend profile list/get/save/reset issue/cancel helpers. The production
 backend attempts a Linux Unix socket only when the explicit
 `CAFELAUNCHER_EDITOR_ADMIN_ENABLED=1`, `CAFELAUNCHER_EDITOR_ADMIN_UID`
-(exact separate private-dashboard nonroot UID) and
+(exact dedicated private-admin nonroot UID) and
 `CAFELAUNCHER_EDITOR_ADMIN_GID` (reviewed shared group) are configured.
 The fixed path is `/run/cafelauncher-profile-admin/admin.sock`; its existing
 directory must be backend/root-owned, correct group, not symlinked, not group
@@ -84,8 +85,9 @@ writable and inaccessible to others. Socket mode 0660, exact backend owner
 and group, reverse Linux SO_PEERCRED exact dashboard UID are required. No TCP
 listener or generic command. On startup config/admission failure only the
 new profile editor is disabled for that process; existing public backend
-remains available. These environment settings and OS ACLs are **not installed
-or activated by this review**. No public admin route issues grants. Each private
+remains available. These settings and OS ACLs were independently admitted for the approved
+ProDesk pilot; they remain default-off for other installations. No public
+admin route issues grants. Each private
 issue creates at most one active random grant for an exact profile, stores
 only its hash, current generation and 15-minute expiry, and returns the link
 once. A deliberate new issue cancels the previous grant. The reset link uses
@@ -106,7 +108,7 @@ expected UID/GID; an unclean SIGKILL or old release can leave a stale node
 requiring separate operator-proven no-listener/inode-specific recovery.
 No automatic stale or foreign socket deletion is introduced.
 
-Editor ingress hardening (review-only): after parsed HTTP headers, at most
+Editor ingress hardening (deployed source path): after parsed HTTP headers, at most
 four editor routes may execute concurrently; at most two of those slots are
 sign-in/reset routes. Other public API/Runner operations do not consume these
 slots. Editor JSON body receipt has an absolute eight-second monotonic
@@ -153,9 +155,10 @@ grant/cookie in rejection records. Accepted writes and receipts remain
 transactional. Bounded KDF and rejection-audit work do not solve network DoS;
 production ingress and audit retention must still be verified. Private Home
 Remote controls, pairing, Starter, sync/publish, and ordinary public actions
-remain separate. The editor is not production-ready until private bridge
-peer authority, HTTPS browser acceptance, real ingress configuration and
-explicit deployment approval are complete.
+remain separate. The approved pilot passed private peer admission and hosted
+HTTPS browser fixtures; continue real resource/retention monitoring and do
+not infer actual player password/save/Apply acceptance. New deployments still
+require independent peer admission, exact ingress configuration and approval.
 
 ## API contract
 
