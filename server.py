@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import sqlite3
 import socket
 import stat
@@ -95,6 +96,7 @@ EDITOR_PASSWORD_DUMMY_SALT = bytes(32)
 EDITOR_PASSWORD_DUMMY_VERIFIER = bytes(32)
 # Editor-only worker/body bounds after HTTP headers have been parsed. General
 # connection/header slow-drip protection still belongs at the ingress.
+PROFILE_ADMIN_SOCKET_PATH = Path("/run/cafelauncher-profile-admin/admin.sock")
 EDITOR_ROUTE_SLOTS = 4
 EDITOR_BOOTSTRAP_ROUTE_SLOTS = 2
 EDITOR_BODY_DEADLINE_SECONDS = 8
@@ -143,6 +145,7 @@ ACTION_SESSION_COOKIE = "CafeLauncherActionSession"
 ACTION_SESSION_TTL_SECONDS = 3600
 ACTION_REQUEST_TTL_SECONDS = 90
 RUNNER_READINESS_TTL_SECONDS = 20
+RUNNER_RECENT_ACK_TTL_SECONDS = 120
 MAX_RUNNER_READINESS_CHECKS = 256
 # The local runner stops a launcher subprocess after 120 seconds. Keep a short
 # reporting margin so a lost runner result becomes INTERRUPTED promptly.
@@ -337,6 +340,13 @@ def _initialize() -> None:
                 acknowledged_utc TEXT,
                 admission_mode TEXT NOT NULL DEFAULT 'automatic'
             );
+            CREATE TABLE IF NOT EXISTS runner_recent_acknowledgments (
+                session_hash TEXT PRIMARY KEY,
+                admission_mode TEXT NOT NULL,
+                runner_version TEXT NOT NULL,
+                acknowledged_utc TEXT NOT NULL,
+                expires_at REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS action_requests (
                 request_hash TEXT PRIMARY KEY,
                 session_hash TEXT NOT NULL,
@@ -502,6 +512,10 @@ def _editor_route_admission(handler):
     return admitted
 
 
+class BackendGracefulStop(Exception):
+    """Exit serve_forever from its own normal polling boundary."""
+
+
 class BoundedHTTPServer(ThreadingHTTPServer):
     """Keep slow or concurrent public requests from creating unbounded threads."""
 
@@ -511,6 +525,7 @@ class BoundedHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         self._worker_slots = threading.BoundedSemaphore(self.max_workers)
+        self.termination_requested = lambda: False
         self._editor_slots = threading.BoundedSemaphore(EDITOR_ROUTE_SLOTS)
         self._editor_bootstrap_slots = threading.BoundedSemaphore(EDITOR_BOOTSTRAP_ROUTE_SLOTS)
         self._editor_profile_lock = threading.Lock()
@@ -533,6 +548,12 @@ class BoundedHTTPServer(ThreadingHTTPServer):
                 return False
             self._editor_profile_windows[key] = (start, count + 1)
             return True
+
+    def service_actions(self) -> None:
+        # Called by serve_forever between ordinary request dispatches, never
+        # by the signal handler. BaseServer.shutdown() would deadlock here.
+        if self.termination_requested():
+            raise BackendGracefulStop()
 
     def process_request(self, request, client_address) -> None:
         if not self._worker_slots.acquire(blocking=False):
@@ -947,16 +968,44 @@ class ApiHandler(BaseHTTPRequestHandler):
         with _connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             now = time.time()
+            acknowledged = _utc_now()
+            capability_hash = self._action_hash(authorization[7:])
             updated = connection.execute(
                 "UPDATE runner_readiness_checks SET runner_version = ?, acknowledged_utc = ? "
                 "WHERE capability_hash = ? AND expires_at > ? AND acknowledged_utc IS NULL AND admission_mode = ? "
                 "AND session_hash IN (SELECT session_hash FROM action_sessions WHERE expires_at > ?)",
-                (payload["runnerVersion"], _utc_now(), self._action_hash(authorization[7:]), now, admission, now),
+                (payload["runnerVersion"], acknowledged, capability_hash, now, admission, now),
             )
             if updated.rowcount != 1:
                 connection.rollback()
                 self._error(404, "readiness_not_found", "Runner connection check was not accepted.")
                 return
+            # Separate observational receipt: never extends a nonce, stores
+            # a capability/check identifier, or grants action authority.
+            connection.execute("DELETE FROM runner_recent_acknowledgments "
+                               "WHERE expires_at <= ? OR admission_mode != ? "
+                               "OR session_hash NOT IN (SELECT session_hash FROM action_sessions WHERE expires_at > ?)",
+                               (now, admission, now))
+            version = payload["runnerVersion"]
+            if all(self._runner_version_is_current(version, minimum_runner_version(action)) for action in ACTION_PROFILES):
+                session = connection.execute(
+                    "SELECT checks.session_hash, sessions.expires_at FROM runner_readiness_checks checks "
+                    "JOIN action_sessions sessions USING (session_hash) WHERE checks.capability_hash = ?",
+                    (capability_hash,),
+                ).fetchone()
+                if session is not None:
+                    exists = connection.execute("SELECT 1 FROM runner_recent_acknowledgments WHERE session_hash = ?",
+                                                (session["session_hash"],)).fetchone()
+                    count = connection.execute("SELECT COUNT(*) FROM runner_recent_acknowledgments").fetchone()[0]
+                    if exists or count < MAX_RUNNER_READINESS_CHECKS:
+                        connection.execute(
+                            "INSERT INTO runner_recent_acknowledgments (session_hash, admission_mode, runner_version, acknowledged_utc, expires_at)"
+                            " VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_hash) DO UPDATE SET "
+                            "admission_mode=excluded.admission_mode, runner_version=excluded.runner_version, "
+                            "acknowledged_utc=excluded.acknowledged_utc, expires_at=excluded.expires_at",
+                            (session["session_hash"], admission, version, acknowledged,
+                             min(now + RUNNER_RECENT_ACK_TTL_SECONDS, float(session["expires_at"]))),
+                        )
             connection.commit()
         self._send_bytes(204, b"", "application/octet-stream", cache_control="no-store")
 
@@ -992,6 +1041,38 @@ class ApiHandler(BaseHTTPRequestHandler):
                    all(self._runner_version_is_current(version, minimum_runner_version(action)) for action in ACTION_PROFILES))
         self._send_json(200, {"checkId": check_id, "state": "CONNECTED" if current else "UPDATE_REQUIRED",
                               "runnerVersion": version, "acknowledgedUtc": row["acknowledged_utc"]}, cache_control="no-store")
+
+    def _get_runner_recent_acknowledgment(self) -> None:
+        if not self._check_action_origin():
+            return
+        admission = self._runner_readiness_admission()
+        if admission is None:
+            return
+        browser = self._action_browser_session(require_csrf=False)
+        if browser is None:
+            return
+        session_hash, _ = browser
+        with _connect() as connection:
+            now = time.time()
+            row = connection.execute(
+                "SELECT recent.runner_version, recent.acknowledged_utc, "
+                "MIN(recent.expires_at, sessions.expires_at) AS expires_at "
+                "FROM runner_recent_acknowledgments recent JOIN action_sessions sessions USING (session_hash) "
+                "WHERE recent.session_hash = ? AND recent.admission_mode = ? "
+                "AND recent.expires_at > ? AND sessions.expires_at > ?",
+                (session_hash, admission, now, now),
+            ).fetchone()
+        version = row["runner_version"] if row else None
+        if (row is None or version != admission.split(":", 1)[1] or
+            not all(self._runner_version_is_current(version, minimum_runner_version(action)) for action in ACTION_PROFILES)):
+            self._error(404, "recent_readiness_not_found", "No recent Runner acknowledgment.")
+            return
+        seconds = max(0, min(RUNNER_RECENT_ACK_TTL_SECONDS, int(float(row["expires_at"]) - time.time())))
+        if seconds == 0:
+            self._error(404, "recent_readiness_not_found", "No recent Runner acknowledgment.")
+            return
+        self._send_json(200, {"state": "RECENT", "runnerVersion": version,
+                              "acknowledgedUtc": row["acknowledged_utc"], "expiresInSeconds": seconds}, cache_control="no-store")
 
     def _create_action_request(self) -> None:
         if not self._check_action_origin():
@@ -2409,6 +2490,9 @@ class ApiHandler(BaseHTTPRequestHandler):
         if parsed.path == "/v1/actions/readiness/status" and not parsed.query:
             self._get_runner_readiness()
             return
+        if parsed.path == "/v1/actions/readiness/recent" and not parsed.query:
+            self._get_runner_recent_acknowledgment()
+            return
         if parts == ["v1", "actions", "session"]:
             self._get_action_session()
             return
@@ -3428,35 +3512,53 @@ def main() -> None:
         raise SystemExit("CAFELAUNCHER_PORT must be an integer.") from error
     if not 1 <= port <= 65535:
         raise SystemExit("CAFELAUNCHER_PORT must be between 1 and 65535.")
-    httpd = BoundedHTTPServer((host, port), ApiHandler)
-    print(f"CafeLauncher Backend {APP_VERSION} listening on http://{host}:{port}")
-    print(f"SQLite data: {_db_path()}")
+    terminate = False
+    def request_termination(_signum, _frame):
+        # The signal callback only records intent. In particular, do not
+        # interrupt bind/lstat/ACL admission between creating the node and
+        # recording its exact owned inode, or run shutdown() in this thread.
+        nonlocal terminate
+        terminate = True
+
+    previous_sigterm = signal.signal(signal.SIGTERM, request_termination)
+    httpd = None
     admin_socket = None
     admin_thread = None
-    if os.environ.get("CAFELAUNCHER_EDITOR_ENABLED") == "1" and os.environ.get("CAFELAUNCHER_EDITOR_AUTH_MODE") == "profile-password-v1":
-        try:
-            if os.environ.get("CAFELAUNCHER_EDITOR_ADMIN_ENABLED") != "1":
-                raise ValueError("Private admin bridge not enabled")
-            admin_socket = ProfileAdminSocket(Path("/run/cafelauncher-profile-admin/admin.sock"),
-                                              int(os.environ["CAFELAUNCHER_EDITOR_ADMIN_UID"]),
-                                              int(os.environ["CAFELAUNCHER_EDITOR_ADMIN_GID"]))
-            admin_thread = threading.Thread(target=admin_socket.serve, daemon=True)
-            admin_thread.start()
-        except (OSError, ValueError, KeyError):
-            # Keep the working backend/Runner available; fail the new editor
-            # closed for this process rather than exposing it without admin.
-            os.environ["CAFELAUNCHER_EDITOR_ENABLED"] = "0"
-            print("Profile editor disabled: verified private admin socket unavailable.")
     try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
+        httpd = BoundedHTTPServer((host, port), ApiHandler)
+        httpd.termination_requested = lambda: terminate
+        print(f"CafeLauncher Backend {APP_VERSION} listening on http://{host}:{port}")
+        print(f"SQLite data: {_db_path()}")
+        if not terminate and os.environ.get("CAFELAUNCHER_EDITOR_ENABLED") == "1" and os.environ.get("CAFELAUNCHER_EDITOR_AUTH_MODE") == "profile-password-v1":
+            try:
+                if os.environ.get("CAFELAUNCHER_EDITOR_ADMIN_ENABLED") != "1":
+                    raise ValueError("Private admin bridge not enabled")
+                admin_socket = ProfileAdminSocket(PROFILE_ADMIN_SOCKET_PATH,
+                                                  int(os.environ["CAFELAUNCHER_EDITOR_ADMIN_UID"]),
+                                                  int(os.environ["CAFELAUNCHER_EDITOR_ADMIN_GID"]))
+                admin_thread = threading.Thread(target=admin_socket.serve, daemon=True)
+                admin_thread.start()
+            except (OSError, ValueError, KeyError):
+                # Keep the working backend/Runner available; fail the new editor
+                # closed for this process rather than exposing it without admin.
+                os.environ["CAFELAUNCHER_EDITOR_ENABLED"] = "0"
+                print("Profile editor disabled: verified private admin socket unavailable.")
+        if not terminate:
+            httpd.serve_forever()
+    except (KeyboardInterrupt, BackendGracefulStop):
         print("Stopping CafeLauncher Backend.")
     finally:
-        httpd.server_close()
-        if admin_socket is not None:
-            admin_socket.close()
-        if admin_thread is not None:
-            admin_thread.join(timeout=4)
+        try:
+            if httpd is not None:
+                httpd.server_close()
+        finally:
+            try:
+                if admin_socket is not None:
+                    admin_socket.close()
+                if admin_thread is not None and admin_thread.ident is not None:
+                    admin_thread.join(timeout=4)
+            finally:
+                signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 if __name__ == "__main__":

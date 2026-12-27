@@ -7,12 +7,15 @@ import unittest
 from datetime import datetime, timezone, timedelta
 import os
 import socket
+import stat
+import struct
+from types import SimpleNamespace
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 from http.server import HTTPServer
 from urllib.parse import urlencode, parse_qs as std_parse_qs
-from dashboard import Handler, ProfileAdmin, profile_admin_json, profile_admin_digest, PROFILE_ADMIN_GRAPHICS_ENUMS
+from dashboard import Handler, ProfileAdmin, ProfileAdminFailure, profile_admin_json, profile_admin_digest, PROFILE_ADMIN_GRAPHICS_ENUMS, PROFILE_ADMIN_DIAGNOSTICS
 from validation import normalize_profile, normalize_graphics
 
 ORIGIN = "https://owner.test.ts.net:9443"
@@ -70,6 +73,7 @@ class PrivateProfileAdminTests(unittest.TestCase):
         try:
             conn.request(method,path,body=urlencode(body) if body is not None else None,headers=headers)
             response=conn.getresponse()
+            self.last_diagnostic=response.getheader("X-Cafe-Profile-Admin-Diagnostic")
             return response.status,response.read().decode(),response.getheader("Cache-Control")
         finally:
             conn.close()
@@ -84,6 +88,46 @@ class PrivateProfileAdminTests(unittest.TestCase):
         self.server.verify_starter_serve=lambda *_:False
         self.assertEqual(self.request()[0],403)
         self.assertEqual(self.calls,[])
+
+    def test_owner_only_closed_diagnostic_header_and_generic_body(self):
+        marker = "SENTINEL-CREDENTIAL-private-path-owner-header"
+        for code in ("endpoint-stat","socket-connect","peer-mismatch","socket-send","socket-read",
+                     "response-timeout","response-framing","response-json","response-validation"):
+            with patch.object(self.admin, "call", side_effect=ProfileAdminFailure(code)):
+                status, body, cache = self.request()
+                self.assertEqual((status, body, cache), (503, "Profile administration unavailable. Reload later.", "no-store"))
+                self.assertEqual(self.last_diagnostic, code)
+                self.assertNotIn(marker, body)
+        with patch.object(self.admin, "call", side_effect=OSError(marker)):
+            self.assertEqual(self.request()[0], 503)
+            self.assertEqual(self.last_diagnostic, "rpc-unavailable")
+            self.assertNotIn(marker, self.request()[1])
+        for response, code in (({"ok":True,"data":{"profiles":[{"name":marker}]}}, "profile-list"),
+                               ({"ok":True,"data":{"unexpected":marker}}, "response-validation"),
+                               ({"ok":False,"error":"unavailable"}, "backend-rejected"),
+                               ({"ok":False,"error":marker}, "response-envelope")):
+            with patch.object(self.admin, "call", return_value=response):
+                status, body, _ = self.request()
+                self.assertEqual(status, 503)
+                self.assertEqual(self.last_diagnostic, code)
+                self.assertNotIn(marker, body)
+        self.assertEqual(self.request(path="/admin/profiles?invalid=1")[0], 503)
+        self.assertEqual(self.last_diagnostic, "query")
+        with patch("dashboard.render_profile_admin", side_effect=ValueError(marker)):
+            self.assertEqual(self.request()[0], 503)
+            self.assertEqual(self.last_diagnostic, "render")
+        # No closed diagnostic is exposed without all existing admission checks.
+        with patch.object(self.admin, "call", side_effect=ProfileAdminFailure("peer-mismatch")):
+            for overrides in ({"Tailscale-User-Login":"other@test"},{"Host":"public.test.ts.net:10000"},
+                              {"Sec-Fetch-Site":"cross-site"}):
+                self.assertEqual(self.request(overrides=overrides)[0], 403)
+                self.assertIsNone(self.last_diagnostic)
+            self.server.verify_starter_serve=lambda *_:False
+            self.assertEqual(self.request()[0],403)
+            self.assertIsNone(self.last_diagnostic)
+            self.server.profile_admin=None
+            self.assertEqual(self.request()[0],404)
+            self.assertIsNone(self.last_diagnostic)
 
     def test_profile_list_edit_save_preserves_original_cfg_and_cas(self):
         status, body, cache=self.request()
@@ -215,6 +259,40 @@ class PrivateProfileAdminTests(unittest.TestCase):
     def test_duplicate_json_rejected(self):
         with self.assertRaises(ValueError): profile_admin_json('{"x":1,"x":2}')
         with self.assertRaises(ValueError): profile_admin_json('{"x":NaN}')
+
+class PrivateSocketDiagnosticTests(unittest.TestCase):
+    def test_socket_stages_closed_categories(self):
+        root=SimpleNamespace(st_mode=stat.S_IFDIR|0o750,st_uid=1001)
+        node=SimpleNamespace(st_mode=stat.S_IFSOCK|0o660,st_uid=1001)
+        marker="SENTINEL-CREDENTIAL-private-path-raw-exception"
+        def probe(*, stats=(root,node), socket_error=None, method=None, error=None,
+                  peer_uid=1001, chunks=(b'{"ok":true,"data":{"profiles":[]}}\n',b''), expected):
+            sock=MagicMock();sock.__enter__.return_value=sock
+            sock.getsockopt.return_value=struct.pack("3i",123,peer_uid,1001)
+            sock.recv.side_effect=chunks
+            if method:
+                getattr(sock,method).side_effect=error
+            with patch("dashboard.os.stat", side_effect=stats), patch("dashboard.socket.socket",return_value=sock,side_effect=socket_error):
+                with self.assertRaises(ProfileAdminFailure) as raised:
+                    ProfileAdmin(PUBLIC,1001).request("list")
+            self.assertEqual(raised.exception.category,expected)
+            self.assertIn(expected,PROFILE_ADMIN_DIAGNOSTICS)
+            self.assertNotIn(marker,str(raised.exception))
+            return sock
+        probe(stats=PermissionError(marker),expected="endpoint-stat")
+        probe(stats=(root,SimpleNamespace(st_mode=stat.S_IFSOCK|0o666,st_uid=1001)),expected="endpoint-permissions")
+        probe(socket_error=OSError(marker),expected="socket-open")
+        probe(method="connect",error=ConnectionRefusedError(marker),expected="socket-connect")
+        probe(method="getsockopt",error=OSError(marker),expected="peer-credentials")
+        sock=probe(peer_uid=1002,expected="peer-mismatch")
+        sock.sendall.assert_not_called()
+        probe(method="sendall",error=BrokenPipeError(marker),expected="socket-send")
+        probe(method="recv",error=OSError(marker),expected="socket-read")
+        probe(method="recv",error=TimeoutError(marker),expected="response-timeout")
+        probe(chunks=(b'{}',b''),expected="response-framing")
+        probe(chunks=(b'{"x":1,"x":2}\n',b''),expected="response-json")
+        self.assertEqual(ProfileAdminFailure(marker).category,"unknown")
+
 
 class PrivateSocketTests(unittest.TestCase):
     @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and os.getuid() > 0, "Linux non-root peer fixture")

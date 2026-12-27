@@ -199,3 +199,13 @@ Aggregate read-only retention monitor reports counts/age and DB growth; no
 automatic accepted audit/history/save receipt deletion is introduced. Owner
 retention policy and real ingress resource/flood checks remain prerequisites
 for enabling the editor, rather than weakening private auth or public actions.
+
+### Private editor admin socket shutdown (source review)
+
+The system service uses ordinary SIGTERM; a default Python SIGTERM previously
+terminated before `finally`, leaving an owned admin socket node that blocked
+a later strict startup. SIGTERM now records intent, exits at the normal HTTP
+serving poll boundary, and closes/removes only the process-owned admitted
+socket inode. Startup remains fail-closed on any preexisting socket and does
+not infer ownership from UID/GID alone. Abrupt termination or existing stale
+node requires independently verified operator recovery, not blind deletion.

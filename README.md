@@ -99,6 +99,12 @@ generation, deletes the profile's old sessions. Concurrent reset attempts
 cannot both commit. No automatic login, delivery, replay or real credential
 provisioning is implied. A lost response requires checking the new login or
 asking the private administrator for a deliberate new grant.
+Ordinary service SIGTERM requests leave the HTTP serving loop at its normal
+poll boundary and remove only the socket inode admitted/created by that
+process. Startup still refuses any preexisting node, including one with the
+expected UID/GID; an unclean SIGKILL or old release can leave a stale node
+requiring separate operator-proven no-listener/inode-specific recovery.
+No automatic stale or foreign socket deletion is introduced.
 
 Editor ingress hardening (review-only): after parsed HTTP headers, at most
 four editor routes may execute concurrently; at most two of those slots are

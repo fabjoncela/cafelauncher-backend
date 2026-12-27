@@ -3,6 +3,9 @@ Run as root ONLY on a disposable hosted CI runner; no installed service or
 system account is created. Fixed fixture numeric IDs used only by fork children.
 """
 import importlib.util
+import http.client
+import shutil
+import subprocess
 import json
 import sys
 import os
@@ -17,6 +20,54 @@ import unittest
 
 import server
 from test_backend import profile_payload, graphics_payload
+
+
+def _disposable_port():
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1",0))
+        return probe.getsockname()[1]
+
+
+def _backend_environment(data, port):
+    return {"PATH":"/usr/bin:/bin","LANG":"C","CAFELAUNCHER_DATA_DIR":str(data),
+            "CAFELAUNCHER_PORT":str(port),"CAFELAUNCHER_BIND":"127.0.0.1",
+            "CAFELAUNCHER_SYNC_TOKEN":"fixture-sync-"+"s"*40,
+            "CAFELAUNCHER_PUBLISH_TOKEN":"fixture-publish-"+"p"*40}
+
+
+def _http_status(port,path):
+    connection=http.client.HTTPConnection("127.0.0.1",port,timeout=.5)
+    try:
+        connection.request("GET",path,headers={"Host":"fixture.invalid"})
+        response=connection.getresponse();response.read();return response.status
+    finally:
+        connection.close()
+
+
+def _wait_health(process, port):
+    deadline=time.monotonic()+8
+    while time.monotonic()<deadline:
+        if process.poll() is not None:
+            raise AssertionError("disposable backend exited before health")
+        try:
+            if _http_status(port,"/v1/health")==200:return
+        except (OSError,http.client.HTTPException):pass
+        time.sleep(.05)
+    raise AssertionError("disposable backend health timeout")
+
+
+class BackendSigtermReview(unittest.TestCase):
+    def test_plain_backend_subprocess_sigterm(self):
+        with tempfile.TemporaryDirectory(prefix="cafe-backend-term-") as root:
+            port=_disposable_port()
+            process=subprocess.Popen([sys.executable,"-B",str(Path(server.__file__).resolve())],
+                env=_backend_environment(root,port),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            try:
+                _wait_health(process,port)
+                process.terminate()
+                self.assertEqual(process.wait(timeout=6),0)
+            finally:
+                if process.poll() is None:process.kill();process.wait(timeout=3)
 
 
 @unittest.skipUnless(hasattr(os,"geteuid") and os.geteuid()==0 and hasattr(socket,"SO_PEERCRED"),
@@ -153,6 +204,65 @@ class ProfileAdminSocketReview(unittest.TestCase):
                 os.close(read_fd)
                 os.kill(pid,signal.SIGTERM)
                 os.waitpid(pid,0)
+
+    def test_main_sigterm_owned_socket_cleanup_restart_and_existing_socket_refusal(self):
+        with tempfile.TemporaryDirectory(prefix="cafe-main-term-") as root:
+            directory=Path(root);os.chmod(directory,0o755)
+            data=directory/"data";data.mkdir();os.chown(data,self.backend_uid,self.group);os.chmod(data,0o700)
+            runtime=directory/"runtime";runtime.mkdir();os.chown(runtime,self.backend_uid,self.group);os.chmod(runtime,0o750)
+            source=directory/"source";source.mkdir();os.chmod(source,0o755)
+            for filename in ("server.py","validation.py","error_reports.py"):
+                shutil.copyfile(Path(server.__file__).resolve().parent/filename,source/filename)
+                os.chmod(source/filename,0o644)
+            (source/"web").mkdir();os.chmod(source/"web",0o755)
+            shutil.copyfile(Path(server.__file__).resolve().parent/"web"/"editor.html",source/"web"/"editor.html")
+            os.chmod(source/"web"/"editor.html",0o644)
+            path=runtime/"admin.sock"
+            def launch():
+                port=_disposable_port()
+                env=_backend_environment(data,port)
+                env.update({"CAFELAUNCHER_EDITOR_ENABLED":"1","CAFELAUNCHER_EDITOR_AUTH_MODE":"profile-password-v1",
+                    "CAFELAUNCHER_EDITOR_ORIGIN":"https://fixture.invalid","CAFELAUNCHER_EDITOR_ADMIN_ENABLED":"1",
+                    "CAFELAUNCHER_EDITOR_ADMIN_UID":str(self.admin_uid),"CAFELAUNCHER_EDITOR_ADMIN_GID":str(self.group)})
+                # The subprocess uses the exact main() and socket class. Only
+                # its disposable fixture path is replaced in memory; production
+                # startup has no alternate path/config override.
+                code="import sys; from pathlib import Path; import server; server.PROFILE_ADMIN_SOCKET_PATH=Path(sys.argv[1]); server.main()"
+                process=subprocess.Popen([sys.executable,"-B","-c",code,str(path)],cwd=source,env=env,
+                    user=self.backend_uid,group=self.group,extra_groups=[self.group],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                try:
+                    _wait_health(process,port)
+                    return process,port
+                except BaseException:
+                    if process.poll() is None:process.kill();process.wait(timeout=3)
+                    raise
+            # Actual service-shaped nonroot process with the owned node removed
+            # on ordinary SIGTERM; prove restart recreates the bridge without
+            # deleting anything from an earlier process at startup.
+            for _ in range(2):
+                process,port=launch()
+                try:
+                    self.assertEqual(_http_status(port,"/editor"),200)
+                    self.assertTrue(self.client(self.admin_uid,self.group,path,b'{"op":"list"}\n')["ok"])
+                    self.assertEqual(path.stat().st_uid,self.backend_uid)
+                    process.terminate();self.assertEqual(process.wait(timeout=7),0)
+                    self.assertFalse(path.exists())
+                finally:
+                    if process.poll() is None:process.kill();process.wait(timeout=3)
+            # A stale/foreign node, even one bearing expected UID/GID, is not
+            # owned by this process. Never silently remove it on startup/exit.
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as other:
+                other.bind(str(path));os.chown(path,self.backend_uid,self.group);os.chmod(path,0o660)
+                inode=path.lstat().st_ino
+                process,port=launch()
+                try:
+                    self.assertEqual(_http_status(port,"/editor"),404)
+                    self.assertEqual(path.lstat().st_ino,inode)
+                    process.terminate();self.assertEqual(process.wait(timeout=7),0)
+                    self.assertEqual(path.lstat().st_ino,inode)
+                finally:
+                    if process.poll() is None:process.kill();process.wait(timeout=3)
+
 
 if __name__=="__main__":
     unittest.main()
