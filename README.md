@@ -57,8 +57,11 @@ or digest returns 409 without writing. A request ID is one-use per editor
 session; replay returns the exact committed receipt and never appends again.
 CFG is preserved as opaque validated text, and the browser receives no FACEIT
 or other login credentials, sync token, publish token, Steam account ID, local
-path, or arbitrary command input. History restore only stages a draft. Apply
-buttons create the existing explicit Web Runner action tickets; they do not
+path, or arbitrary command input. Profile and graphics-only history restore
+only stages local drafts. Apply buttons create the existing explicit Web Runner
+action tickets only when the configured private editor and Runner origins are
+identical; otherwise they remain disabled and no remote action is attempted.
+They do not
 perform a remote apply or duplicate Windows graphics logic.
 
 Do not enable this route on the public service. It requires a separately

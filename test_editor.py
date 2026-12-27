@@ -78,7 +78,8 @@ class PrivateEditorTests(unittest.TestCase):
             headers=self.editor_headers(), body=b"{}",
         )
         self.assertEqual(status, 200, body)
-        return headers["Set-Cookie"].split(";", 1)[0], json.loads(body)["csrfToken"]
+        self.auth_result = json.loads(body)
+        return headers["Set-Cookie"].split(";", 1)[0], self.auth_result["csrfToken"]
 
     def current(self, cookie):
         status, _, body = self.request("/v1/editor/profiles/FabMode", headers=self.editor_headers(cookie))
@@ -102,9 +103,11 @@ class PrivateEditorTests(unittest.TestCase):
             self.assertEqual(self.request("/v1/editor", headers=self.editor_headers())[0], 404)
             self.assertEqual(self.request("/v1/editor/session", method="POST", token=self.owner_token, headers=self.editor_headers(), body=b"{}")[0], 404)
         self.assertEqual(self.request("/v1/editor/session", method="POST", token="sync-token-" + "s" * 40, headers=self.editor_headers(), body=b"{}")[0], 401)
+        self.assertEqual(self.request("/v1/editor/profiles/FabMode", headers={**self.editor_headers(), "Cookie": "CafeLauncherActionSession=not-an-editor-session"})[0], 401)
 
     def test_owner_session_origin_csrf_cas_history_and_idempotent_receipt(self):
         cookie, csrf = self.authenticate()
+        self.assertFalse(self.auth_result["runnerActionsAvailable"])
         current = self.current(cookie)
         self.assertEqual(len(current["baseDigest"]), 64)
         payload = self.save_payload(current)
@@ -123,6 +126,9 @@ class PrivateEditorTests(unittest.TestCase):
         status, _, history = self.request("/v1/editor/profiles/FabMode/history", headers=self.editor_headers(cookie))
         self.assertEqual(status, 200)
         self.assertEqual([row["revision"] for row in json.loads(history)["revisions"]], [2, 1])
+        status, _, graphics_history = self.request("/v1/editor/profiles/FabMode/graphics-history?limit=3", headers=self.editor_headers(cookie))
+        self.assertEqual(status, 200)
+        self.assertEqual([row["revision"] for row in json.loads(graphics_history)["revisions"]], [2, 1])
         self.assertEqual(self.request("/v1/editor/profiles/FabMode/save", method="PUT", headers=self.editor_headers(cookie, "x" * 43), body=json.dumps(payload).encode())[0], 403)
         self.assertEqual(self.request("/v1/editor/profiles/FabMode/save", method="PUT", headers={**headers, "Origin": "https://attacker.example"}, body=json.dumps(payload).encode())[0], 403)
 

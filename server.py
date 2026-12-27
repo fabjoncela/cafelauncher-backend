@@ -1565,7 +1565,12 @@ class ApiHandler(BaseHTTPRequestHandler):
             )
         self._send_json(
             200,
-            {"csrfToken": csrf_value, "expiresInSeconds": EDITOR_SESSION_TTL_SECONDS, "schema": viewer_schema()},
+            {
+                "csrfToken": csrf_value,
+                "expiresInSeconds": EDITOR_SESSION_TTL_SECONDS,
+                "schema": viewer_schema(),
+                "runnerActionsAvailable": self._action_origin() == self._editor_origin(),
+            },
             headers={
                 "Set-Cookie": f"{EDITOR_SESSION_COOKIE}={session_value}; Path=/v1/editor; Max-Age={EDITOR_SESSION_TTL_SECONDS}; Secure; HttpOnly; SameSite=Strict",
                 "Vary": "Origin",
@@ -1750,6 +1755,40 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._error(404, "revision_not_found", "Profile revision was not found.")
                 return
             self._send_json(200, {"profile": json.loads(row["profile_json"]), "graphics": json.loads(row["graphics_json"]), "cfg": row["cfg_text"], "revision": row["revision"], "createdUtc": row["created_utc"]}, cache_control="no-store")
+            return
+        if len(parts) == 5 and parts[:2] == ["v1", "editor"] and parts[2] == "profiles" and parts[4] == "graphics-history":
+            if self._editor_session(require_csrf=False) is None:
+                return
+            profile_name = parts[3]
+            if not PROFILE_NAME.fullmatch(profile_name):
+                self._error(400, "invalid_profile_name", "Profile name is invalid.")
+                return
+            query = parse_qs(parsed.query)
+            try:
+                limit = int(query.get("limit", ["3"])[0])
+            except ValueError:
+                self._error(400, "invalid_limit", "History limit must be an integer.")
+                return
+            limit = max(1, min(limit, 20))
+            with _connect() as connection:
+                rows = connection.execute(
+                    "WITH graphics_changes AS ("
+                    " SELECT revision, created_utc, graphics_json, "
+                    " LAG(graphics_json) OVER (PARTITION BY profile_name ORDER BY revision) AS previous_graphics "
+                    " FROM profile_revisions WHERE profile_name = ?"
+                    "), ranked_changes AS ("
+                    " SELECT revision, created_utc, graphics_json, "
+                    " ROW_NUMBER() OVER (ORDER BY revision DESC) AS history_rank "
+                    " FROM graphics_changes "
+                    " WHERE previous_graphics IS NULL OR graphics_json != previous_graphics"
+                    ") SELECT revision, created_utc, graphics_json FROM ranked_changes "
+                    "WHERE history_rank <= ? ORDER BY revision DESC",
+                    (profile_name, limit + 1),
+                ).fetchall()
+            self._send_json(200, {"profile": profile_name, "revisions": [
+                {"revision": row["revision"], "createdUtc": row["created_utc"], "graphics": json.loads(row["graphics_json"])}
+                for row in rows
+            ]}, cache_control="no-store")
             return
 
         if parsed.path == "/v1/actions/readiness/status" and not parsed.query:

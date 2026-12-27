@@ -163,9 +163,12 @@ history, renders typed profile and CS2 graphics controls, and preserves CFG
 text. Save is an append-only transaction against `profile_revisions`, using
 the existing Python normalizers, exact `expectedRevision` and `baseDigest`
 compare-and-swap, and a bounded idempotent receipt keyed to the editor session
-and request ID. Stale or uncertain saves are not retried automatically.
-History restore stages an unsaved draft. Apply Profile and Apply CS2 Graphics
-only create the existing Web Runner tickets after explicit confirmation; local
+and request ID. Stale saves are rejected; uncertain saves retain the exact
+request for explicit retry or discard. Profile and graphics-only history
+restore stage unsaved drafts. Apply Profile and Apply CS2 Graphics only create
+the existing Web Runner tickets after explicit confirmation when the configured
+private editor and Runner origins are identical; otherwise they stay disabled.
+Local
 Steam/account/path and Windows graphics gates remain authoritative. Credentials,
 sync/publish tokens, local paths, Steam IDs and arbitrary CFG commands are not
 editor inputs. No editor deployment or production authentication enablement is

@@ -15,9 +15,10 @@
     <div class="toolbar"><label>Profile <select id="profile-select"></select></label><button id="reload">Reload</button><span id="revision"></span></div>
     <p id="status" role="status" aria-live="polite">Choose a profile.</p>
     <div id="fields" class="fields"></div>
-    <div class="toolbar"><button id="save">Save new revision</button><button id="discard">Discard edits</button><button id="history">Load history</button></div>
+    <div class="toolbar"><button id="save">Save new revision</button><button id="retry-save" hidden>Retry exact save</button><button id="discard">Discard edits</button><button id="history">Load history</button><button id="graphics-history">Load CS2 graphics history</button></div>
     <div class="toolbar"><button id="apply-profile" disabled>Apply profile on this PC…</button><button id="apply-graphics" disabled>Apply CS2 graphics on this PC…</button></div>
-    <section><h2>History / restore</h2><ul id="history-list"></ul></section>
+    <section><h2>Profile history / restore</h2><ul id="history-list"></ul></section>
+    <section><h2>CS2 graphics history / restore</h2><ul id="graphics-history-list"></ul></section>
   </section>
 </main>
 <script src="/editor/editor.js" defer></script>
