@@ -15,7 +15,7 @@
       <p class="eyebrow">CAFE LAUNCHER · WEB ACTIONS</p>
       <h1>Choose your setup</h1>
       <p class="subhead">Select a profile and run CafeLauncher on this PC.</p>
-      <button id="unlock-button" type="button" class="unlock-recovery-button" hidden>I checked this PC — allow another action</button>
+      <button id="unlock-button" type="button" class="unlock-recovery-button" aria-haspopup="dialog" aria-controls="recovery-dialog" hidden>Review uncertain action</button>
     </div>
     <div class="site-meta" aria-label="CafeLauncher status and version information">
       <a class="status-link" href="/status">Backend status</a>
@@ -171,6 +171,18 @@
       <div class="dialog-actions">
         <button id="confirm-cancel" type="button" class="secondary-button">Cancel</button>
         <button id="confirm-accept" type="button">Continue</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="recovery-dialog" class="confirm-dialog recovery-dialog" aria-labelledby="recovery-title" aria-describedby="recovery-description">
+    <div>
+      <p class="eyebrow">ACTION RESULT UNCERTAIN</p>
+      <h2 id="recovery-title">Action interrupted — check this PC.</h2>
+      <p id="recovery-description">Some changes may already have happened. Check this PC and finish any remaining Windows prompts before running another action. CafeLauncher will not replay that action.</p>
+      <p class="recovery-note">Closing this message keeps the action buttons blocked.</p>
+      <div class="dialog-actions recovery-dialog-actions">
+        <button id="recovery-dismiss" type="button" class="secondary-button" autofocus>Keep actions blocked</button>
+        <button id="recovery-acknowledge" type="button">I checked this PC — allow another action</button>
       </div>
     </div>
   </dialog>

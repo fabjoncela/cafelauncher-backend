@@ -22,6 +22,9 @@ const resultPanel = document.querySelector("#result-panel");
 const protocolFallback = document.querySelector("#protocol-fallback");
 const protocolLink = document.querySelector("#protocol-link");
 const unlockButton = document.querySelector("#unlock-button");
+const recoveryDialog = document.querySelector("#recovery-dialog");
+const recoveryDismiss = document.querySelector("#recovery-dismiss");
+const recoveryAcknowledge = document.querySelector("#recovery-acknowledge");
 const cancelActionButton = document.querySelector("#cancel-action-button");
 const downloadActionLogButton = document.querySelector("#download-action-log-button");
 const updateRunnerLink = document.querySelector("#update-runner-link");
@@ -34,6 +37,7 @@ const terminalStates = new Set(["COMPLETED", "PARTIAL", "SKIPPED", "FAILED", "CA
 let csrfToken = "";
 let runnerReadinessMode = "off";
 let activeRequest = false;
+let recoveryRequired = false;
 let latestActionState = null;
 let displayedProgressEventId = "";
 let displayedProgressStartedAt = 0;
@@ -255,8 +259,41 @@ async function refreshSelectedProfileSummary() {
 }
 
 function setUnlockButtonVisible(visible) {
+  const alreadyRequired = recoveryRequired;
+  recoveryRequired = visible;
   unlockButton.hidden = !visible;
   document.body.classList.toggle("action-recovery-visible", visible);
+  if (visible) {
+    activeRequest = true;
+    setActionsDisabled(true);
+    profileSelect.disabled = true;
+    if (!alreadyRequired) showRecoveryDialog();
+  }
+}
+
+function showRecoveryDialog() {
+  if (!recoveryRequired || recoveryDialog.open) return;
+  try {
+    recoveryDialog.showModal();
+    recoveryDismiss.focus();
+  } catch {
+    // Never unlock on unavailable modal support. Keep the visible review button.
+    unlockButton.focus();
+  }
+}
+
+function acknowledgeRecovery() {
+  if (!recoveryRequired || !recoveryDialog.open) return;
+  // The only place that clears an uncertain pending request. This is local
+  // acknowledgment, not a replay, automatic retry, or a new backend action.
+  setUnlockButtonVisible(false);
+  recoveryDialog.close();
+  clearPendingRequest();
+  activeRequest = false;
+  setActionsDisabled(false);
+  profileSelect.disabled = false;
+  profileSelect.focus();
+  setServiceStatus("You confirmed this PC is ready for another action.", "ready");
 }
 
 function getPendingRequest() {
@@ -1181,14 +1218,13 @@ async function requestActionCancellation() {
 cancelActionButton.addEventListener("click", requestActionCancellation);
 downloadActionLogButton.addEventListener("click", downloadActionLog);
 
-unlockButton.addEventListener("click", () => {
-  clearPendingRequest();
-  activeRequest = false;
-  setUnlockButtonVisible(false);
-  setActionsDisabled(false);
-  profileSelect.disabled = false;
-  setServiceStatus("You confirmed this PC is ready for another action.", "ready");
+unlockButton.addEventListener("click", showRecoveryDialog);
+recoveryDismiss.addEventListener("click", () => recoveryDialog.close());
+recoveryDialog.addEventListener("close", () => {
+  // Escape, dismiss, or any ordinary close is not acknowledgment.
+  if (recoveryRequired) unlockButton.focus();
 });
+recoveryAcknowledge.addEventListener("click", acknowledgeRecovery);
 
 async function startAction(action, profile = null) {
   if (activeRequest || !csrfToken) return;
