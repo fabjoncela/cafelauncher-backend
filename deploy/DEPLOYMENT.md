@@ -88,6 +88,27 @@ sudo journalctl -u cafelauncher-backend.service -n 100 --no-pager
 
 The health endpoint should return JSON with `"status":"ok"`. The service has no public listener; Funnel is the public HTTPS entry point.
 
+### Public Web Runner connection check rollout
+
+Keep `CAFELAUNCHER_RUNNER_READINESS_ENABLED=0` and
+`CAFELAUNCHER_RUNNER_READINESS_EXPLICIT_ENABLED=0` for an ordinary source
+deploy. The page can then only show fresh authenticated recent action contact;
+it cannot silently detect a first installation. Do not interpret Unknown as
+Not installed. The browser never opens a protocol on page load.
+
+After owner-approved disposable installed-Runner and real-browser acceptance,
+the smallest staging step is the existing explicit route only:
+`CAFELAUNCHER_RUNNER_READINESS_EXPLICIT_ENABLED=1`,
+`CAFELAUNCHER_RUNNER_READINESS_ENABLED=0`, and the exact independently
+accepted published Runner version in
+`CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION`. Changing the current
+explicit 0.7.16 coordinate to 0.7.17 requires separate approval. Confirm the
+session advertises `explicit`, the deliberate Check connection produces one
+fresh ACK, wrong-version/replay/cross-session ACKs fail, and page refresh/new
+tab do not auto-open an external app. A failed or timed-out check stays Unknown.
+Roll back by setting the explicit flag to 0; do not switch on the automatic
+flag as part of this stage. Both flags set together fail closed.
+
 ## 6. Start and verify the mirror worker
 
 Start the mirror only after the API database has been seeded and the GitHub environment file is in place:

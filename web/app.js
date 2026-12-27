@@ -597,7 +597,6 @@ function updateReadinessFromPcCheck(state) {
 const RUNNER_SETUP_FRESH_MS = 120000;
 let runnerSetupFreshUntil = 0;
 let runnerSetupEvidenceGeneration = 0;
-let knownRunnerCheckUntil = 0;
 function renderRunnerSetup(kind, message) {
   const card = document.querySelector("#runner-setup-card");
   const status = document.querySelector("#runner-status");
@@ -621,7 +620,6 @@ function renderRunnerSetup(kind, message) {
 }
 function clearRunnerSetupEvidence(message = "Runner connection not confirmed.") {
   ++runnerSetupEvidenceGeneration;
-  knownRunnerCheckUntil = 0;
   runnerSetupFreshUntil = 0;
   renderRunnerSetup("unknown", message);
   if (document.querySelector("#readiness-runner")) setReadiness("readiness-runner", "Connection not confirmed");
@@ -630,7 +628,6 @@ function clearRunnerSetupEvidence(message = "Runner connection not confirmed.") 
 }
 function updateRunnerSetupFromResponse(state, requestId, serverDate, observedAt = performance.now()) {
   ++runnerSetupEvidenceGeneration;
-  knownRunnerCheckUntil = 0;
   const version = state?.runnerVersion;
   const events = Array.isArray(state?.events) ? state.events : [];
   const lastEvent = events[events.length - 1];
@@ -705,7 +702,6 @@ async function initialize() {
     }));
     csrfToken = session.csrfToken;
     runnerReadinessMode = ["explicit", "automatic"].includes(session.runnerReadinessMode) ? session.runnerReadinessMode : "off";
-    if (runnerReadinessMode !== "automatic") forgetCheckProtocol();
     startupStep = 'load-profiles';
     const schema = await readJson(await fetch("/v1/viewer-schema", { cache: "no-store" }));
     profileSelect.replaceChildren();
@@ -786,64 +782,21 @@ async function checkRecentRunnerOnPageOpen() {
     }
     updateRunnerSetupFromResponse(state, entry.requestId, response.headers.get("Date"), observedAt);
     updateReadinessFromRunner(state);
-    if (runnerReadinessMode === "automatic" && state.runnerReadinessProtocolSupported === true &&
-        document.querySelector("#runner-setup-card").dataset.state === "ready" &&
-        runnerSetupFreshUntil > performance.now()) {
-      knownRunnerCheckUntil = runnerSetupFreshUntil;
-      return true;
-    }
   } catch {
     if (current()) clearRunnerSetupEvidence();
   } finally {
     clearTimeout(deadline);
   }
 }
-function requestRunnerWarmupOnPageOpen() {
-  if (!isWindowsRunnerBrowser() || activeRequest || getPendingRequest()) return false;
-  const storageKey = "cafelauncher-runner-warmup-at";
-  const now = Date.now();
-  try {
-    const previous = Number(localStorage.getItem(storageKey));
-    if (Number.isFinite(previous) && now - previous >= 0 && now - previous < 4 * 60 * 60 * 1000) return false;
-    localStorage.setItem(storageKey, String(now));
-  } catch {
-    try {
-      if (sessionStorage.getItem(storageKey)) return false;
-      sessionStorage.setItem(storageKey, "1");
-    } catch { /* A tab can still try the protocol once when browser storage is disabled. */ }
-  }
-  try {
-    window.location.href = "cafelauncher://v1/warmup";
-    return true;
-  } catch { return false; }
-}
-// This marker only remembers that this tab deliberately received a new
-// check-protocol response. It is NOT connected status. Old or unknown handlers
-// are never automatically opened via the new scheme.
-const recentCheckCapabilityKey = "cafelauncher-readiness-check-v1";
 let readinessCheckInFlight = false;
-function canAutoCheckRunner() {
-  if (runnerReadinessMode !== "automatic") return false;
-  if (knownRunnerCheckUntil > performance.now()) return true;
-  try { return sessionStorage.getItem(recentCheckCapabilityKey) === "1"; }
-  catch { return false; }
-}
-function rememberCheckProtocol() {
-  try { sessionStorage.setItem(recentCheckCapabilityKey,"1"); } catch {}
-}
-function forgetCheckProtocol() {
-  try { sessionStorage.removeItem(recentCheckCapabilityKey); } catch {}
-}
 async function checkRunnerConnection(deliberate = false) {
   if (!isWindowsRunnerBrowser() || activeRequest || getPendingRequest() ||
-      readinessCheckInFlight || !csrfToken || (!deliberate && !canAutoCheckRunner())) return;
+      readinessCheckInFlight || !csrfToken || !deliberate) return;
   if (runnerReadinessMode === "off") {
-    forgetCheckProtocol();
-    if (deliberate) clearRunnerSetupEvidence("Runner connection check unavailable.");
+    clearRunnerSetupEvidence("Runner connection check unavailable.");
     return;
   }
   const explicitOnly = runnerReadinessMode === "explicit";
-  if (explicitOnly && !deliberate) return;
   readinessCheckInFlight = true;
   const generation = ++runnerSetupEvidenceGeneration;
   const current = () => generation === runnerSetupEvidenceGeneration && !activeRequest && !getPendingRequest();
@@ -864,7 +817,6 @@ async function checkRunnerConnection(deliberate = false) {
     if (!challenge || !validId(challenge.checkId) || !validId(challenge.ackCapability) ||
         challenge.checkId === challenge.ackCapability || !Number.isInteger(challenge.expiresInSeconds) ||
         challenge.expiresInSeconds <= 0 || challenge.expiresInSeconds > 20 || controller.signal.aborted || performance.now() >= started + 20000) {
-      forgetCheckProtocol();
       clearRunnerSetupEvidence("Runner connection check unavailable.");
       return;
     }
@@ -883,8 +835,6 @@ async function checkRunnerConnection(deliberate = false) {
         const age = Date.parse(result.headers.get("Date") || "") - Date.parse(state.acknowledgedUtc || "");
         if (typeof version !== "string" || !/^\d{1,9}\.\d{1,9}\.\d{1,9}(?![\s\S])/.test(version) ||
             !Number.isFinite(age) || age < -2000 || age > 20000) break;
-        if (!explicitOnly) rememberCheckProtocol();
-        else forgetCheckProtocol();
         runnerSetupFreshUntil = observedAt + RUNNER_SETUP_FRESH_MS - Math.max(0,age);
         if (state.state === "CONNECTED") {
           renderRunnerSetup("ready", `Runner connected · v${version}`);
@@ -895,9 +845,9 @@ async function checkRunnerConnection(deliberate = false) {
       if (state.state !== "PENDING") break;
       await new Promise(resolve => setTimeout(resolve, 750));
     }
-    if (current()) { forgetCheckProtocol(); clearRunnerSetupEvidence("Runner connection not confirmed."); }
+    if (current()) clearRunnerSetupEvidence("Runner connection not confirmed.");
   } catch {
-    if (current()) { forgetCheckProtocol(); clearRunnerSetupEvidence("Runner connection not confirmed."); }
+    if (current()) clearRunnerSetupEvidence("Runner connection not confirmed.");
   } finally {
     clearTimeout(deadline);
     controller.abort();
@@ -906,23 +856,12 @@ async function checkRunnerConnection(deliberate = false) {
   }
 }
 function scheduleInitialRunnerCheck() {
-  // Give the page an initial paint first; neither status lookup nor the
-  // existing warmup URI is awaited by initialization or profile rendering.
+  // Give the page an initial paint first. A custom protocol launch can show
+  // a browser consent prompt even when the handler is installed. Only a
+  // deliberate click may cross that boundary; a receipt GET is passive.
   const check = () => window.setTimeout(() => {
     if (activeRequest || getPendingRequest()) return;
-    if (runnerReadinessMode === "explicit") {
-      forgetCheckProtocol();
-      clearRunnerSetupEvidence("Select Check Runner connection to verify this PC.");
-      return;
-    }
-    if (canAutoCheckRunner() && isWindowsRunnerBrowser() && csrfToken) void checkRunnerConnection();
-    else {
-      void checkRecentRunnerOnPageOpen().then(known => {
-        if (activeRequest || getPendingRequest()) return;
-        if (known && canAutoCheckRunner() && csrfToken) void checkRunnerConnection();
-        else requestRunnerWarmupOnPageOpen();
-      });
-    }
+    void checkRecentRunnerOnPageOpen();
   }, 0);
   if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(check);
   else check();
