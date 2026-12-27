@@ -332,32 +332,28 @@ it cannot claim, cancel or execute any action. Status uses a fixed path and a
 header, not a raw ID in the URL; it is readable only by the existing browser
 session. Expired, malformed, cross-session and replayed checks fail closed.
 
-The first deliberate check can use the separate scheme, which the old
-cafelauncher action handler never receives. A successful check in the
-current tab enables automatic checks after refresh. A second path can skip the
-initial page button when an already-authenticated action receipt proves fresh
-Runner contact and its exact version matches the separately configured
-`CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION` after a real native release.
-Both settings default off/unset; no guessed version is admitted. No connected
-status or tokens are stored. A brand-new browser with no such evidence cannot
-know whether the external handler exists; required browser/Windows prompts
-cannot be bypassed. An external browser may still ask permission to open
-the app. Unknown or old installations remain unconfirmed and retain the
-existing safe warmup option. Responding is not an independent cryptographic
-attestation of the executable or proof that Steam/CS2 is ready; actions retain
-all existing checks. No raw identifiers, paths, credentials, device details, or
-result logs are added. No new action tickets, execution, or update behavior.
+First load paints the page and shows Checking, then makes at most one
+same-session, no-store GET for a recent authenticated Runner action receipt.
+Only a matching fresh server event with an exact version can show Connected.
+The lookup has a five-second timeout; missing, old, malformed, blocked and
+offline evidence is Connection not confirmed, never proof of Not installed.
+There is no automatic external-protocol launch, including the legacy warmup.
+The deliberate Check connection button uses the separate check-only scheme,
+which the old cafelauncher action handler never receives. Its challenge is
+bound to the exact configured release in both modes; another version cannot
+acknowledge it. Browser/Windows external-app consent cannot be bypassed. A
+browser may ask on first use, and the player decides whether to allow it.
+No connected status, capability or protocol-support hint is stored in browser
+storage. Responding does not attest the executable independently or prove
+Steam/CS2 readiness; actions keep all existing checks. No action ticket or
+update is launched by a connection check.
 
 
-**Optional first-ever automatic check, not implemented or enabled:** after the
-compatible native check-only handler is independently released and accepted,
-the owner could separately choose a single background attempt on an unknown
-Windows browser tab after first paint. That would use only the new separate
-scheme and existing short-lived one-use challenge, never the legacy action
-handler, no automatic retry, and no connected claim unless the fresh
-acknowledgement arrives. A browser may legitimately ask to open an external
-application or report no registered handler; a site cannot suppress or safely
-detect that prompt. Keep the present conservative behavior by default. The
-owner must decide whether first-visit convenience is worth the possibility of
-an external-protocol prompt on an old/uninstalled PC. No browser policy change,
-background service, local network listener, or broader permission is proposed.
+The historical automatic server flag remains separate from the explicit
+staging flag. In this review, it only enables the normal challenge endpoint
+for a deliberate click; it does not cause the browser to launch any protocol
+on page load. With both flags off, the button retries only the passive recent
+receipt lookup. Both flags remain off in production. The explicit flag and
+exact release coordinate can be staged only after disposable installed-Runner
+and real-browser acceptance and owner approval. Do not enable automatic
+readiness or change the explicit 0.7.16 to 0.7.17 version coordinate here.
