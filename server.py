@@ -2413,6 +2413,25 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return
             self._send_bytes(200, body, "text/javascript; charset=utf-8" if parts[1].endswith("js") else "text/css; charset=utf-8", cache_control="no-store", headers={"Referrer-Policy": "no-referrer"})
             return
+        # Optional local-only preview assets. Exact fixed leaf paths and
+        # existing editor static Host/enable gate; no editor/API authority.
+        if len(parts) == 2 and parts[0] == "editor" and parts[1] in {
+            "local-cs2-previews.mjs", "browser_crosshair_preview_review.mjs",
+            "browser_viewmodel_preview_review.mjs",
+        }:
+            if parsed.query or parsed.path != "/editor/" + parts[1]:
+                self._error(404, "not_found", "Preview asset was not found.")
+                return
+            if not self._check_editor_static_host():
+                return
+            try:
+                body = (Path(__file__).resolve().parent / "web" / "editor-local-previews" / parts[1]).read_bytes()
+            except OSError:
+                self._error(503, "editor_unavailable", "The preview tool is unavailable.")
+                return
+            self._send_bytes(200, body, "text/javascript; charset=utf-8", cache_control="no-store",
+                             headers={"Referrer-Policy": "no-referrer"})
+            return
         if parts == ["v1", "editor", "session"] and not parsed.query:
             session = self._editor_session(require_csrf=False, quota="read")
             if session is not None:

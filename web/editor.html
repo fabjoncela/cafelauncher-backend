@@ -13,6 +13,37 @@
     <label>Profile <select id="login-profile"><option>FabMode</option><option>ArliMode</option><option>BrileMode</option><option>ArmlMode</option><option>OliMode</option><option>Provmode</option></select></label>
     <label>Editor password <input id="profile-password" type="password" autocomplete="current-password" maxlength="256"></label><button id="authenticate">Sign in</button>
   </section>
+  <details id="local-cs2-previews" class="card local-previews">
+    <summary><strong>CS2 local previews</strong> <span class="preview-badge">Read-only</span></summary>
+    <p>Try a crosshair share code or viewmodel commands here. No sign-in needed for previews. Your text stays on this page; nothing is saved, applied or sent to Cafe.</p>
+    <p id="local-previews-ready" role="status" aria-live="polite">Preview tools are loading. If they remain unavailable, reload this page.</p>
+    <div class="local-preview-grid">
+      <section aria-labelledby="local-crosshair-heading">
+        <h3 id="local-crosshair-heading">Crosshair share code</h3>
+        <label for="local-crosshair-code">Paste a CS2 or older CSGO share code</label>
+        <input id="local-crosshair-code" type="text" maxlength="128" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <div class="toolbar"><button id="local-crosshair-preview" type="button" disabled>Preview crosshair</button><button id="local-crosshair-clear" type="button" disabled>Clear</button></div>
+        <p id="local-crosshair-status" role="status" aria-live="polite">No preview yet.</p>
+        <div id="local-crosshair-result" hidden>
+          <canvas id="local-crosshair-canvas" width="320" height="180" role="img" aria-label="Approximate crosshair diagram"></canvas>
+          <p class="preview-note">Approximate static diagram, not exact in-game pixels or movement.</p>
+          <dl id="local-crosshair-values"></dl>
+          <ul id="local-crosshair-warnings"></ul>
+        </div>
+      </section>
+      <section aria-labelledby="local-viewmodel-heading">
+        <h3 id="local-viewmodel-heading">Viewmodel paste</h3>
+        <label for="local-viewmodel-text">Paste supported viewmodel settings or a hand-switch bind</label>
+        <textarea id="local-viewmodel-text" rows="5" maxlength="4096" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="viewmodel_fov 68"></textarea>
+        <div class="toolbar"><button id="local-viewmodel-preview" type="button" disabled>Preview settings</button><button id="local-viewmodel-clear" type="button" disabled>Clear</button></div>
+        <p id="local-viewmodel-status" role="status" aria-live="polite">No preview yet.</p>
+        <div id="local-viewmodel-result" hidden>
+          <p class="preview-note">Review only. No CFG is generated or changed.</p>
+          <dl id="local-viewmodel-values"></dl>
+        </div>
+      </section>
+    </div>
+  </details>
   <section id="editor-panel" class="card" hidden>
     <div class="toolbar"><label>Profile <select id="profile-select"></select></label><button id="reload">Reload</button><button id="logout">Sign out / switch profile</button><span id="revision"></span></div>
     <div id="fields" class="fields"></div>
@@ -23,5 +54,6 @@
   </section>
 </main>
 <script src="/editor/editor.js" defer></script>
+<script type="module" src="/editor/local-cs2-previews.mjs"></script>
 </body>
 </html>

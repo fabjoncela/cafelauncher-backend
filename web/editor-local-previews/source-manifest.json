@@ -1,0 +1,13 @@
+{
+  "source": "66722c1e3631c5644a569a97e56067b262f8d933",
+  "files": {
+    "browser_crosshair_preview_review.mjs": {
+      "sourcePath": "tools/browser_crosshair_preview_review.mjs",
+      "sha256": "b2746353da9497b76725cee3c2520a7f95f0feb0ef0be69b6aedf35fe469deb0"
+    },
+    "browser_viewmodel_preview_review.mjs": {
+      "sourcePath": "tools/browser_viewmodel_preview_review.mjs",
+      "sha256": "48e4167b8c8faf6415c88e5b52539914170223b451e9cc78a0c8bd687fbfce9b"
+    }
+  }
+}
