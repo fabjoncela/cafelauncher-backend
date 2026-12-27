@@ -4,16 +4,48 @@
 
 Use the plain ASCII spelling **Cafe** for the brand everywhere, including page titles, UI text, code strings, and documentation. Keep **CafeLauncher** and **Cafe Home Agent** as their respective names. Do not add an accent to the final letter.
 
+## Current deployed architecture and operational checkpoint (December 27)
+
+The approved public backend pilot is verified at revision
+**3a79f19f65ec5ec7ca0ec9e883677f1988c51c45** (protected deployment run
+[52128020537](https://github.com/fabjoncela/cafelauncher-backend/actions/runs/52128020537)).
+See [the current Editor, Runner and private Admin checkpoint](home-remote/CURRENT-EDITOR-RUNNER-CHECKPOINT.md)
+for exact evidence, service boundaries, authentication, update ownership and
+remaining acceptance. This supersedes older “source review / not deployed”
+wording for the public Editor, explicit Runner connection check, dedicated
+private Profile Admin and centered uncertain-action recovery UI. It does
+not certify any Windows component upgrade, profile password creation, real
+editor save/Apply, remote control job, Starter enrollment or release merely
+from source/hosted CI. Private Home and dedicated Admin have separate deployment
+identities; do not infer them from the public status revision.
+
+### Active boundaries
+
+- Public HTTPS Funnel :10000 serves /, /editor, /profile-reset, and public
+  read/Runner action APIs. Normal actions remain anonymous; profile/CS2 editor
+  writes require the selected profile's separate password and scoped session.
+- Private Tailscale Serve :9443 remains the Home Remote dashboard, pairing,
+  jobs and its independent user-service updater. Settings links to the dedicated
+  private Admin :9444, not a public administrator page.
+- Dedicated :9444 is private Serve -> loopback :8766, a separate nonroot system
+  service with exact owner/Host/topology checks and mutually authenticated
+  kernel-UID AF_UNIX IPC to the existing backend. It has no Windows device or
+  Home job route. The older in-dashboard admin mode remains off.
+- Runner readiness is explicit 0.7.17 on the approved pilot; a recent accepted
+  same-session acknowledgment is observational for at most 120 seconds, never
+  proof of current process or Steam/CS2 health. Initial page paint never starts
+  a protocol; absent/expired/wrong-version evidence remains Unknown.
+
 ## Public Web Runner UI progress and remaining priority TODOs (December 26)
 
 **Implemented and deployed:** [#54](https://github.com/fabjoncela/cafelauncher-backend/pull/54), merge `eb3b79b55302573873d770b16a40793e25ae3842`, moved the one-time Windows setup into the responsive sticky setup/profile-action layout; [#55](https://github.com/fabjoncela/cafelauncher-backend/pull/55), merge `10a506a6289a3d6a2e73a4f799b740d929eb57a5`, added bounded current public-session Recent action details using existing sanitized result evidence; [#56](https://github.com/fabjoncela/cafelauncher-backend/pull/56), merge `3628b5d05bef1b41f377fbacff431636210da455`, checks recent authenticated Runner contact after initial page paint. These supersede the old sticky-card and Recent action detail TODOs. Do not duplicate them or infer Windows installation/PC/Steam/CS2 readiness from a download click, a rendered card, cached version or contact alone. Preserve the existing independent Web Runner update route, accessibility, bounded sanitized current-session logs, expiry/clear behavior and uncertainty semantics.
 
 **Remaining queue:**
 
-- The review-only first-load connection flow paints before a bounded same-session recent-receipt GET. A fresh server event can establish exact Runner version; absent, stale, blocked, malformed or offline evidence stays neutral Unknown. A browser cannot silently determine whether a custom Windows protocol is installed without risking an external-app consent prompt. Only a deliberate Check connection click opens the existing check-only scheme and one-use challenge. The old automatic warmup no longer launches on page load. Backend challenge/ack/status admission binds both modes to the configured exact release; both production flags and the explicit 0.7.16 to 0.7.17 switch remain untouched pending disposable installed-Runner/browser acceptance and owner approval. This is connection evidence, not Windows/Steam readiness or permission to replay uncertain actions.
+- **Deployed passive first-load and explicit check:** the public page paints before a bounded same-session recent-receipt GET. An actually accepted exact 0.7.17 ACK in explicit mode is reported as recently verified until its short receipt expires (maximum 120 seconds and no later than the action session). Fresh browser, stale, malformed, blocked or offline evidence stays neutral Unknown. Only deliberate **Check connection** launches the check-only scheme with its independent 20-second one-use challenge. Do not claim ongoing process health or silently launch a protocol. Automatic mode remains off. Recheck actual installed Runner and exact server release coordinate before switching versions; this does not authorize replay or change the ordinary action API.
 - Diagnose `logFc` generic helper exit 16 after successful website session. Current Windows FACEIT client read-only inspection showed same ordinary Medium/non-elevated integrity as the normal Launcher process, and one visible enabled Login with Faceit button with available Invoke pattern. The historical failure cause remains unconfirmed; add bounded redacted stage/candidate/visibility/path-match/integrity/Invoke diagnostics in the shared Windows source, no blanket elevation, credential logging or blind login retry. Preserve existing public action scope and exact result distinctions.
-- **Implemented in source review, not deployed — interrupted/unknown action safety confirmation:** show a centered modal above the app after an interrupted or uncertain action result. Use copy: **Action interrupted — check this PC.** Some changes may already have happened. Check your PC before running another action. Primary button: **I checked this PC — allow another action**; secondary: **Keep actions blocked**. Dismissal, backdrop click, keyboard Escape or closing the modal leaves actions blocked. Show once per distinct uncertain result and retain a visible, accessible reopen control while blocked. Do not automatically retry, replay or imply success; require an explicit local acknowledgment before allowing another action, without weakening existing ticket lease, session, CS2/idle and active-job protections. Modal keyboard focus is trapped/restored, headings and button labels announced by assistive technologies, mobile/narrow layout readable without clipping or overlapping actions. Test interrupted/unknown, duplicates, reload/reopen, both choices, Escape, focus and mobile; keep private Home Remote and ordinary verified update routes unchanged. The modal opens once per uncertain block in the current page; a reload reconnects to the existing pending request and presents it again if still uncertain. Source review uses the original local acknowledgment only: no endpoint, ticket, replay or permission change. Actual public deployment and live browser acceptance remain pending.
-- Shared profile/graphics parity (#26–31 in Cs-script): inventory and isolated source contracts #409/#412/#414/#415 are merged review prototypes. Actual Edit Profile and CS2 Settings/history browser save require a separate short-lived explicitly authorized per-profile grant (public action cookie/CSRF is not save authority), current revision/atomic save, safe typed fields, opaque CFG preservation and no private sync token in browser. Apply to local CS2 only through existing verified Windows action route. Add remaining scoped existing actions and cross-mode parity acceptance incrementally. Do not duplicate the separate component-decoupling Codex assignment.
+- **Deployed source path — interrupted/unknown action safety confirmation:** show a centered modal above the app after an interrupted or uncertain action result. Use copy: **Action interrupted — check this PC.** Some changes may already have happened. Check your PC before running another action. Primary button: **I checked this PC — allow another action**; secondary: **Keep actions blocked**. Dismissal, backdrop click, keyboard Escape or closing the modal leaves actions blocked. Show once per distinct uncertain result and retain a visible, accessible reopen control while blocked. Do not automatically retry, replay or imply success; require an explicit local acknowledgment before allowing another action, without weakening existing ticket lease, session, CS2/idle and active-job protections. Modal keyboard focus is trapped/restored, headings and button labels announced by assistive technologies, mobile/narrow layout readable without clipping or overlapping actions. Test interrupted/unknown, duplicates, reload/reopen, both choices, Escape, focus and mobile; keep private Home Remote and ordinary verified update routes unchanged. The modal opens once per uncertain block in the current page; a reload reconnects to the existing pending request and presents it again if still uncertain. Source review uses the original local acknowledgment only: no endpoint, ticket, replay or permission change. Public source is included in the verified deployed revision; each live interrupted-action outcome and local PC recovery remains separate acceptance.
+- Shared profile/graphics parity (#26–31 in Cs-script): inventory and isolated source contracts #409/#412/#414/#415 are merged review prototypes. The public editor is now enabled for the approved pilot: Edit Profile and CS2 Settings/history browser save require a separately scoped per-profile password session (public action cookie/CSRF is not save authority), current revision/atomic save, safe typed fields, opaque CFG preservation and no private sync token in browser. Apply to local CS2 only through existing verified Windows action route. Add remaining scoped existing actions and cross-mode parity acceptance incrementally. Do not duplicate the separate component-decoupling Codex assignment.
 - Static schema tool compatibility with recovered legacy C# integration: [Cs-script #419](https://github.com/fabjoncela/Cs-script/pull/419) and [backend #58](https://github.com/fabjoncela/cafelauncher-backend/pull/58) are draft source review. Old checker failed to find the packed adapter; proposed checker matches held packed/canonical PS and C# rules and existing backend rules, local old/new check passes. Review exact tests and deployment-scope implications before merge, then rerun launcher CI. No API or runtime publication/installation is implied. Existing tolerant legacy readers are not the strict shared save contract.
 
 The paired Home checkpoint and all remaining local/release/Starter/Controller/Control Center work are tracked in [Cs-script verified status and unfinished queue](https://github.com/fabjoncela/Cs-script/blob/main/docs/VERIFIED-RELEASE-STATUS-2026-12-26.md#later-december-26-checkpoint-and-active-unfinished-queue).
@@ -154,9 +186,9 @@ Start uses the independently scoped managed Starter. Pause, Resume, Restart and 
 
 This source review requires compatible verified Windows artifacts and separate paired-PC acceptance.
 
-### Public per-profile password and CS2 editor (review branch)
+### Public per-profile password and CS2 editor (approved deployed pilot)
 
-Successor to the previous owner-token review; not deployed. Default-off and
+Successor to the previous owner-token review. Default-off for new deployments and
 requires explicit `CAFELAUNCHER_EDITOR_AUTH_MODE=profile-password-v1` with
 exact public HTTPS origin. Ordinary Web Runner buttons remain anonymous,
 and sync/publish/private Home pairing credentials never unlock this editor.
@@ -170,8 +202,9 @@ validation, history draft-only restore and explicit revision-pinned public
 Apply action are preserved. Public action API remains anonymous; editor UI
 revalidates its session before requesting such a ticket.
 
-Private Home Remote must implement a separately admitted owner-authenticated
-local IPC bridge before deployment. Public routes cannot issue reset grants.
+The separately deployed dedicated private Profile Admin owns the
+owner-authenticated local IPC bridge; the existing Home dashboard links to it.
+Public routes cannot issue reset grants.
 Backend local helpers issue/cancel a hash-only profile-bound 15-minute grant,
 return the reset fragment link privately once, refuse request reuse and
 consume on same-origin POST only. Password replacement, generation change,
@@ -181,10 +214,11 @@ The reset page explicitly asks the recipient to confirm the intended profile
 with the issuing administrator; an authoritative nonconsuming target preview is deferred.
 Pre-KDF global/profile quotas and bounded KDF concurrency plus bounded
 rejection audit protect processing and storage but do not establish real
-ingress network abuse protection. Do not deploy until private peer admission,
-actual hosted HTTPS browser tests and production ingress/retention review pass.
+ingress network abuse protection. The staged pilot passed private peer admission and hosted HTTPS browser tests.
+Continue actual ingress/retention monitoring and user acceptance; keep gates
+for any new installation or feature expansion.
 
-### Public editor ingress and retention follow-up (source review)
+### Public editor ingress and retention (deployed safeguards, ongoing operations)
 
 Four editor-only post-header slots (two bootstrap slots) and bounded absolute
 JSON body receipt prevent a slow editor body from consuming every normal
@@ -196,11 +230,11 @@ Runner actions or private IPC. Rate-limited exact save retries remain
 latched; public player CFG is opaque exact-current, private admin can still
 replace explicitly, old profile/graphics drafts retain current CFG.
 Aggregate read-only retention monitor reports counts/age and DB growth; no
-automatic accepted audit/history/save receipt deletion is introduced. Owner
-retention policy and real ingress resource/flood checks remain prerequisites
-for enabling the editor, rather than weakening private auth or public actions.
+automatic accepted audit/history/save receipt deletion is introduced. Owner retention policy and actual ingress resource/flood monitoring remain
+open operational obligations of the staged pilot; do not weaken private auth
+or public actions, or infer production load acceptance from fixtures.
 
-### Private editor admin socket shutdown (source review)
+### Private editor admin socket shutdown (deployed source path)
 
 The system service uses ordinary SIGTERM; a default Python SIGTERM previously
 terminated before `finally`, leaving an owned admin socket node that blocked
