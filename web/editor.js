@@ -1,18 +1,180 @@
 "use strict";
-const $=id=>document.getElementById(id);let csrf="",schema=null,current=null,controls=new Map(),runnerActionsAvailable=false,pendingSave=null;
-const status=t=>$("status").textContent=t;
-async function json(response){const body=await response.json().catch(()=>({}));if(!response.ok){const e=new Error(body.message||body.error||`HTTP ${response.status}`);e.status=response.status;e.body=body;throw e}return body}
-function expireEditorSession(error){if(error?.status!==401)return false;csrf="";current=null;runnerActionsAvailable=false;pendingSave=null;$("editor-panel").hidden=true;$("auth-panel").hidden=false;$("save").disabled=false;$("retry-save").hidden=true;status("Editor session expired. Authenticate again before viewing or saving profile data.");return true}
-function randomId(){const bytes=new Uint8Array(32);crypto.getRandomValues(bytes);return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=/g,"")}
-function field(name,value,meta){const label=document.createElement("label");label.textContent=meta?.label||name;const input=document.createElement("input");input.name=name;input.dataset.field=name;if(typeof value==="boolean"){input.type="checkbox";input.checked=value;label.className="checkbox";label.prepend(input)}else{input.type="text";input.value=value??"";label.append(input)}$("fields").append(label);controls.set(name,input)}
-function render(){controls.clear();$("fields").replaceChildren();const p=current.profile,g=current.graphics.Settings;const editable=["PointerSpeed","LogitechDPI","DisableAcceleration","ApplyNvidia","Width","Height","RefreshHz","Vibrance","Hue","ScalingMode","VoicePushToTalkKey","LaunchApps","LaunchWebsiteEnabled"];for(const name of editable)field(name,p[name],schema.fields[name]);field("RefreshPolicy",current.graphics.RefreshPolicy,schema.fields.RefreshPolicy);field("GraphicsScalingMode",current.graphics.ScalingMode,{label:"CS2 scaling mode"});for(const [name,value] of Object.entries(g))field(name,value,schema.fields[name]);$("revision").textContent=`Revision ${current.revision} · base ${current.baseDigest.slice(0,12)}`;$("apply-profile").disabled=!runnerActionsAvailable;$("apply-graphics").disabled=!runnerActionsAvailable}
-function collect(){const p={...current.profile},g={...current.graphics,Settings:{...current.graphics.Settings}};for(const [name,input] of controls){const raw=input.type==="checkbox"?input.checked:input.value;const n=Number(raw);const value=input.type==="checkbox"?raw:(raw!==""&&Number.isInteger(n)&&String(n)===raw?n:raw);if(name==="RefreshPolicy")g.RefreshPolicy=value;else if(name==="GraphicsScalingMode")g.ScalingMode=value;else if(Object.prototype.hasOwnProperty.call(g.Settings,name))g.Settings[name]=value;else p[name]=value}return {profile:p,graphics:g,cfg:current.cfg}}
-async function load(){const name=$("profile-select").value;status("Loading current revision…");try{current=await json(await fetch(`/v1/editor/profiles/${encodeURIComponent(name)}`,{credentials:"same-origin",cache:"no-store"}));render();status(`Loaded ${name}. Changes are local until Save.`)}catch(e){if(expireEditorSession(e))return;status(`Load failed: ${e.message}`);throw e}}
-async function authenticate(){const token=$("owner-token").value;$("owner-token").value="";status("Authenticating…");try{const result=await json(await fetch("/v1/editor/session",{method:"POST",credentials:"same-origin",headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},body:"{}"}));csrf=result.csrfToken;schema=result.schema;runnerActionsAvailable=Boolean(result.runnerActionsAvailable);$("auth-panel").hidden=true;$("editor-panel").hidden=false;for(const profile of schema.profiles){const option=document.createElement("option");option.value=profile.name;option.textContent=profile.name;$("profile-select").append(option)}await load();if(!runnerActionsAvailable)status("Loaded. Apply is disabled because the private editor and Web Runner use different origins; no remote action can be created here.")}catch(e){status(`Authentication failed: ${e.message}`)}}
-async function save(payloadOverride=null){if(!current||(!payloadOverride&&pendingSave))return;const payload=payloadOverride||{requestId:randomId(),expectedRevision:current.revision,baseDigest:current.baseDigest,...collect()};pendingSave=payload;$("save").disabled=true;$("retry-save").hidden=true;status("Validating and saving…");try{const result=await json(await fetch(`/v1/editor/profiles/${encodeURIComponent(current.profile.ProfileName)}/save`,{method:"PUT",credentials:"same-origin",headers:{"Content-Type":"application/json","X-Cafe-Editor-CSRF":csrf},body:JSON.stringify(payload)}));pendingSave=null;$("save").disabled=false;await load();status(result.unchanged?"No changes; existing revision retained.":`Saved revision ${result.revision}.`)}catch(e){if(expireEditorSession(e))return;if(e.status===409){pendingSave=null;$("save").disabled=false;$("retry-save").hidden=true;status(e.body?.error==="revision_conflict"?"Save refused: this profile changed elsewhere. Reload and review before saving.":`Save refused: ${e.message}`);return}if(!e.status||e.status>=500){$("retry-save").hidden=false;status("Save result is uncertain. Retry the exact request or reload; do not edit and save a new request yet.")}else{pendingSave=null;$("save").disabled=false;status(`Save refused: ${e.message}`)}}}
-async function history(){try{const name=current.profile.ProfileName;const result=await json(await fetch(`/v1/editor/profiles/${encodeURIComponent(name)}/history`,{credentials:"same-origin",cache:"no-store"}));const list=$("history-list");list.replaceChildren();for(const entry of result.revisions){const row=document.createElement("li");row.textContent=`Revision ${entry.revision} · ${entry.createdUtc} `;const button=document.createElement("button");button.textContent="Load as draft";button.onclick=async()=>{try{const old=await json(await fetch(`/v1/editor/profiles/${encodeURIComponent(name)}/history/${entry.revision}`,{credentials:"same-origin",cache:"no-store"}));const latest=current;current={...old,revision:latest.revision,baseDigest:latest.baseDigest};render();status(`Revision ${entry.revision} loaded as an unsaved draft against current revision ${latest.revision}. Save creates a new revision.`)}catch(e){expireEditorSession(e)}};row.append(button);list.append(row)}}catch(e){if(!expireEditorSession(e))status(`History failed: ${e.message}`)}}
-function stable(value){if(Array.isArray(value))return`[${value.map(stable).join(",")}]`;if(value&&typeof value==="object")return`{${Object.keys(value).sort().map(k=>JSON.stringify(k)+":"+stable(value[k])).join(",")}}`;return JSON.stringify(value)}
-async function digest(bundle){const bytes=new TextEncoder().encode(stable({profile:bundle.profile,graphics:bundle.graphics,cfg:bundle.cfg}));const hash=await crypto.subtle.digest("SHA-256",bytes);return [...new Uint8Array(hash)].map(x=>x.toString(16).padStart(2,"0")).join("")}
-async function graphicsHistory(){try{const name=current.profile.ProfileName;const result=await json(await fetch(`/v1/editor/profiles/${encodeURIComponent(name)}/graphics-history?limit=20`,{credentials:"same-origin",cache:"no-store"}));const list=$("graphics-history-list");list.replaceChildren();for(const entry of result.revisions){const row=document.createElement("li");row.textContent=`Revision ${entry.revision} · ${entry.createdUtc} `;const button=document.createElement("button");button.textContent="Load graphics as draft";button.onclick=()=>{const latest=current;current={...latest,graphics:entry.graphics,revision:latest.revision,baseDigest:latest.baseDigest};render();status(`CS2 graphics from revision ${entry.revision} loaded as an unsaved draft against current revision ${latest.revision}. Save creates a new revision.`)};row.append(button);list.append(row)}}catch(e){if(!expireEditorSession(e))status(`Graphics history failed: ${e.message}`)}}
-async function apply(action){if(!current||!runnerActionsAvailable){status("Apply is disabled because this private editor cannot reach the configured Web Runner origin.");return}if(!confirm(`Explicitly ask the existing Web Runner to ${action} for ${current.profile.ProfileName} at revision ${current.revision}? The action runs only on the paired local Windows PC and may require confirmation there.`))return;try{const session=await json(await fetch("/v1/actions/session",{credentials:"same-origin",cache:"no-store"}));const ticket=await json(await fetch("/v1/actions",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-Cafe-CSRF":session.csrfToken},body:JSON.stringify({action,profile:current.profile.ProfileName,clientRequestId:randomId(),profileRevision:current.revision})}));status(`Action ${ticket.requestId} queued. Open the public action dashboard to monitor it; no remote apply was performed by this editor.`)}catch(e){if(!expireEditorSession(e))status(`Apply was not queued: ${e.message}`)}}
-$("authenticate").onclick=authenticate;$("profile-select").onchange=load;$("reload").onclick=load;$("save").onclick=()=>save();$("retry-save").onclick=()=>{if(pendingSave)save(pendingSave)};$("discard").onclick=()=>{pendingSave=null;$("save").disabled=false;$("retry-save").hidden=true;load()};$("history").onclick=history;$("graphics-history").onclick=graphicsHistory;$("apply-profile").onclick=()=>apply("apply-profile");$("apply-graphics").onclick=()=>apply("apply-graphics");
+const $ = id => document.getElementById(id);
+const PROFILE_FIELDS = ["PointerSpeed","LogitechDPI","DisableAcceleration","ApplyNvidia","Width","Height","RefreshHz","Vibrance","Hue","ScalingMode","VoicePushToTalkKey","LaunchApps","LaunchWebsiteEnabled"];
+const GRAPHICS_FIELDS = ["DisplayPolicy","RefreshPolicy","ScalingMode"];
+const SETTING_FIELDS = ["Width","Height","RefreshHz","AspectRatioMode","Fullscreen","MSAASamples","ShadowQuality","DynamicShadows","TextureDetail","ShaderQuality","ParticleDetail","AmbientOcclusion","HDRDetail","NvidiaReflex","TextureFiltering","FSRDetail","VSync","CMAA"];
+let csrf="", schema=null, current=null, controls=new Map(), runnerActionsAvailable=false, pendingSave=null, busy=false, viewEpoch=0, draftLoaded=false, applyUncertain=false;
+const status = text => $("status").textContent=text;
+const profileName = () => current?.profile?.ProfileName;
+const route = name => "/v1/editor/profiles/"+encodeURIComponent(name);
+async function json(response) {
+  const body=await response.json().catch(()=>({}));
+  if (!response.ok) { const e=new Error(body.message||body.error||"HTTP "+response.status); e.status=response.status; e.body=body; throw e; }
+  return body;
+}
+function randomId() {
+  const bytes=new Uint8Array(32); crypto.getRandomValues(bytes);
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=/g,"");
+}
+function field(scope,name,value) {
+  const key=scope+"."+name, label=document.createElement("label"), input=document.createElement("input");
+  const title=schema.fields?.[name]?.label||name;
+  label.textContent=(scope==="profile"?"Profile: ":"CS2: ")+title;
+  input.name=key; input.dataset.field=key; input.originalValue=value;
+  if(typeof value==="boolean"){input.type="checkbox";input.checked=value;label.className="checkbox";label.prepend(input);}
+  else {input.type="text";input.value=value??"";label.append(input);}
+  input.oninput=refreshControls;
+  $("fields").append(label);controls.set(key,input);
+}
+function collect() {
+  const p={...current.profile}, g={...current.graphics,Settings:{...current.graphics.Settings}};
+  for(const [key,input] of controls){
+    const [scope,name]=key.split("."), raw=input.type==="checkbox"?input.checked:input.value, n=Number(raw);
+    const value=input.type==="checkbox"?raw:typeof input.originalValue==="number"&&raw!==""&&Number.isInteger(n)&&String(n)===raw?n:raw;
+    if(scope==="profile")p[name]=value;else if(scope==="graphics")g[name]=value;else if(scope==="settings")g.Settings[name]=value;
+  }
+  return {profile:p,graphics:g,cfg:current.cfg};
+}
+function stable(value) {
+  if(Array.isArray(value))return "["+value.map(stable).join(",")+"]";
+  if(value&&typeof value==="object")return "{"+Object.keys(value).sort().map(k=>JSON.stringify(k)+":"+stable(value[k])).join(",")+"}";
+  return JSON.stringify(value);
+}
+function dirty() {
+  return Boolean(current&&(draftLoaded||stable(collect())!==stable({profile:current.profile,graphics:current.graphics,cfg:current.cfg})));
+}
+function refreshControls() {
+  const locked=busy||Boolean(pendingSave), ready=Boolean(current)&&!locked;
+  $("authenticate").disabled=busy;
+  $("profile-select").disabled=locked;
+  $("reload").disabled=locked;
+  $("discard").disabled=busy||(!current&&!pendingSave);
+  for(const id of ["save","history","graphics-history"])$(id).disabled=!ready;
+  $("retry-save").hidden=!pendingSave||busy;
+  $("retry-save").disabled=busy||!pendingSave;
+  for(const input of controls.values())input.disabled=!ready;
+  for(const id of ["apply-profile","apply-graphics"])$(id).disabled=!ready||!runnerActionsAvailable||applyUncertain||dirty();
+  for(const id of ["history-list","graphics-history-list"])for(const button of $(id).querySelectorAll("button"))button.disabled=!ready;
+}
+function clearView() {
+  viewEpoch++;current=null;draftLoaded=false;controls.clear();
+  $("fields").replaceChildren();$("history-list").replaceChildren();$("graphics-history-list").replaceChildren();$("revision").textContent="";
+}
+function expireEditorSession(error) {
+  if(error?.status!==401)return false;
+  csrf="";schema=null;runnerActionsAvailable=false;pendingSave=null;clearView();
+  $("editor-panel").hidden=true;$("auth-panel").hidden=false;
+  status("Editor session expired. Authenticate again and reload before saving any changes.");return true;
+}
+function render() {
+  controls.clear();$("fields").replaceChildren();
+  for(const name of PROFILE_FIELDS)field("profile",name,current.profile[name]);
+  for(const name of GRAPHICS_FIELDS)field("graphics",name,current.graphics[name]);
+  for(const name of SETTING_FIELDS)field("settings",name,current.graphics.Settings[name]);
+  $("revision").textContent="Revision "+current.revision+" · base "+current.baseDigest.slice(0,12);
+  refreshControls();
+}
+function bound(name,epoch,revision,digest) {
+  return Boolean(current&&profileName()===name&&viewEpoch===epoch&&current.revision===revision&&current.baseDigest===digest);
+}
+async function loadProfile(name) {
+  clearView();refreshControls();status("Loading current revision…");
+  const epoch=viewEpoch;
+  const data=await json(await fetch(route(name),{credentials:"same-origin",cache:"no-store"}));
+  if(epoch!==viewEpoch||$("profile-select").value!==name)return false;
+  if(data?.profile?.ProfileName!==name||!Number.isSafeInteger(data.revision)||data.revision<1||!/^[0-9a-f]{64}$/.test(data.baseDigest||""))throw Error("Unexpected profile identity. Reload required.");
+  current=data;render();status("Loaded "+name+". Changes are local until Save.");return true;
+}
+async function load(force=false) {
+  if(busy||pendingSave)return;
+  if(!force&&dirty()&&!confirm("Discard unsaved edits and load the selected profile?")){$("profile-select").value=profileName();return;}
+  busy=true;refreshControls();
+  try{await loadProfile($("profile-select").value);}
+  catch(e){if(!expireEditorSession(e))status("Load failed: "+e.message);}
+  finally{busy=false;refreshControls();}
+}
+async function authenticate() {
+  if(busy)return;busy=true;refreshControls();
+  const token=$("owner-token").value;$("owner-token").value="";status("Authenticating…");
+  try {
+    const result=await json(await fetch("/v1/editor/session",{method:"POST",credentials:"same-origin",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:"{}"}));
+    csrf=result.csrfToken;schema=result.schema;runnerActionsAvailable=Boolean(result.runnerActionsAvailable);
+    $("profile-select").replaceChildren();
+    for(const profile of schema.profiles){const option=document.createElement("option");option.value=profile.name;option.textContent=profile.name;$("profile-select").append(option);}
+    $("auth-panel").hidden=true;$("editor-panel").hidden=false;
+    if(await loadProfile($("profile-select").value)&&!runnerActionsAvailable)status("Loaded. Apply is disabled because editor and Web Runner origins differ.");
+  }catch(e){if(!expireEditorSession(e))status("Authentication or load failed: "+e.message);}
+  finally{busy=false;refreshControls();}
+}
+async function save(retry=false) {
+  if(busy||!current||(!retry&&pendingSave)||(retry&&!pendingSave))return;
+  const name=profileName(), epoch=viewEpoch, revision=current.revision, digest=current.baseDigest;
+  if(retry&&!bound(pendingSave.name,pendingSave.epoch,pendingSave.revision,pendingSave.digest))return;
+  if(!retry)pendingSave={name,epoch,revision,digest,body:JSON.stringify({requestId:randomId(),expectedRevision:revision,baseDigest:digest,...collect()})};
+  const attempt=pendingSave;
+  busy=true;refreshControls();status("Validating and saving…");
+  try {
+    const result=await json(await fetch(route(attempt.name)+"/save",{method:"PUT",credentials:"same-origin",headers:{"Content-Type":"application/json","X-Cafe-Editor-CSRF":csrf},body:attempt.body}));
+    if(!bound(attempt.name,attempt.epoch,attempt.revision,attempt.digest)||result.profile!==attempt.name||!Number.isSafeInteger(result.revision)||result.revision<attempt.revision)throw Error("Save receipt identity could not be verified.");
+    pendingSave=null;
+    try {if(await loadProfile(attempt.name))status(result.unchanged?"No changes; existing revision retained.":"Saved revision "+result.revision+".");}
+    catch(e){if(!expireEditorSession(e))status("Save confirmed; reload failed. Refresh before editing.");}
+  }catch(e){
+    if(expireEditorSession(e))return;
+    if(e.status===409){pendingSave=null;clearView();status("Save refused: "+e.message+". Reload and review the latest revision.");}
+    else if(!e.status||e.status>=500){status("Save result uncertain. Retry the exact request or explicitly discard and reload; no new save can start.");}
+    else {pendingSave=null;status("Save refused: "+e.message);}
+  }finally{busy=false;refreshControls();}
+}
+async function discard() {
+  if(busy)return;
+  if(pendingSave&&!confirm("The previous save may already have committed. Stop retrying and reload the latest server revision?"))return;
+  pendingSave=null;await load(true);
+}
+async function history(graphicsOnly=false) {
+  if(busy||pendingSave||!current)return;
+  const name=profileName(), epoch=viewEpoch, revision=current.revision, digest=current.baseDigest;
+  const list=$(graphicsOnly?"graphics-history-list":"history-list");
+  busy=true;refreshControls();
+  try{
+    const result=await json(await fetch(route(name)+(graphicsOnly?"/graphics-history?limit=20":"/history"),{credentials:"same-origin",cache:"no-store"}));
+    if(!bound(name,epoch,revision,digest)||result.profile!==name)return;
+    list.replaceChildren();
+    for(const entry of result.revisions){
+      const row=document.createElement("li");row.textContent="Revision "+entry.revision+" · "+entry.createdUtc+" ";
+      const button=document.createElement("button");button.textContent=graphicsOnly?"Load graphics as draft":"Load as draft";
+      button.onclick=async()=>{
+        if(busy||pendingSave||!bound(name,epoch,revision,digest))return;
+        busy=true;refreshControls();
+        try{
+          if(graphicsOnly){
+            const latest=collect();current={...current,...latest,graphics:entry.graphics};
+          }else{
+            const old=await json(await fetch(route(name)+"/history/"+entry.revision,{credentials:"same-origin",cache:"no-store"}));
+            if(!bound(name,epoch,revision,digest)||old?.profile?.ProfileName!==name||old.revision!==entry.revision)throw Error("Historical profile identity mismatch.");
+            current={...old,revision,baseDigest:digest};
+          }
+          draftLoaded=true;viewEpoch++;$("history-list").replaceChildren();$("graphics-history-list").replaceChildren();render();
+          status("History loaded as an unsaved draft against current revision "+revision+". Save creates a new revision.");
+        }catch(e){if(!expireEditorSession(e))status("History restore failed: "+e.message);}
+        finally{busy=false;refreshControls();}
+      };row.append(button);list.append(row);
+    }
+  }catch(e){if(!expireEditorSession(e))status("History failed: "+e.message);}
+  finally{busy=false;refreshControls();}
+}
+async function apply(action) {
+  if(busy||pendingSave||!current||!runnerActionsAvailable||applyUncertain||dirty())return;
+  const name=profileName(), epoch=viewEpoch, revision=current.revision, digest=current.baseDigest;
+  if(!confirm("Explicitly request "+action+" for "+name+" at saved revision "+revision+" through the existing Web Runner? The action runs on the local Windows PC and may require confirmation there."))return;
+  const clientRequestId=randomId();
+  busy=true;refreshControls();
+  try {
+    const session=await json(await fetch("/v1/actions/session",{credentials:"same-origin",cache:"no-store"}));
+    if(!bound(name,epoch,revision,digest))throw Error("Selected profile changed.");
+    const ticket=await json(await fetch("/v1/actions",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-Cafe-CSRF":session.csrfToken},body:JSON.stringify({action,profile:name,clientRequestId,profileRevision:revision})}));
+    status("Action "+ticket.requestId+" queued. Open the public action dashboard to monitor it; no local apply was performed here.");
+  }catch(e){if(!e.status||e.status>=500)applyUncertain=true;if(!expireEditorSession(e))status("Action request failed or is uncertain. Check the public action dashboard before trying again: "+e.message);}
+  finally{busy=false;refreshControls();}
+}
+$("authenticate").onclick=authenticate;$("profile-select").onchange=()=>load();$("reload").onclick=()=>load();$("save").onclick=()=>save();$("retry-save").onclick=()=>save(true);$("discard").onclick=discard;$("history").onclick=()=>history();$("graphics-history").onclick=()=>history(true);$("apply-profile").onclick=()=>apply("apply-profile");$("apply-graphics").onclick=()=>apply("apply-graphics");refreshControls();
