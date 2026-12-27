@@ -20,7 +20,7 @@ class EditorBrowserReview(unittest.TestCase):
             path = Path(root)
             cert, key = path / "cert.pem", path / "key.pem"
             subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", str(key), "-out", str(cert)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            password = "disposable-browser-passphrase-" + "a" * 48
+            password = "é1234567"
             replacement = "disposable-replacement-passphrase-" + "r" * 48
             with patch.dict(os.environ, {
                 "CAFELAUNCHER_DATA_DIR": root,
@@ -48,11 +48,37 @@ class EditorBrowserReview(unittest.TestCase):
                             def reset_profile(reset_page, value):
                                 grant = server.ApiHandler.editor_admin_reset("issue-reset","FabMode",secrets.token_urlsafe(32))
                                 self.assertTrue(grant["ok"])
+                                reset_page.set_viewport_size({"width": 390, "height": 844})
                                 reset_page.goto(grant["data"]["resetUrl"])
                                 expect(reset_page.locator("#reset-panel")).to_be_visible()
                                 self.assertEqual(reset_page.url, origin+"/profile-reset")
+                                attempted=[]
+                                def collect_reset(request):
+                                    if request.url==origin+"/v1/editor/reset": attempted.append(request.method)
+                                reset_page.on("request",collect_reset)
+                                reset_page.locator("#reset-password").fill("short77")
+                                reset_page.locator("#reset-confirm").fill("short77")
+                                reset_page.locator("#reset-submit").click()
+                                expect(reset_page.locator("#reset-status")).to_contain_text("too short")
                                 reset_page.locator("#reset-password").fill(value)
-                                reset_page.locator("#reset-confirm").fill(value)
+                                reset_page.locator("#reset-confirm").fill(value+"x")
+                                reset_page.locator("#reset-submit").click()
+                                expect(reset_page.locator("#reset-status")).to_contain_text("do not match")
+                                reset_page.locator("#reset-show-passwords").check()
+                                expect(reset_page.locator("#reset-password")).to_have_attribute("type","text")
+                                expect(reset_page.locator("#reset-confirm")).to_have_attribute("type","text")
+                                reset_page.locator("#reset-show-passwords").uncheck()
+                                expect(reset_page.locator("#reset-password")).to_have_attribute("type","password")
+                                expect(reset_page.locator("#reset-confirm")).to_have_attribute("type","password")
+                                reset_page.locator("#reset-password").fill("😀"*65)
+                                reset_page.locator("#reset-confirm").fill("😀"*65)
+                                reset_page.locator("#reset-submit").click()
+                                expect(reset_page.locator("#reset-status")).to_contain_text("256 UTF-8 bytes")
+                                self.assertEqual(attempted, [])
+                                reset_page.remove_listener("request",collect_reset)
+                                reset_page.locator("#reset-password").fill(value)
+                                import unicodedata
+                                reset_page.locator("#reset-confirm").fill(unicodedata.normalize("NFD",value))
                                 reset_page.once("dialog",lambda dialog:dialog.accept())
                                 with reset_page.expect_response(lambda r:r.url==origin+"/v1/editor/reset" and r.request.method=="POST") as reset:
                                     reset_page.locator("#reset-submit").click()
@@ -60,7 +86,22 @@ class EditorBrowserReview(unittest.TestCase):
                                 expect(reset_page.locator("#reset-status")).to_contain_text("Password changed")
                             page = context.new_page()
                             reset_profile(page,password)
-                            page.goto(origin + "/editor")
+                            # Actual dashboard link, including minimum viewport;
+                            # navigation itself must not issue an action ticket.
+                            page.goto(origin + "/")
+                            edit_link = page.get_by_role("link", name="Edit Profile", exact=True)
+                            expect(edit_link).to_be_visible()
+                            expect(edit_link).to_have_attribute("href", "/editor")
+                            page.set_viewport_size({"width": 320, "height": 720})
+                            edit_link.scroll_into_view_if_needed()
+                            expect(edit_link).to_be_in_viewport()
+                            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                            page.set_viewport_size({"width": 1280, "height": 720})
+                            edit_link.click()
+                            self.assertEqual(page.url, origin + "/editor")
+                            expect(page.locator("#auth-panel")).to_be_visible()
+                            with server._connect() as db:
+                                self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0], 0)
                             page.locator("#login-profile").select_option("FabMode")
                             page.locator("#profile-password").fill(password)
                             with page.expect_response(lambda r: r.url.endswith("/v1/editor/profiles/FabMode")) as got:

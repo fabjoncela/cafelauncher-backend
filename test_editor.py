@@ -59,6 +59,45 @@ class PrivateEditorTests(unittest.TestCase):
         for profile,password in (("FabMode",self.fab_password),("OliMode",self.oli_password)):
             self.assertEqual(self.reset(self.issue(profile),password)[0],200)
 
+    def test_profile_password_minimum_eight_normalized_codepoints(self):
+        self.assertIsNone(server.ApiHandler._editor_password_bytes("seven77"))
+        self.assertEqual(server.ApiHandler._editor_password_bytes("eight888"), b"eight888")
+        self.assertEqual(server.ApiHandler._editor_password_bytes("é1234567"), "é1234567".encode())
+        self.assertEqual(server.ApiHandler._editor_password_bytes("e\u03011234567"), "é1234567".encode())
+        self.assertIsNone(server.ApiHandler._editor_password_bytes("😀"*65))
+        self.assertIsNone(server.ApiHandler._editor_password_bytes("eight888\x00"))
+        self.assertIsNone(server.ApiHandler._editor_password_bytes("eight888\ud800"))
+        self.assertEqual(self.reset(self.issue("FabMode"), "eight888")[0], 200)
+        self.assertEqual(self.login("FabMode", "eight888")[0], 200)
+
+    def test_public_edit_profile_link_matches_actual_editor_gate(self):
+        link = b'<a class="profile-editor-link" href="/editor">Edit Profile</a>'
+        with server._connect() as db:
+            before = tuple(db.execute("SELECT COUNT(*) FROM profile_revisions").fetchone()) + tuple(db.execute("SELECT COUNT(*) FROM action_requests").fetchone())
+        status, headers, body = self.request("/", headers={"Host": "editor.cafelauncher.example"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body.count(link), 1)
+        self.assertNotIn(b"PROFILE_EDITOR_LINK", body)
+        self.assertIn(b'id="do-all-button"', body)
+        self.assertEqual(headers["Cache-Control"], "no-cache")
+        self.assertEqual(self.request("/editor", headers={"Host": "editor.cafelauncher.example"})[0], 200)
+        for host in ("other.example", "editor.cafelauncher.example:9444"):
+            status, _, body = self.request("/", headers={"Host": host})
+            self.assertEqual(status, 200)
+            self.assertNotIn(link, body)
+            self.assertEqual(self.request("/editor", headers={"Host": host})[0], 403)
+        for bad in ({"CAFELAUNCHER_EDITOR_ENABLED": "0"},
+                    {"CAFELAUNCHER_EDITOR_AUTH_MODE": "obsolete"},
+                    {"CAFELAUNCHER_EDITOR_ORIGIN": "http://editor.cafelauncher.example"}):
+            with patch.dict(os.environ, bad):
+                status, _, body = self.request("/", headers={"Host": "editor.cafelauncher.example"})
+                self.assertEqual(status, 200)
+                self.assertNotIn(link, body)
+                self.assertEqual(self.request("/editor", headers={"Host": "editor.cafelauncher.example"})[0], 404)
+        with server._connect() as db:
+            after = tuple(db.execute("SELECT COUNT(*) FROM profile_revisions").fetchone()) + tuple(db.execute("SELECT COUNT(*) FROM action_requests").fetchone())
+        self.assertEqual(before, after)
+
     def stop_http(self):
         self.httpd.shutdown()
         self.httpd.server_close()
