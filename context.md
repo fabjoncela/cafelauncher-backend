@@ -153,3 +153,33 @@ Source review for redacted Center report rejection diagnostics: authenticated ma
 Start uses the independently scoped managed Starter. Pause, Resume, Restart and Check for updates require advertised capability, Windows opt-in and idle gates. A claimed request is delivered once. Activity distinguishes deferred, expired, confirmed and unknown results. Update checks invoke verified Windows discovery without applying updates. Controller update availability is Unknown pending a verified production discovery route. Windows uninstall, local unpair, startup settings and repair remain local. Existing owner Settings still manage server-side pairing credentials.
 
 This source review requires compatible verified Windows artifacts and separate paired-PC acceptance.
+
+### Public per-profile password and CS2 editor (review branch)
+
+Successor to the previous owner-token review; not deployed. Default-off and
+requires explicit `CAFELAUNCHER_EDITOR_AUTH_MODE=profile-password-v1` with
+exact public HTTPS origin. Ordinary Web Runner buttons remain anonymous,
+and sync/publish/private Home pairing credentials never unlock this editor.
+Profile-password credential record has fixed scrypt-v1 parameters, unique
+salt and generation; password plaintext is never retained. Session scope
+is exact profile+generation, rechecked on all editor routes and transaction
+before durable save or receipt replay. Sign out revokes only the current scoped
+session; canonical graphics DisplayPolicy is fixed/read-only ApplyPreset.
+Existing CAS, profile/graphics
+validation, history draft-only restore and explicit revision-pinned public
+Apply action are preserved. Public action API remains anonymous; editor UI
+revalidates its session before requesting such a ticket.
+
+Private Home Remote must implement a separately admitted owner-authenticated
+local IPC bridge before deployment. Public routes cannot issue reset grants.
+Backend local helpers issue/cancel a hash-only profile-bound 15-minute grant,
+return the reset fragment link privately once, refuse request reuse and
+consume on same-origin POST only. Password replacement, generation change,
+grant removal and session revocation commit atomically. Reset page clears
+fragment immediately; no password/grant in URL path, storage or audit.
+The reset page explicitly asks the recipient to confirm the intended profile
+with the issuing administrator; an authoritative nonconsuming target preview is deferred.
+Pre-KDF global/profile quotas and bounded KDF concurrency plus bounded
+rejection audit protect processing and storage but do not establish real
+ingress network abuse protection. Do not deploy until private peer admission,
+actual hosted HTTPS browser tests and production ingress/retention review pass.

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CafeLauncher profile editor</title><link rel="stylesheet" href="/editor/editor.css">
+</head>
+<body>
+<main>
+  <header><p class="eyebrow">PROFILE EDITOR</p><h1>Edit Profile / CS2 Settings</h1><p>Sign in to edit your own profile. Ordinary Web Runner actions do not require an editor password.</p></header>
+  <p id="status" role="status" aria-live="polite">Authenticate to edit profiles.</p>
+  <section id="auth-panel" class="card">
+    <h2>Profile sign-in</h2><p>Use your profile’s separate editor password. Ask the administrator for a reset link if needed.</p>
+    <label>Profile <select id="login-profile"><option>FabMode</option><option>ArliMode</option><option>BrileMode</option><option>ArmlMode</option><option>OliMode</option><option>Provmode</option></select></label>
+    <label>Editor password <input id="profile-password" type="password" autocomplete="current-password" maxlength="256"></label><button id="authenticate">Sign in</button>
+  </section>
+  <section id="editor-panel" class="card" hidden>
+    <div class="toolbar"><label>Profile <select id="profile-select"></select></label><button id="reload">Reload</button><button id="logout">Sign out / switch profile</button><span id="revision"></span></div>
+    <div id="fields" class="fields"></div>
+    <div class="toolbar"><button id="save">Save new revision</button><button id="retry-save" hidden>Retry exact save</button><button id="discard">Discard edits</button><button id="history">Load history</button><button id="graphics-history">Load CS2 graphics history</button></div>
+    <div class="toolbar"><button id="apply-profile" disabled>Apply profile on this PC…</button><button id="apply-graphics" disabled>Apply CS2 graphics on this PC…</button></div>
+    <section><h2>Profile history / restore</h2><ul id="history-list"></ul></section>
+    <section><h2>CS2 graphics history / restore</h2><ul id="graphics-history-list"></ul></section>
+  </section>
+</main>
+<script src="/editor/editor.js" defer></script>
+</body>
+</html>
