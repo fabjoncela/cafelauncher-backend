@@ -650,9 +650,11 @@ class ApiHandler(BaseHTTPRequestHandler):
         explicit = os.environ.get("CAFELAUNCHER_RUNNER_READINESS_EXPLICIT_ENABLED") == "1"
         if automatic and explicit:
             return "off"  # conflicting deployment configuration fails closed
+        released = os.environ.get("CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION", "")
+        if (automatic or explicit) and not re.fullmatch(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\Z", released):
+            return "off"
         if explicit:
-            released = os.environ.get("CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION", "")
-            return "explicit" if re.fullmatch(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\Z", released) else "off"
+            return "explicit"
         return "automatic" if automatic else "off"
 
     @staticmethod
@@ -672,9 +674,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         if mode == "off" or (required_mode is not None and mode != required_mode):
             self._error(503, "runner_readiness_unavailable", "Runner connection check is unavailable.")
             return None
-        if mode == "explicit":
-            return "explicit:" + os.environ.get("CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION", "")
-        return "automatic"
+        return mode + ":" + os.environ["CAFELAUNCHER_RUNNER_READINESS_RELEASE_VERSION"]
 
     def _readiness_json(self) -> object | None:
         if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
@@ -756,7 +756,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             not re.fullmatch(r"[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\Z", payload["runnerVersion"])):
             self._error(422, "invalid_readiness_body", "Runner connection check body is invalid.")
             return
-        if admission.startswith("explicit:") and payload["runnerVersion"] != admission.removeprefix("explicit:"):
+        if payload["runnerVersion"] != admission.split(":", 1)[1]:
             self._error(422, "invalid_readiness_body", "Runner connection check body is invalid.")
             return
         with _connect() as connection:
@@ -803,7 +803,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         if row["acknowledged_utc"] is None:
             self._send_json(200, {"checkId": check_id, "state": "PENDING"}, cache_control="no-store")
             return
-        current = all(self._runner_version_is_current(version, minimum_runner_version(action)) for action in ACTION_PROFILES)
+        current = (version == admission.split(":", 1)[1] and
+                   all(self._runner_version_is_current(version, minimum_runner_version(action)) for action in ACTION_PROFILES))
         self._send_json(200, {"checkId": check_id, "state": "CONNECTED" if current else "UPDATE_REQUIRED",
                               "runnerVersion": version, "acknowledgedUtc": row["acknowledged_utc"]}, cache_control="no-store")
 
