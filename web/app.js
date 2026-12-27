@@ -702,6 +702,10 @@ async function initialize() {
     }));
     csrfToken = session.csrfToken;
     runnerReadinessMode = ["explicit", "automatic"].includes(session.runnerReadinessMode) ? session.runnerReadinessMode : "off";
+    // The same-origin action session is ready. Revalidate recent Runner proof
+    // after initial paint, in parallel with profile/schema reads; never wait
+    // for those unrelated requests or launch a protocol here.
+    scheduleInitialRunnerCheck();
     startupStep = 'load-profiles';
     const schema = await readJson(await fetch("/v1/viewer-schema", { cache: "no-store" }));
     profileSelect.replaceChildren();
@@ -1361,4 +1365,4 @@ document.querySelector("#clear-recent-button").addEventListener("click", () => {
 renderRecentActions();
 window.setInterval(() => { updateLiveActionTimer(latestActionState); expireRunnerSetupEvidence(); }, 1000);
 document.querySelector("#check-runner-connection").addEventListener("click", () => void checkRunnerConnection(true));
-initialize().then(scheduleInitialRunnerCheck);
+initialize();
