@@ -606,6 +606,7 @@ class HTTPTests(unittest.TestCase):
         self.play_lookups = []
         self.play_revision = 17
         self.result_fault = None
+        self.center_poll_fault = False
         fixture = self
 
         class FaultHandler(Handler):
@@ -619,6 +620,10 @@ class HTTPTests(unittest.TestCase):
                 if self.path.endswith("/result") and status == 200 and fixture.result_fault == "after-save":
                     fixture.result_fault = None
                     self.close_connection = True  # committed, but the HTTP reply was lost
+                    return
+                if self.path == "/device/v2/poll" and status == 200 and fixture.center_poll_fault:
+                    fixture.center_poll_fault = False
+                    self.close_connection = True  # committed Center claim/receipt; lose only its reply
                     return
                 return super().send(status, *args, **kwargs)
 
@@ -636,7 +641,8 @@ class HTTPTests(unittest.TestCase):
                                        revision_source=fixture_revision)
                 try:
                     ready.set()
-                    server.serve_forever()
+                    # Shorten only idle fixture shutdown polling; HTTP handling is unchanged.
+                    server.serve_forever(poll_interval=0.05)
                 finally:
                     server.remote.db.close()
         worker = threading.Thread(target=start)
@@ -1197,6 +1203,111 @@ class HTTPTests(unittest.TestCase):
         activity = self.http("GET", "/?view=activity", headers={"Tailscale-User-Login": self.server.owner})[1]
         self.assertIn("could not confirm the outcome", activity)
         self.assertEqual(self.center_action("resume-agent", "s" * 32, scope), 400)
+
+    def test_center_restart_and_discovery_receipts_with_actual_lost_poll_replies(self):
+        # Disposable loopback HTTP + SQLite only. The version coordinates
+        # mirror the known paired compatibility case, not actual PC evidence.
+        token = self.paired_token()
+        route = "/device/v2/poll"
+        owner = {"Tailscale-User-Login": self.server.owner}
+        versions = {"cafe": "2026.12.27.1", "agent": "2026.12.27.1",
+                    "controller": "2026.12.26.6"}
+        center = {"versions": dict(versions), "updates": {}, "starter_version": None,
+                  "allowed": ["restart-agent", "check-updates"], "receipt": None}
+        body = {"ready": True, "allowed": [], "center": center}
+
+        def poll():
+            code, raw = self.device(route, body, token)
+            self.assertEqual(code, 200)
+            return json.loads(raw)["job"]
+
+        def activity():
+            return self.http("GET", "/?view=activity", headers=owner)[1]
+
+        def scope():
+            return re.search(r'name="scope" value="([a-f0-9]{64})"', self.center_page())[1]
+
+        self.assertIsNone(poll())
+        page = self.center_page()
+        self.assertIn("2026.12.27.1", page)
+        self.assertIn("2026.12.26.6", page)
+        self.assertIn("Starter registration: <strong>Absent</strong>", page)
+        restart = "r" * 32
+        self.assertEqual(self.center_action("restart-agent", restart, scope(), origin="https://outside.test"), 403)
+        self.assertEqual(self.center_action("restart-agent", restart, scope()), 303)
+        self.assertEqual(poll(), {"id": restart, "action": "restart-agent"})
+        self.assertIsNone(poll())
+
+        # A confirmed result is not yet acceptable from a not-ready check-in.
+        body["ready"] = False
+        center["allowed"] = []
+        center["receipt"] = {"id": restart, "result": "center_confirmed"}
+        self.assertIsNone(poll())
+        confirmed = "A fresh Windows check-in confirmed the requested Agent state."
+        self.assertNotIn(confirmed, activity())
+        self.assertEqual(self.center_action("check-updates", "c" * 32, scope()), 400)
+
+        # Fresh ready receipt commits; lose its actual HTTP response, then
+        # resend only the receipt. The original command never returns again.
+        body["ready"] = True
+        center["allowed"] = ["restart-agent", "check-updates"]
+        self.center_poll_fault = True
+        with self.assertRaises(http.client.RemoteDisconnected):
+            poll()
+        self.assertIn(confirmed, activity())
+        self.assertIsNone(poll())
+        self.assertEqual(activity().count(confirmed), 1)
+        self.assertEqual(self.center_action("restart-agent", restart, scope()), 400)
+
+        # Update discovery cannot masquerade as a state-confirming restart
+        # or as an applied update. Only its fixed discovery result is valid.
+        check = "u" * 32
+        center["receipt"] = None
+        self.assertEqual(self.center_action("check-updates", check, scope()), 303)
+        self.assertEqual(poll(), {"id": check, "action": "check-updates"})
+        center["receipt"] = {"id": check, "result": "center_confirmed"}
+        self.assertIsNone(poll())
+        checked = "Windows completed verified release discovery."
+        self.assertNotIn(checked, activity())
+        self.assertEqual(activity().count(confirmed), 1)
+        center["updates"] = {"cafe": "available", "agent": "no_candidate"}
+        center["receipt"]["result"] = "center_checked"
+        self.center_poll_fault = True
+        with self.assertRaises(http.client.RemoteDisconnected):
+            poll()
+        self.assertIsNone(poll())
+        self.assertEqual(activity().count(checked), 1)
+        self.assertEqual(self.center_action("check-updates", check, scope()), 400)
+        page = self.center_page()
+        self.assertIn("2026.12.27.1", page)
+        self.assertIn("2026.12.26.6", page)
+        self.assertIn("Verified update available", page)
+        self.assertIn("No newer verified release found", page)
+
+        # A withheld heartbeat makes displayed evidence Unknown and controls
+        # ineligible. A later genuine claim whose reply is lost must expire
+        # without replay, rather than retry a possibly executed restart.
+        self.now += 16
+        page = self.center_page()
+        self.assertNotIn("2026.12.27.1", page)
+        self.assertNotIn("2026.12.26.6", page)
+        self.assertNotIn("Verified update available", page)
+        self.assertIn("Installed version <strong>Unknown</strong>", page)
+        lost = "l" * 32
+        self.assertEqual(self.center_action("restart-agent", lost, scope()), 400)
+        center["receipt"] = None
+        self.assertIsNone(poll())
+        self.assertEqual(self.center_action("restart-agent", lost, scope()), 303)
+        self.center_poll_fault = True
+        with self.assertRaises(http.client.RemoteDisconnected):
+            poll()
+        self.assertIsNone(poll())
+        self.now += 46
+        self.assertIn("could not confirm the outcome", activity())
+        self.assertIsNone(poll())
+        self.assertEqual(self.center_action("restart-agent", lost, scope()), 400)
+        self.assertEqual(self.wakes, 0)
+        self.assertEqual(self.play_lookups, [])
 
     def test_center_lists_exact_local_opt_in_steps_without_granting_permissions(self):
         token = self.paired_token()
