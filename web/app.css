@@ -54,6 +54,11 @@ h2 { margin: 0 0 8px; font-size: 21px; }
 .profile-panel { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) minmax(0, auto); align-items: center; gap: 12px; }
 .profile-picker { display: grid; gap: 5px; min-width: 0; }
 .profile-picker select { max-width: 100%; }
+.profile-picker:has(.profile-editor-link) { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.profile-picker:has(.profile-editor-link) label { grid-column: 1 / -1; }
+.profile-editor-link { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 6px 12px; border: 1px solid #467cad; border-radius: 8px; color: var(--text); font-weight: 700; white-space: nowrap; text-decoration: none; }
+.profile-editor-link:hover { background: var(--raised); }
+.profile-editor-link:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .profile-do-all { min-width: 96px; min-height: 44px; justify-self: end; }
 .profile-do-all:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .profile-panel .profile-do-all-description { grid-column: 1 / -1; margin: 0; font-size: 13px; }

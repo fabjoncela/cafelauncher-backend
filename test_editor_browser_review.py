@@ -60,7 +60,22 @@ class EditorBrowserReview(unittest.TestCase):
                                 expect(reset_page.locator("#reset-status")).to_contain_text("Password changed")
                             page = context.new_page()
                             reset_profile(page,password)
-                            page.goto(origin + "/editor")
+                            # Actual dashboard link, including minimum viewport;
+                            # navigation itself must not issue an action ticket.
+                            page.goto(origin + "/")
+                            edit_link = page.get_by_role("link", name="Edit Profile", exact=True)
+                            expect(edit_link).to_be_visible()
+                            expect(edit_link).to_have_attribute("href", "/editor")
+                            page.set_viewport_size({"width": 320, "height": 720})
+                            edit_link.scroll_into_view_if_needed()
+                            expect(edit_link).to_be_in_viewport()
+                            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
+                            page.set_viewport_size({"width": 1280, "height": 720})
+                            edit_link.click()
+                            self.assertEqual(page.url, origin + "/editor")
+                            expect(page.locator("#auth-panel")).to_be_visible()
+                            with server._connect() as db:
+                                self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0], 0)
                             page.locator("#login-profile").select_option("FabMode")
                             page.locator("#profile-password").fill(password)
                             with page.expect_response(lambda r: r.url.endswith("/v1/editor/profiles/FabMode")) as got:
