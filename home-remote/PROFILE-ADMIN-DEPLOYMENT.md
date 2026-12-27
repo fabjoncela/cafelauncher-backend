@@ -1,4 +1,9 @@
-# Dedicated private Profile Admin (review, default off)
+# Dedicated private Profile Admin (approved pilot; default off for new hosts)
+
+The approved December 27 ProDesk deployment is recorded in the
+[current operational checkpoint](CURRENT-EDITOR-RUNNER-CHECKPOINT.md).
+The instructions below remain the required provisioning/recovery runbook for
+new hosts; do not rerun against an already healthy installation.
 
 The Home Remote user unit intentionally uses PrivateTmp. On a per-user systemd
 manager, that setting can implicitly create a restricted user namespace; the
@@ -30,7 +35,7 @@ actions and HTTPS route are not relocated or restarted just to provision it.
   global policy or user manager modification. Keep all existing controls and
   home/private route healthy.
 
-## Planned deployment (requires separate owner approval)
+## New-host deployment (requires separate owner approval)
 
 1. Keep both editor/admin feature flags off until the exact reviewed source and
    hosted tests pass. Select exact verified public backend release identity.
