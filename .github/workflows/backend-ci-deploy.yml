@@ -63,6 +63,9 @@ jobs:
       - name: Exercise real browser against disposable loopback HTTPS editor
         if: matrix.python-version == '3.10'
         run: python -B -m unittest -v test_editor_browser_review
+      - name: Exercise passive Runner receipt in disposable Chromium
+        if: matrix.python-version == '3.10'
+        run: python -B -m unittest -v test_runner_browser_review
       - name: Verify exact vendored editor source
         run: python -B tools/verify_editor_review_source.py --launcher-root launcher-editor-source
       - name: Verify exact pinned local CS2 preview source
