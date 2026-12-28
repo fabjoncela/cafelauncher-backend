@@ -36,6 +36,21 @@ identities; do not infer them from the public status revision.
   proof of current process or Steam/CS2 health. Initial page paint never starts
   a protocol; absent/expired/wrong-version evidence remains Unknown.
 
+## Backend CI and delivery ordering
+
+The public backend CI runs the Python 3.10/3.14 matrix and the pinned
+Python 3.10 disposable Chromium browser fixtures as independent hosted jobs.
+Both existing Python matrix legs and the browser job must succeed before the
+protected, serialized main deployment can begin. Keep the exact launcher/source
+parity checks, private socket authority tests, browser fixtures, push deploy-scope
+check and exact-SHA health/rollback deployment command; preserve their
+existing event conditions.
+The browser job needs only this backend checkout, not the external launcher
+parity checkouts. If required branch status checks are configured in the future,
+require both Python check names and `Disposable browser tests (Python 3.10)`.
+This changes CI scheduling only, not the public/private service authority,
+production approvals, deployed code or paired-PC acceptance.
+
 ## Shared Managed Cafe and Web Runner profile backend
 
 Managed Cafe Edit Profile and the public Web Runner **Edit Profile** surface
