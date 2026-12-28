@@ -28,7 +28,13 @@ async function run(){
  const beforeStage=requests.length;assert(api.stageViewmodel(vm),"typed viewmodel staged");
  assert(api.dirty()&&el("apply-profile").disabled&&requests.length===beforeStage,"draft blocks Apply and sends nothing");
  assert(api.collect().cfg==="example"&&api.collect().cfgEdits.viewmodel.viewmodel_fov.value==="68","opaque cfg unchanged, typed draft only");
- assert(!api.stageViewmodel({...vm,binds:{K:{action:"switchhands"}}}),"unsupported binds refused");
+ assert(!api.stageViewmodel({...vm,binds:{K:{action:"exec"}}}),"arbitrary binds refused");
+ assert(!api.stageViewmodel({...vm,binds:{K:{action:"switchhands"},V:{action:"switchhands"}}}),"multiple binds refused");
+ assert(api.stageViewmodel({...vm,binds:{K:{action:"switchhands"}}})&&api.collect().cfgEdits.handSwitch.key==="K","exact one hand-switch drafted");
+ assert(api.stageViewmodel({reviewOnly:true,convars:{},binds:{K:{action:"switchhands"}}})&&!api.collect().cfgEdits.viewmodel,"bind-only draft supported");
+ api.controls.get("profile.VoicePushToTalkKey").value="V";
+ assert(!api.stageViewmodel({...vm,binds:{V:{action:"switchhands"}}}),"draft push-to-talk collision refused");
+ api.controls.get("profile.VoicePushToTalkKey").value="";
  api.clearViewmodelStage();assert(!api.dirty()&&!api.collect().cfgEdits,"clear draft is local");
 
  api.controls.get("profile.Width").value="1600";assert(!api.controls.has("graphics.DisplayPolicy"),"canonical DisplayPolicy not editable");api.controls.get("settings.Width").value="1024";api.controls.get("profile.RefreshHz").value="300";api.controls.get("settings.RefreshHz").value="240";

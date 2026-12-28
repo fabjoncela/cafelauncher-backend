@@ -584,6 +584,31 @@ class PrivateEditorTests(unittest.TestCase):
         self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"requestId":self.request_id()})[0],409)
         with server._connect() as db:self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0],0)
 
+    def test_hand_switch_scoped_exact_existing_bind_and_collision_refusal(self):
+        from validation import apply_editor_cfg_edits
+        patch={"handSwitch":{"key":"V","action":"switchhands"}}
+        cfg='sensitivity "1.25"\r\nbind "MOUSE4" "+voicerecord"\r\nbind "K" "other;safe"\n'
+        new=apply_editor_cfg_edits(cfg,patch,voice_keys=("MOUSE4","MOUSE4"))
+        self.assertEqual(new,cfg+'bind "V" "switchhands"\r\n')
+        self.assertEqual(apply_editor_cfg_edits(new,patch,voice_keys=("MOUSE4","MOUSE4")),new)
+        for bad in ('bind "v" "+voicerecord"\n','bind V jump\n','unbind V\n','bind V "switchhands"\nbind v switchhands\n','alias x "bind V switchhands"\n','bind K "bind V switchhands"\n','unbindall\n','bindtoggle V convar\n','binddefaults\n','echo x; bind V switchhands\n','bind V switchhands //comment\u2028bind V +attack\n'):
+            with self.assertRaises(ValueError):apply_editor_cfg_edits(cfg+bad,patch,voice_keys=("", ""))
+        for edit in ({"key":"v","action":"switchhands"},{"key":"V","action":"exec"},{"key":"V;X","action":"switchhands"},{"key":"V","action":"switchhands","other":1}):
+            with self.assertRaises(ValueError):apply_editor_cfg_edits(cfg,{"handSwitch":edit},voice_keys=("", ""))
+        for context in (("V",""),("","V"),None):
+            with self.assertRaises(ValueError):apply_editor_cfg_edits(cfg,patch,voice_keys=context)
+        cookie,csrf=self.authenticate();current=self.current(cookie)
+        payload={**self.save_payload(current),"cfgEdits":patch}
+        self.assertEqual(self.save("OliMode",cookie,csrf,payload)[0],403)
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"profile":{**payload["profile"],"VoicePushToTalkKey":"V"}})[0],422)
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"cfg":current["cfg"]+'bind V jump\n'})[0],422)
+        self.assertEqual(self.current(cookie),current)
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],200)
+        after=self.current(cookie);self.assertEqual(after["cfg"],current["cfg"]+'bind "V" "switchhands"\n')
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[1]["Idempotent-Replay"],"true")
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"requestId":self.request_id()})[0],409)
+        with server._connect() as db:self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0],0)
+
     def test_viewmodel_typed_exact_line_preservation_and_refusal(self):
         from validation import apply_editor_viewmodel_edits
         custom={"viewmodel":{"viewmodel_fov":{"kind":"set","value":"67.5"},"viewmodel_presetpos":{"kind":"set","value":"0"}}}

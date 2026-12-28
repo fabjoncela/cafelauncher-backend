@@ -417,7 +417,7 @@ def apply_editor_viewmodel_edits(cfg: str, patch: object) -> str:
     return _apply_editor_standalone(cfg, parsed)
 
 
-def _apply_editor_standalone(cfg: str, parsed: dict) -> str:
+def _validate_editor_cfg_boundaries(cfg: str) -> None:
     # Standalone-line rewriting is only admitted when CFG lexical boundaries
     # are unambiguous. A multiline quoted value, block comment or continued
     # command could otherwise make a visually standalone target line opaque.
@@ -444,6 +444,10 @@ def _apply_editor_standalone(cfg: str, parsed: dict) -> str:
             i += 1
         if quoted or line[:i].rstrip().endswith("\\"):
             raise ValueError("Ambiguous CFG continuation.")
+
+
+def _apply_editor_standalone(cfg: str, parsed: dict) -> str:
+    _validate_editor_cfg_boundaries(cfg)
     newline = "\r\n" if "\r\n" in cfg else "\n"
     result = cfg
     for key in sorted(parsed):
@@ -568,8 +572,8 @@ def decode_editor_crosshair(code: object) -> dict:
     return values
 
 
-def apply_editor_cfg_edits(cfg: str, patch: object) -> str:
-    if not isinstance(patch, dict) or not patch or not set(patch) <= {"viewmodel", "crosshair"}:
+def apply_editor_cfg_edits(cfg: str, patch: object, *, voice_keys=None) -> str:
+    if not isinstance(patch, dict) or not patch or not set(patch) <= {"viewmodel", "crosshair", "handSwitch"}:
         raise ValueError("Unsupported typed CFG edit.")
     if "viewmodel" in patch:
         cfg = apply_editor_viewmodel_edits(cfg, {"viewmodel": patch["viewmodel"]})
@@ -591,4 +595,52 @@ def apply_editor_cfg_edits(cfg: str, patch: object) -> str:
             if replacements <= parsed.keys():
                 parsed[old]=None
         cfg = _apply_editor_standalone(cfg, parsed)
+    if "handSwitch" in patch:
+        if not isinstance(voice_keys, tuple) or len(voice_keys) != 2 or not all(isinstance(k,str) for k in voice_keys):
+            raise ValueError("Missing voice key context.")
+        cfg = _apply_editor_hand_switch(cfg, patch["handSwitch"], voice_keys)
     return cfg
+
+
+def _apply_editor_hand_switch(cfg: str, edit: object, voice_keys: tuple) -> str:
+    # Exactly one explicit existing native action, not arbitrary command text.
+    if (not isinstance(edit, dict) or set(edit) != {"key", "action"} or
+        edit["action"] != "switchhands" or not isinstance(edit["key"], str) or
+        not re.fullmatch(r"[A-Z0-9_]{1,24}", edit["key"], re.ASCII)):
+        raise ValueError("Unsupported hand-switch bind.")
+    key=edit["key"]
+    if key in voice_keys:
+        raise ValueError("Hand-switch key conflicts with push-to-talk.")
+    _validate_editor_cfg_boundaries(cfg)
+    # A quoted key may be punctuation or another opaque existing key. Parse
+    # to establish identity, never modify it. Any disguised/multi-command
+    # bind, unbindall, alias containing bind or duplicate target refuses save.
+    bind_token=re.compile(r"(?<![A-Za-z0-9_])(?:bind|unbind|unbindall|bindtoggle|binddefaults)(?![A-Za-z0-9_])",re.I|re.ASCII)
+    key_part=r'(?:"(?P<qkey>[^"\r\n]+)"|(?P<key>[^ \t/;"\r\n]+))'
+    bind_line=re.compile(r'[ \t]*bind[ \t]+'+key_part+r'[ \t]+(?:"(?P<qcmd>(?:\\.|[^"\\])*)"|(?P<cmd>[^ \t/;"\r\n]+))[ \t]*(?://[^\r\n]*)?(?:\r?\n)?',re.I|re.ASCII)
+    unbind_line=re.compile(r'[ \t]*unbind[ \t]+'+key_part+r'[ \t]*(?://[^\r\n]*)?(?:\r?\n)?',re.I|re.ASCII)
+    found=0
+    for line in re.split(r"(?<=\n)",cfg):
+        if line.lstrip(" \t").startswith("//") or not bind_token.search(line):
+            continue
+        m=bind_line.fullmatch(line)
+        if m:
+            cmd=m["qcmd"] if m["qcmd"] is not None else m["cmd"]
+            if bind_token.search(cmd):
+                raise ValueError("Ambiguous existing bind command.")
+        else:
+            m=unbind_line.fullmatch(line)
+            if not m:
+                raise ValueError("Ambiguous existing bind command.")
+            cmd=None
+        existing_key=(m["qkey"] if m["qkey"] is not None else m["key"])
+        if existing_key.upper()==key:
+            found+=1
+            if found>1 or cmd is None or cmd.lower()!="switchhands":
+                raise ValueError("Existing hand-switch key is assigned or ambiguous.")
+    if found:
+        return cfg  # exact existing assignment needs no rewrite
+    newline="\r\n" if "\r\n" in cfg else "\n"
+    if cfg and not cfg.endswith("\n"):
+        cfg+=newline
+    return cfg+'bind "'+key+'" "switchhands"'+newline

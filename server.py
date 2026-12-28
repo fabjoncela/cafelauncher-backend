@@ -2284,7 +2284,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             if "cfgEdits" in payload:
                 if actor != "player":
                     raise ValueError("Unsupported admin typed CFG edit.")
-                cfg = validate_cfg(apply_editor_cfg_edits(cfg, payload["cfgEdits"]), max_bytes=MAX_CFG_BYTES)
+                cfg = validate_cfg(apply_editor_cfg_edits(cfg, payload["cfgEdits"], voice_keys=(profile["VoicePushToTalkKey"], json.loads(row["profile_json"]).get("VoicePushToTalkKey", ""))), max_bytes=MAX_CFG_BYTES)
             profile_json = _json_bytes(profile).decode("utf-8")
             graphics_json = _json_bytes(graphics).decode("utf-8")
         except (ValueError, TypeError, RecursionError):

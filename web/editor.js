@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const PROFILE_FIELDS = ["PointerSpeed","LogitechDPI","DisableAcceleration","ApplyNvidia","Width","Height","RefreshHz","Vibrance","Hue","ScalingMode","VoicePushToTalkKey","LaunchApps","LaunchWebsiteEnabled"];
 const GRAPHICS_FIELDS = ["RefreshPolicy","ScalingMode"];
 const SETTING_FIELDS = ["Width","Height","RefreshHz","AspectRatioMode","Fullscreen","MSAASamples","ShadowQuality","DynamicShadows","TextureDetail","ShaderQuality","ParticleDetail","AmbientOcclusion","HDRDetail","NvidiaReflex","TextureFiltering","FSRDetail","VSync","CMAA"];
-let csrf="", sessionProfile="", schema=null, current=null, controls=new Map(), runnerActionsAvailable=false, pendingSave=null, busy=false, viewEpoch=0, draftLoaded=false, applyUncertain=false, stagedViewmodel=null, stagedCrosshair=null;
+let csrf="", sessionProfile="", schema=null, current=null, controls=new Map(), runnerActionsAvailable=false, pendingSave=null, busy=false, viewEpoch=0, draftLoaded=false, applyUncertain=false, stagedViewmodel=null, stagedCrosshair=null, stagedHandSwitch=null;
 const status = text => $("status").textContent=text;
 const profileName = () => current?.profile?.ProfileName;
 const route = name => "/v1/editor/profiles/"+encodeURIComponent(name);
@@ -33,7 +33,7 @@ function collect() {
     const value=input.type==="checkbox"?raw:typeof input.originalValue==="number"&&raw!==""&&Number.isInteger(n)&&String(n)===raw?n:raw;
     if(scope==="profile")p[name]=value;else if(scope==="graphics")g[name]=value;else if(scope==="settings")g.Settings[name]=value;
   }
-  const cfgEdits={...(stagedViewmodel?{viewmodel:stagedViewmodel}:{}),...(stagedCrosshair?{crosshair:{shareCode:stagedCrosshair}}:{})};
+  const cfgEdits={...(stagedViewmodel?{viewmodel:stagedViewmodel}:{}),...(stagedCrosshair?{crosshair:{shareCode:stagedCrosshair}}:{}),...(stagedHandSwitch?{handSwitch:stagedHandSwitch}:{})};
   return {profile:p,graphics:g,cfg:current.cfg,...(Object.keys(cfgEdits).length?{cfgEdits}:{})};
 }
 function stable(value) {
@@ -55,7 +55,7 @@ function refreshControls() {
   $("discard").disabled=busy||(!current&&!pendingSave);
   for(const id of ["save","history","graphics-history"])$(id).disabled=!ready;
   $("stage-viewmodel").disabled=!ready;
-  $("clear-viewmodel-stage").disabled=!ready||!stagedViewmodel;
+  $("clear-viewmodel-stage").disabled=!ready||(!stagedViewmodel&&!stagedHandSwitch);
   $("editor-viewmodel-text").disabled=!ready;
   $("stage-crosshair").disabled=!ready;
   $("clear-crosshair-stage").disabled=!ready||!stagedCrosshair;
@@ -67,7 +67,7 @@ function refreshControls() {
   for(const id of ["history-list","graphics-history-list"])for(const button of $(id).querySelectorAll("button"))button.disabled=!ready;
 }
 function clearView() {
-  viewEpoch++;current=null;draftLoaded=false;controls.clear();stagedViewmodel=null;stagedCrosshair=null;
+  viewEpoch++;current=null;draftLoaded=false;controls.clear();stagedViewmodel=null;stagedCrosshair=null;stagedHandSwitch=null;
   $("editor-viewmodel-text").value="";$("viewmodel-stage-status").textContent="No viewmodel changes staged.";
   $("editor-crosshair-code").value="";$("crosshair-stage-status").textContent="No crosshair changes staged.";
   $("fields").replaceChildren();$("history-list").replaceChildren();$("graphics-history-list").replaceChildren();$("revision").textContent="";
@@ -191,10 +191,16 @@ async function history(graphicsOnly=false) {
 }
 function stageViewmodel(result) {
   if(!current||pendingSave||sessionProfile!==profileName())return false;
-  if(!result||result.reviewOnly!==true||Object.keys(result.binds||{}).length||!Object.keys(result.convars||{}).length)return false;
+  if(!result||result.reviewOnly!==true)return false;
+  const bindRows=Object.entries(result.binds||{}), convarCount=Object.keys(result.convars||{}).length;
+  if(bindRows.length>1||(!convarCount&&!bindRows.length))return false;
+  if(bindRows.length&&(!/^[A-Z0-9_]{1,24}$/.test(bindRows[0][0])||bindRows[0][1]?.action!=="switchhands"||Object.keys(bindRows[0][1]).length!==1))return false;
+  const hand=bindRows.length?{key:bindRows[0][0], action:"switchhands"}:null;
+  if(hand&&(current.profile.VoicePushToTalkKey===hand.key||collect().profile.VoicePushToTalkKey===hand.key))return false;
   // Values are only a draft; the server independently checks the exact typed
   // fields, ranges and destination CFG before committing the existing CAS save.
-  stagedViewmodel=JSON.parse(JSON.stringify(result.convars));
+  stagedViewmodel=convarCount?JSON.parse(JSON.stringify(result.convars)):null;
+  stagedHandSwitch=hand;
   $("viewmodel-stage-status").textContent="Viewmodel changes staged for "+profileName()+". Save explicitly; no action has run.";
   refreshControls();return true;
 }
@@ -208,12 +214,12 @@ async function stageViewmodelText() {
     if(!bound(name,epoch,revision,digest)||sessionProfile!==name)return;
     if(!stageViewmodel(viewmodelPreviewReview(text)))throw Error("Unsupported staged settings.");
   }catch{
-    $("viewmodel-stage-status").textContent="Unable to stage viewmodel. Enter supported settings without binds. Existing staged changes remain unchanged.";
+    $("viewmodel-stage-status").textContent="Unable to stage viewmodel. Enter supported settings and at most one unused hand-switch key. Existing staged changes remain unchanged.";
   }finally{busy=false;refreshControls();}
 }
 function clearViewmodelStage() {
   if(busy||pendingSave||!current)return;
-  stagedViewmodel=null;$("editor-viewmodel-text").value="";
+  stagedViewmodel=null;stagedHandSwitch=null;$("editor-viewmodel-text").value="";
   $("viewmodel-stage-status").textContent="No viewmodel changes staged.";refreshControls();
 }
 async function stageCrosshairText() {
