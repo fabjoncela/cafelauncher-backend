@@ -417,8 +417,12 @@ def apply_editor_viewmodel_edits(cfg: str, patch: object) -> str:
     # Standalone-line rewriting is only admitted when CFG lexical boundaries
     # are unambiguous. A multiline quoted value, block comment or continued
     # command could otherwise make a visually standalone target line opaque.
-    for raw_line in cfg.split("\n"):
-        line = raw_line.removesuffix("\r")
+    if any(c in cfg for c in ("\u0085", "\u2028", "\u2029")):
+        raise ValueError("Ambiguous CFG line boundary.")
+    raw_lines = cfg.split("\n")
+    for index, raw_line in enumerate(raw_lines):
+        # A trailing CR is canonical only when followed by an actual LF.
+        line = raw_line.removesuffix("\r") if index < len(raw_lines) - 1 else raw_line
         if "\r" in line or any(ord(c) < 32 and c != "\t" for c in line):
             raise ValueError("Ambiguous CFG line boundary.")
         quoted = False

@@ -537,6 +537,10 @@ class PrivateEditorTests(unittest.TestCase):
                          cfg.replace("60  // kept",'"67.5"  // kept')+'viewmodel_presetpos "0"\r\n')
         for ambiguous in ('viewmodel_fov 60\nviewmodel_fov 61\n','alias test "viewmodel_fov 60"\n','viewmodel_fov 60; echo hi\n'):
             with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg+ambiguous,custom)
+        for separator in ("\u0085", "\u2028", "\u2029", "\v", "\f", "\x1c", "\x1d", "\x1e", "\r"):
+            hidden = 'sensitivity "1.25"\nviewmodel_fov 60 //comment' + separator + 'viewmodel_fov 67\n'
+            with self.assertRaises(ValueError):apply_editor_viewmodel_edits(hidden,custom)
+        with self.assertRaises(ValueError):apply_editor_viewmodel_edits('sensitivity "1.25"\nviewmodel_fov 60\r',custom)
         for opaque in ('alias test "open\nviewmodel_fov 60\n"\n', '/* begin\nviewmodel_fov 60\n*/\n', 'echo continued\\\nviewmodel_fov 60\n'):
             with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg+opaque,custom)
         with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg,{"viewmodel":{"viewmodel_fov":{"kind":"set","value":"69"},"viewmodel_presetpos":{"kind":"set","value":"0"}}})
