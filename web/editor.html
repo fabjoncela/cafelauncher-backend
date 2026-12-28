@@ -57,7 +57,7 @@
     </section>
     <section class="card">
       <h2>Viewmodel settings</h2>
-      <p>Paste supported viewmodel values for this profile only. Staging replaces the previous staged viewmodel change, not the saved CFG. An optional single hand-switch bind is supported if the key is not already assigned or used for push-to-talk. Save explicitly to create a revision.</p>
+      <p>Paste supported viewmodel values for this profile only. Staging replaces the previous staged viewmodel change, not the saved CFG. An optional single hand-switch bind is supported when the saved CFG and profile have no conflicting key. Existing aliases or external CFG commands can prevent verification; in-game bindings are not inspected. Save explicitly to create a revision.</p>
       <label for="editor-viewmodel-text">Viewmodel commands</label>
       <textarea id="editor-viewmodel-text" rows="4" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="viewmodel_fov 68"></textarea>
       <div class="toolbar"><button id="stage-viewmodel" type="button" disabled>Stage viewmodel settings</button><button id="clear-viewmodel-stage" type="button" disabled>Discard staged viewmodel</button></div>

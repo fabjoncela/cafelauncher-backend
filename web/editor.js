@@ -214,7 +214,7 @@ async function stageViewmodelText() {
     if(!bound(name,epoch,revision,digest)||sessionProfile!==name)return;
     if(!stageViewmodel(viewmodelPreviewReview(text)))throw Error("Unsupported staged settings.");
   }catch{
-    $("viewmodel-stage-status").textContent="Unable to stage viewmodel. Enter supported settings and at most one unused hand-switch key. Existing staged changes remain unchanged.";
+    $("viewmodel-stage-status").textContent="Unable to stage viewmodel. Enter supported settings and at most one hand-switch key without a saved profile conflict. Existing staged changes remain unchanged.";
   }finally{busy=false;refreshControls();}
 }
 function clearViewmodelStage() {
