@@ -32,6 +32,10 @@ class EditorBrowserReview(unittest.TestCase):
                 server._initialize()
                 with server._connect() as db:
                     db.execute("INSERT INTO profile_revisions(profile_name, revision, created_utc, profile_json, graphics_json, cfg_text) VALUES (?, 1, ?, ?, ?, ?)", ("FabMode", server._utc_now(), json.dumps(profile_payload()), json.dumps(graphics_payload()), 'sensitivity "1.2"\n'))
+                    source_graphics=graphics_payload("ArliMode")
+                    source_graphics["RefreshPolicy"]="Highest";source_graphics["ScalingMode"]=5
+                    source_graphics["Settings"].update(Width=1600,Height=900);source_graphics["Settings"].pop("RefreshHz")
+                    db.execute("INSERT INTO profile_revisions(profile_name, revision, created_utc, profile_json, graphics_json, cfg_text) VALUES (?, 1, ?, ?, ?, ?)", ("ArliMode", server._utc_now(), json.dumps(profile_payload("ArliMode")), json.dumps(source_graphics), 'sensitivity "2.5"\n'))
                 httpd = server.BoundedHTTPServer(("127.0.0.1", 0), server.ApiHandler)
                 origin = f"https://localhost:{httpd.server_address[1]}"
                 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -190,6 +194,29 @@ class EditorBrowserReview(unittest.TestCase):
                             with server._connect() as db:
                                 self.assertEqual(db.execute("SELECT MAX(revision) FROM profile_revisions").fetchone()[0], 1)
                                 self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0], 0)
+                            # Copy only public saved source graphics into controls in place.
+                            page.locator('input[name="profile.Width"]').fill("invalid 0016")
+                            page.locator('input[name="profile.LaunchApps"]').uncheck()
+                            page.locator("#copy-graphics-source").select_option("ArliMode")
+                            with page.expect_response(lambda r: r.url == origin+"/v1/graphics/ArliMode") as copy_response:
+                                page.locator("#copy-graphics").click()
+                            self.assertEqual(copy_response.value.status,200)
+                            self.assertEqual(copy_response.value.request.method,"GET")
+                            self.assertNotIn("cookie",copy_response.value.request.all_headers())
+                            expect(page.locator("#copy-graphics-status")).to_contain_text("ArliMode revision 1")
+                            expect(page.locator('input[name="profile.Width"]')).to_have_value("invalid 0016")
+                            expect(page.locator('input[name="profile.LaunchApps"]')).not_to_be_checked()
+                            expect(page.locator('input[name="settings.Width"]')).to_have_value("1600")
+                            expect(page.locator('input[name="settings.Height"]')).to_have_value("900")
+                            expect(page.locator('input[name="settings.RefreshHz"]')).to_have_value("")
+                            expect(page.locator('input[name="graphics.RefreshPolicy"]')).to_have_value("Highest")
+                            expect(page.locator('input[name="graphics.ScalingMode"]')).to_have_value("5")
+                            expect(page.locator("#viewmodel-stage-status")).to_contain_text("staged for FabMode")
+                            expect(page.locator("#crosshair-stage-status")).to_contain_text("Existing staged changes remain unchanged")
+                            expect(page.locator("#apply-profile")).to_be_disabled()
+                            with server._connect() as db:
+                                self.assertEqual(db.execute("SELECT COUNT(*) FROM profile_revisions").fetchone()[0],2)
+                                self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0],0)
                             # Actual browser form namespaces and a durable disposable save.
                             page.locator('input[name="profile.Width"]').fill("1600")
                             page.locator('input[name="settings.Width"]').fill("1024")
@@ -206,6 +233,12 @@ class EditorBrowserReview(unittest.TestCase):
                                 self.assertEqual(json.loads(row["profile_json"])["Width"], 1600)
                                 self.assertEqual(json.loads(row["graphics_json"])["Settings"]["Width"], 1024)
                                 self.assertEqual(json.loads(row["graphics_json"])["DisplayPolicy"], "ApplyPreset")
+                                self.assertEqual(json.loads(row["graphics_json"])["Settings"]["Height"],900)
+                                self.assertNotIn("RefreshHz",json.loads(row["graphics_json"])["Settings"])
+                                self.assertFalse(json.loads(row["profile_json"])["LaunchApps"])
+                                source_row=db.execute("SELECT graphics_json,cfg_text FROM profile_revisions WHERE profile_name='ArliMode'").fetchone()
+                                self.assertEqual(json.loads(source_row["graphics_json"]),source_graphics)
+                                self.assertEqual(source_row["cfg_text"],'sensitivity "2.5"\n')
                             page.locator("#history").click()
                             page.locator("#history-list li").filter(has_text="Revision 1").get_by_role("button").click()
                             expect(page.locator("#status")).to_contain_text("unsaved draft")

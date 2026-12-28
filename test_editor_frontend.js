@@ -10,17 +10,18 @@ class El {
  replaceChildren(...xs){this.children=[...xs];if(this.tagName==="select")this.value="";}
  querySelectorAll(tag){return this.children.flatMap(x=>x.tagName===tag?[x]:x.querySelectorAll?.(tag)||[]);}
 }
-const elems=new Map(),document={getElementById(id){if(!elems.has(id))elems.set(id,new El(id==="profile-select"?"select":"div"));return elems.get(id);},createElement(tag){return new El(tag);}};
+const elems=new Map(),document={getElementById(id){if(!elems.has(id))elems.set(id,new El(["profile-select","copy-graphics-source"].includes(id)?"select":"div"));return elems.get(id);},createElement(tag){return new El(tag);}};
 const el=id=>document.getElementById(id);
 const responses=[], requests=[];
-const fetch=async (url,options)=>{requests.push({url,options});if(!responses.length)throw Error("Unexpected fetch "+url);const r=responses.shift();if(r instanceof Error)throw r;const v=await r;return {ok:v.status===undefined||v.status<400,status:v.status??200,json:async()=>v.body??v};};
+const fetch=async (url,options)=>{requests.push({url,options});if(!responses.length)throw Error("Unexpected fetch "+url);const r=responses.shift();if(r instanceof Error)throw r;const v=await r;return {ok:v.status===undefined||v.status<400,status:v.status??200,headers:{get:n=>v.headers?.[n]??null},json:async()=>v.body??v};};
 const crypto={getRandomValues(x){x.fill(2);return x;}}, btoa=()=> "A".repeat(43);let confirms=true;
 const confirm=()=>confirms;
 const profiles=["FabMode"];
 el("login-profile").value="FabMode";el("profile-password").value="fixture-editor-password";
-const loginResponse={csrfToken:"csrf",schema:{profiles:profiles.map(name=>({name})),fields:{}},runnerActionsAvailable:true,profileName:"FabMode",authMethod:"profile-password"};
-const mk=(name,rev)=>({profile:{ProfileName:name,PointerSpeed:10,LogitechDPI:800,DisableAcceleration:true,ApplyNvidia:true,Width:1920,Height:1080,RefreshHz:300,Vibrance:75,Hue:-1,ScalingMode:2,VoicePushToTalkKey:"",LaunchApps:true,LaunchWebsiteEnabled:true},graphics:{DisplayPolicy:"ApplyPreset",RefreshPolicy:"Exact",ScalingMode:"Gpu",Settings:Object.fromEntries(["Width","Height","RefreshHz","AspectRatioMode","Fullscreen","MSAASamples","ShadowQuality","DynamicShadows","TextureDetail","ShaderQuality","ParticleDetail","AmbientOcclusion","HDRDetail","NvidiaReflex","TextureFiltering","FSRDetail","VSync","CMAA"].map((s,i)=>[s,[1280,960,240][i]??0]))},cfg:"example",revision:rev,baseDigest:"a".repeat(64)});
-const api=new Function("document","fetch","crypto","btoa","confirm",source+"\nreturn {collect,dirty,history,load,save,discard,apply,authenticate,stageViewmodel,clearViewmodelStage,controls,get pending(){return pendingSave},get current(){return current},get busy(){return busy}}")(document,fetch,crypto,btoa,confirm);
+const canonical=require("./web/editor-review/shared-schema-v1.json");
+const loginResponse={csrfToken:"csrf",schema:{profiles:profiles.map(name=>({name})),fields:{},graphicsCopy:{profiles:["FabMode","ArliMode"],rules:canonical.catalogue.graphicsRules,required:canonical.catalogue.requiredGraphicsSettings}},runnerActionsAvailable:true,profileName:"FabMode",authMethod:"profile-password"};
+const mk=(name,rev)=>({profile:{ProfileName:name,PointerSpeed:10,LogitechDPI:800,DisableAcceleration:true,ApplyNvidia:true,Width:1920,Height:1080,RefreshHz:300,Vibrance:75,Hue:-1,ScalingMode:2,VoicePushToTalkKey:"",LaunchApps:true,LaunchWebsiteEnabled:true},graphics:{DisplayPolicy:"ApplyPreset",RefreshPolicy:"Exact",ScalingMode:2,Settings:Object.fromEntries(["Width","Height","RefreshHz","AspectRatioMode","Fullscreen","MSAASamples","ShadowQuality","DynamicShadows","TextureDetail","ShaderQuality","ParticleDetail","AmbientOcclusion","HDRDetail","NvidiaReflex","TextureFiltering","FSRDetail","VSync","CMAA"].map((s,i)=>[s,[1280,960,240][i]??0]))},cfg:"example",revision:rev,baseDigest:"a".repeat(64)});
+const api=new Function("document","fetch","crypto","btoa","confirm",source+"\nreturn {collect,dirty,history,load,save,discard,apply,authenticate,copyGraphics,stageViewmodel,clearViewmodelStage,controls,get pending(){return pendingSave},get current(){return current},get busy(){return busy}}")(document,fetch,crypto,btoa,confirm);
 async function run(){
  responses.push(loginResponse,mk("FabMode",2));
  await api.authenticate();assert(api.current.profile.ProfileName==="FabMode","auth loaded");assert(el("profile-password").value==="","password input cleared");assert(requests[0].options.headers.Authorization===undefined&&JSON.parse(requests[0].options.body).profileName==="FabMode","exact profile password JSON, no bearer");assert(!api.dirty(),"fresh profile clean");
@@ -36,6 +37,26 @@ async function run(){
  assert(!api.stageViewmodel({...vm,binds:{V:{action:"switchhands"}}}),"draft push-to-talk collision refused");
  api.controls.get("profile.VoicePushToTalkKey").value="";
  api.clearViewmodelStage();assert(!api.dirty()&&!api.collect().cfgEdits,"clear draft is local");
+ // Copy source only, without rerender/coercion of invalid unsaved profile text.
+ assert(api.stageViewmodel(vm),"existing typed CFG stage retained during copy");
+ const copied={SchemaVersion:1,ProfileName:"ArliMode",DisplayPolicy:"ApplyPreset",RefreshPolicy:"Highest",ScalingMode:5,Settings:{...mk("ArliMode",1).graphics.Settings,Width:1600,Height:900}};delete copied.Settings.RefreshHz;
+ api.controls.get("profile.Width").value="0016invalid";api.controls.get("profile.LaunchApps").checked=false;
+ el("copy-graphics-source").value="ArliMode";
+ const sourceResponse={headers:{"ETag":'"ArliMode-7"',"X-Profile-Revision":"7"},body:copied};
+ responses.push({...sourceResponse,headers:{...sourceResponse.headers,ETag:'"ArliMode-8"'}});await api.copyGraphics();assert(api.controls.get("settings.Width").value===1280,"wrong ETag leaves draft unchanged");
+ responses.push({...sourceResponse,body:{...copied,Settings:{...copied.Settings,Width:999999}}});await api.copyGraphics();assert(api.controls.get("settings.Width").value===1280,"invalid typed graphics leave draft unchanged");
+ responses.push({...sourceResponse,body:{...copied,ProfileName:"OliMode"}});await api.copyGraphics();assert(api.controls.get("settings.Width").value===1280,"wrong source identity leaves draft unchanged");
+ let releaseCopy;responses.push(new Promise(r=>releaseCopy=r));const inFlight=api.copyGraphics();
+ assert(api.busy&&el("copy-graphics-source").disabled&&el("save").disabled,"copy locks target and Save");
+ el("copy-graphics-source").value="FabMode";releaseCopy(sourceResponse);await inFlight;
+ assert(api.controls.get("settings.Width").value===1280,"changed source selection refuses stale result");
+ el("copy-graphics-source").value="ArliMode";
+ responses.push(sourceResponse);await api.copyGraphics();
+ const copyRequest=requests.at(-1);assert(copyRequest.url==="/v1/graphics/ArliMode"&&copyRequest.options.method==="GET"&&copyRequest.options.credentials==="omit"&&copyRequest.options.redirect==="error","public read only, no credential");
+ const draft=api.collect();assert(draft.profile.Width==="0016invalid"&&draft.profile.LaunchApps===false&&draft.cfg==="example"&&draft.cfgEdits.viewmodel.viewmodel_fov.value==="68","invalid profile text and CFG stage preserved");
+ assert(draft.graphics.Settings.Width===1600&&draft.graphics.Settings.Height===900&&!Object.hasOwn(draft.graphics.Settings,"RefreshHz")&&draft.graphics.RefreshPolicy==="Highest"&&draft.graphics.ScalingMode===5&&el("apply-profile").disabled,"exact graphics copied as unsaved draft");
+ responses.push(mk("FabMode",2));await api.discard();assert(!api.dirty(),"discard clears copied draft");
+
 
  api.controls.get("profile.Width").value="1600";assert(!api.controls.has("graphics.DisplayPolicy"),"canonical DisplayPolicy not editable");api.controls.get("settings.Width").value="1024";api.controls.get("profile.RefreshHz").value="300";api.controls.get("settings.RefreshHz").value="240";
  const data=api.collect();assert(data.profile.Width===1600&&data.graphics.Settings.Width===1024&&data.graphics.DisplayPolicy==="ApplyPreset","namespaces and DisplayPolicy");assert(data.profile.RefreshHz===300&&data.graphics.Settings.RefreshHz===240,"separate Hz");

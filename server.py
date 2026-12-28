@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import error_reports
 
-from validation import PROFILE_CFG_FILES, normalize_graphics, normalize_profile, validate_cfg, viewer_schema, apply_editor_cfg_edits
+from validation import PROFILE_CFG_FILES, GRAPHICS_RULES, GRAPHICS_REQUIRED_SETTINGS, normalize_graphics, normalize_profile, validate_cfg, viewer_schema, apply_editor_cfg_edits
 
 
 APP_VERSION = "0.1.1"
@@ -2077,6 +2077,11 @@ class ApiHandler(BaseHTTPRequestHandler):
         finally:
             EDITOR_PASSWORD_KDF_SLOTS.release()
         schema = viewer_schema()
+        # Copy reads only public saved graphics. These canonical rules and
+        # source names are validation metadata, not additional editor scope.
+        schema["graphicsCopy"] = {"profiles": list(PROFILE_CFG_FILES),
+                                  "rules": GRAPHICS_RULES,
+                                  "required": sorted(GRAPHICS_REQUIRED_SETTINGS)}
         schema["profiles"] = [item for item in schema["profiles"] if item["name"] == profile]
         self._send_json(200, {
             "csrfToken": csrf_value, "expiresInSeconds": EDITOR_SESSION_TTL_SECONDS,
