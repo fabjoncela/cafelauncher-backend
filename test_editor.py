@@ -591,7 +591,7 @@ class PrivateEditorTests(unittest.TestCase):
         new=apply_editor_cfg_edits(cfg,patch,voice_keys=("MOUSE4","MOUSE4"))
         self.assertEqual(new,cfg+'bind "V" "switchhands"\r\n')
         self.assertEqual(apply_editor_cfg_edits(new,patch,voice_keys=("MOUSE4","MOUSE4")),new)
-        for bad in ('bind "v" "+voicerecord"\n','bind V jump\n','unbind V\n','bind V "switchhands"\nbind v switchhands\n','alias x "bind V switchhands"\n','bind K "bind V switchhands"\n','unbindall\n','bindtoggle V convar\n','binddefaults\n','echo x; bind V switchhands\n','bind V switchhands //comment\u2028bind V +attack\n'):
+        for bad in ('bind "v" "+voicerecord"\n','bind V jump\n','unbind V\n','bind V "switchhands"\nbind v switchhands\n','alias x "bind V switchhands"\n','bind K "bind V switchhands"\n','unbindall\n','bindtoggle V convar\n','binddefaults\n','exec custom\n','execifexists custom\n','alias switchhands "echo other"\n','alias x "other"\n','bind "\\V" "+attack"\n','bind "V " "+attack"\n','echo x; bind V switchhands\n','bind V switchhands //comment\u2028bind V +attack\n'):
             with self.assertRaises(ValueError):apply_editor_cfg_edits(cfg+bad,patch,voice_keys=("", ""))
         for edit in ({"key":"v","action":"switchhands"},{"key":"V","action":"exec"},{"key":"V;X","action":"switchhands"},{"key":"V","action":"switchhands","other":1}):
             with self.assertRaises(ValueError):apply_editor_cfg_edits(cfg,{"handSwitch":edit},voice_keys=("", ""))

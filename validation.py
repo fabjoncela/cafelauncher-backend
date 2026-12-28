@@ -614,8 +614,8 @@ def _apply_editor_hand_switch(cfg: str, edit: object, voice_keys: tuple) -> str:
     _validate_editor_cfg_boundaries(cfg)
     # A quoted key may be punctuation or another opaque existing key. Parse
     # to establish identity, never modify it. Any disguised/multi-command
-    # bind, unbindall, alias containing bind or duplicate target refuses save.
-    bind_token=re.compile(r"(?<![A-Za-z0-9_])(?:bind|unbind|unbindall|bindtoggle|binddefaults)(?![A-Za-z0-9_])",re.I|re.ASCII)
+    # bind, unbindall, alias, external exec or duplicate target refuses save.
+    bind_token=re.compile(r"(?<![A-Za-z0-9_])(?:bind|unbind|unbindall|bindtoggle|binddefaults|alias|exec|execifexists)(?![A-Za-z0-9_])",re.I|re.ASCII)
     key_part=r'(?:"(?P<qkey>[^"\r\n]+)"|(?P<key>[^ \t/;"\r\n]+))'
     bind_line=re.compile(r'[ \t]*bind[ \t]+'+key_part+r'[ \t]+(?:"(?P<qcmd>(?:\\.|[^"\\])*)"|(?P<cmd>[^ \t/;"\r\n]+))[ \t]*(?://[^\r\n]*)?(?:\r?\n)?',re.I|re.ASCII)
     unbind_line=re.compile(r'[ \t]*unbind[ \t]+'+key_part+r'[ \t]*(?://[^\r\n]*)?(?:\r?\n)?',re.I|re.ASCII)
@@ -634,6 +634,8 @@ def _apply_editor_hand_switch(cfg: str, edit: object, voice_keys: tuple) -> str:
                 raise ValueError("Ambiguous existing bind command.")
             cmd=None
         existing_key=(m["qkey"] if m["qkey"] is not None else m["key"])
+        if "\\" in existing_key or any(c.isspace() for c in existing_key):
+            raise ValueError("Ambiguous existing key identity.")
         if existing_key.upper()==key:
             found+=1
             if found>1 or cmd is None or cmd.lower()!="switchhands":
