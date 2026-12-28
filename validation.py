@@ -363,3 +363,286 @@ def validate_cfg(value: object, *, max_bytes: int = 2 * 1024 * 1024) -> str:
     if not math.isfinite(number) or number <= 0 or number > 20:
         raise ValueError("CS2 sensitivity must be a decimal number greater than 0 and at most 20.")
     return value
+
+
+# Typed own-profile viewmodel edits only. Raw player CFG stays opaque.
+_EDITOR_VIEWMODEL_CUSTOM = {
+    "viewmodel_fov": (60, 68),
+    "viewmodel_offset_x": (-2, 2.5),
+    "viewmodel_offset_y": (-2, 2),
+    "viewmodel_offset_z": (-2, 2),
+}
+_EDITOR_VIEWMODEL_KEYS = set(_EDITOR_VIEWMODEL_CUSTOM) | {"viewmodel_presetpos", "cl_prefer_lefthanded"}
+_EDITOR_VIEWMODEL_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?", re.ASCII)
+
+
+def apply_editor_viewmodel_edits(cfg: str, patch: object) -> str:
+    """Change only exact standalone allowlisted commands; fail closed on ambiguity."""
+    if not isinstance(patch, dict) or set(patch) != {"viewmodel"}:
+        raise ValueError("Unsupported typed CFG edit.")
+    edits = patch["viewmodel"]
+    if not isinstance(edits, dict) or not edits or not set(edits) <= _EDITOR_VIEWMODEL_KEYS:
+        raise ValueError("Unsupported viewmodel fields.")
+    parsed = {}
+    for key, entry in edits.items():
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid typed viewmodel edit.")
+        if entry == {"kind": "restore-default"} and key in _EDITOR_VIEWMODEL_CUSTOM:
+            parsed[key] = None
+            continue
+        if set(entry) != {"kind", "value"} or entry["kind"] != "set" or not isinstance(entry["value"], str):
+            raise ValueError("Invalid typed viewmodel value.")
+        raw = entry["value"]
+        if key in _EDITOR_VIEWMODEL_CUSTOM:
+            if len(raw) > 32 or not _EDITOR_VIEWMODEL_NUMBER.fullmatch(raw):
+                raise ValueError("Invalid viewmodel number.")
+            num = float(raw)
+            low, high = _EDITOR_VIEWMODEL_CUSTOM[key]
+            if not math.isfinite(num) or not low <= num <= high:
+                raise ValueError("Viewmodel value outside supported range.")
+        elif key == "viewmodel_presetpos":
+            if raw not in ("0", "1", "2"):
+                raise ValueError("Invalid viewmodel preset.")
+        elif raw not in ("true", "false"):
+            raise ValueError("Invalid handedness.")
+        parsed[key] = raw
+    preset = parsed.get("viewmodel_presetpos")
+    custom = set(parsed) & set(_EDITOR_VIEWMODEL_CUSTOM)
+    if preset in ("1", "2"):
+        if custom != set(_EDITOR_VIEWMODEL_CUSTOM) or any(parsed[name] is not None for name in custom):
+            raise ValueError("Built-in preset requires its exact reset set.")
+    elif custom and (preset != "0" or any(parsed[name] is None for name in custom)):
+        raise ValueError("Custom viewmodel requires preset zero and explicit values.")
+
+    return _apply_editor_standalone(cfg, parsed)
+
+
+def _validate_editor_cfg_boundaries(cfg: str) -> None:
+    # Standalone-line rewriting is only admitted when CFG lexical boundaries
+    # are unambiguous. A multiline quoted value, block comment or continued
+    # command could otherwise make a visually standalone target line opaque.
+    if any(c in cfg for c in ("\u0085", "\u2028", "\u2029")):
+        raise ValueError("Ambiguous CFG line boundary.")
+    raw_lines = cfg.split("\n")
+    for index, raw_line in enumerate(raw_lines):
+        # A trailing CR is canonical only when followed by an actual LF.
+        line = raw_line.removesuffix("\r") if index < len(raw_lines) - 1 else raw_line
+        if "\r" in line or any(ord(c) < 32 and c != "\t" for c in line):
+            raise ValueError("Ambiguous CFG line boundary.")
+        quoted = False
+        i = 0
+        while i < len(line):
+            if not quoted and line.startswith("//", i):
+                break
+            if not quoted and line.startswith(("/*", "*/"), i):
+                raise ValueError("Ambiguous CFG block comment.")
+            if line[i] == "\\" and quoted:
+                i += 2
+                continue
+            if line[i] == '"':
+                quoted = not quoted
+            i += 1
+        if quoted or line[:i].rstrip().endswith("\\"):
+            raise ValueError("Ambiguous CFG continuation.")
+
+
+def _apply_editor_standalone(cfg: str, parsed: dict) -> str:
+    _validate_editor_cfg_boundaries(cfg)
+    newline = "\r\n" if "\r\n" in cfg else "\n"
+    result = cfg
+    for key in sorted(parsed):
+        # Preserve untouched bytes, including line endings and comments.
+        # Do not rewrite aliases, multi-command lines, invalid or duplicated
+        # active target commands. The same restriction covers reset.
+        token = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(key) + r"(?![A-Za-z0-9_])", re.I | re.ASCII)
+        line_pattern = re.compile(
+            r"(?P<prefix>[ \t]*" + re.escape(key) + r"[ \t]+)"
+            r"(?P<value>\"(?:-?[0-9]+(?:\.[0-9]+)?|true|false)\"|-?[0-9]+(?:\.[0-9]+)?|true|false)"
+            r"(?P<suffix>[ \t]*(?://[^\r\n]*)?)(?P<ending>\r?\n)?",
+            re.I | re.ASCII,
+        )
+        lines = re.split(r"(?<=\n)", result)
+        found = []
+        for index, line in enumerate(lines):
+            if line.lstrip(" \t").startswith("//") or not token.search(line):
+                continue
+            match = line_pattern.fullmatch(line)
+            if match is None:
+                raise ValueError("Ambiguous existing typed CFG command.")
+            found.append((index, match))
+        if len(found) > 1:
+            raise ValueError("Duplicate active typed CFG command.")
+        value = parsed[key]
+        if found:
+            index, match = found[0]
+            if value is None:
+                lines[index] = ""
+            else:
+                lines[index] = match["prefix"] + '"' + value + '"' + match["suffix"] + (match["ending"] or "")
+            result = "".join(lines)
+        elif value is not None:
+            if result and not result.endswith("\n"):
+                result += newline
+            result += key + ' "' + value + '"' + newline
+    return result
+
+
+_EDITOR_CROSSHAIR_ALPHABET = "ABCDEFGHJKLMNOPQRSTUVWXYZabcdefhijkmnopqrstuvwxyz23456789"
+_EDITOR_CODE_TRIM = "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
+
+def decode_editor_crosshair(code: object) -> dict:
+    """Independent bounded decoder for the exact native-supported code formats.
+
+    No caller-supplied convar names or values cross the save boundary.
+    """
+    if not isinstance(code, str) or len(code) > 128:
+        raise ValueError("Invalid crosshair code format.")
+    code = code.strip(_EDITOR_CODE_TRIM)
+    legacy = bool(re.fullmatch(r"CSGO(?:-[A-Za-z0-9]{5}){5}", code, re.I | re.ASCII))
+    if legacy:
+        digits, count = code[5:].replace("-", ""), 18
+    elif re.fullmatch(r"CS[A-Za-z0-9]{44}", code, re.I | re.ASCII):
+        digits, count = code[2:], 32
+    else:
+        raise ValueError("Invalid crosshair code format.")
+    number = 0
+    for i, digit in enumerate(digits):
+        index = _EDITOR_CROSSHAIR_ALPHABET.find(digit)
+        if index < 0:
+            raise ValueError("Invalid crosshair code character.")
+        number += index * 57 ** i
+    if number >= 1 << (count * 8):
+        raise ValueError("Invalid crosshair code size.")
+    b = number.to_bytes(count, "big")
+    if sum(b[1:]) & 255 != b[0]:
+        raise ValueError("Invalid crosshair checksum.")
+    values = {}
+    def put(name, value):
+        values[name] = str(int(value)) if float(value).is_integer() else str(value)
+    def flag(name, value):
+        put(name, bool(value))
+    def word(i):
+        return int.from_bytes(b[i:i+2], "little")
+    def dword(i):
+        return int.from_bytes(b[i:i+4], "little")
+    def color(prefix, channels, i):
+        for j, channel in enumerate(channels):
+            put(prefix + "_" + channel, b[i+j])
+    if legacy and b[1] == 1:
+        u,v,w,x = b[8],b[10],b[11],b[13]
+        put("cl_crosshair_gap", (b[2]-256 if b[2]>=128 else b[2])/10)
+        flag("cl_crosshair_drawoutline", v&8)
+        put("cl_crosshair_dynamic_maxdist_splitratio", ((w>>4)&15)/10)
+        put("cl_crosshair_dynamic_splitalpha_innermod", ((v>>4)&15)/10)
+        put("cl_crosshair_dynamic_splitalpha_outermod", (w&15)/10)
+        put("cl_crosshair_dynamic_splitdist",u&7)
+        flag("cl_crosshair_recoil",u&128);flag("cl_crosshair_t",x&128)
+        put("cl_crosshair_thickness",b[12]/10)
+        put("cl_crosshaircolor_a",b[7] if x&64 else 255);color("cl_crosshaircolor","rgb",4)
+        flag("cl_crosshairdot",x&16);put("cl_crosshair_length",b[14]/10);put("cl_crosshairstyle",(x&15)>>1)
+    elif legacy and b[1] in (3,4):
+        bits=dword(10);outline=(bits>>28)&3 if b[1]==4 else int(bool(b[2]&32))
+        put("cl_crosshair_drawoutline",min(outline,2))
+        put("cl_crosshair_dynamic_maxdist_splitratio",((bits>>16)&127)/100)
+        put("cl_crosshair_dynamic_splitalpha_innermod",((bits>>7)&31)/20)
+        put("cl_crosshair_dynamic_splitalpha_outermod",(((bits>>12)&15)+6)/20)
+        put("cl_crosshair_dynamic_splitdist",bits&127);put("cl_crosshair_dynamic_spread_limit",b[9])
+        put("cl_crosshair_gap",b[7]);put("cl_crosshair_length",b[8]);flag("cl_crosshair_recoil",b[2]&16)
+        put("cl_crosshair_screen_height",word(14));flag("cl_crosshair_t",b[2]&128)
+        put("cl_crosshair_thickness",(bits>>23)&31);put("cl_crosshaircolor_a",b[6]);color("cl_crosshaircolor","rgb",3)
+        flag("cl_crosshairdot",b[2]&64);put("cl_crosshairstyle",b[2]&15)
+    elif legacy or b[1] != 1:
+        raise ValueError("Unsupported crosshair code version.")
+    else:
+        height=word(2)
+        if not height:
+            raise ValueError("Invalid crosshair screen height.")
+        bits=dword(18);gap=word(14);gap=gap-65536 if gap>=32768 else gap
+        put("cl_crosshair_drawoutline",min(b[13]>>6,2))
+        put("cl_crosshair_dynamic_maxdist_splitratio",min((bits>>21)&127,100)/100)
+        put("cl_crosshair_dynamic_splitalpha_innermod",min((bits>>7)&127,100)/100)
+        put("cl_crosshair_dynamic_splitalpha_outermod",(min((bits>>14)&127,70)+30)/100)
+        put("cl_crosshair_dynamic_splitdist",bits&127);put("cl_crosshair_dynamic_spread_limit",b[17])
+        put("cl_crosshair_gap",max(-3840,min(gap,3840)));put("cl_crosshair_length",b[16]);flag("cl_crosshair_recoil",b[4]&32)
+        put("cl_crosshair_screen_height",max(height,240));flag("cl_crosshair_t",b[4]&128)
+        put("cl_crosshair_thickness",min(b[13]&63,32));color("cl_crosshaircolor","rgb",5);put("cl_crosshaircolor_a",b[8])
+        color("cl_crosshairoutline","rgba",9);flag("cl_crosshairdot",b[4]&64);put("cl_crosshairstyle",min(b[4]&31,9))
+        put("cl_ironsight_dot_scale",min(b[22]+10,200)/100);flag("cl_ironsight_usecrosshaircolor",(bits>>28)&1)
+    return values
+
+
+def apply_editor_cfg_edits(cfg: str, patch: object, *, voice_keys=None) -> str:
+    if not isinstance(patch, dict) or not patch or not set(patch) <= {"viewmodel", "crosshair", "handSwitch"}:
+        raise ValueError("Unsupported typed CFG edit.")
+    if "viewmodel" in patch:
+        cfg = apply_editor_viewmodel_edits(cfg, {"viewmodel": patch["viewmodel"]})
+    if "crosshair" in patch:
+        edit=patch["crosshair"]
+        if not isinstance(edit, dict) or set(edit) != {"shareCode"}:
+            raise ValueError("Invalid crosshair edit.")
+        parsed=decode_editor_crosshair(edit["shareCode"])
+        # Native retirement rules: remove only exact standalone legacy commands
+        # when their modern replacement(s) are present. Ambiguity refuses save.
+        retired={
+            "cl_crosshairgap": {"cl_crosshair_gap"}, "cl_crosshairsize": {"cl_crosshair_length"},
+            "cl_crosshairthickness": {"cl_crosshair_thickness"},
+            "cl_crosshaircolor": {"cl_crosshaircolor_r","cl_crosshaircolor_g","cl_crosshaircolor_b"},
+            "cl_crosshairalpha": {"cl_crosshaircolor_a"}, "cl_crosshairusealpha": {"cl_crosshaircolor_a"},
+            "cl_crosshairgap_useweaponvalue": {"cl_crosshair_gap"}, "cl_crosshair_outlinethickness": {"cl_crosshair_drawoutline"},
+        }
+        for old, replacements in retired.items():
+            if replacements <= parsed.keys():
+                parsed[old]=None
+        cfg = _apply_editor_standalone(cfg, parsed)
+    if "handSwitch" in patch:
+        if not isinstance(voice_keys, tuple) or len(voice_keys) != 2 or not all(isinstance(k,str) for k in voice_keys):
+            raise ValueError("Missing voice key context.")
+        cfg = _apply_editor_hand_switch(cfg, patch["handSwitch"], voice_keys)
+    return cfg
+
+
+def _apply_editor_hand_switch(cfg: str, edit: object, voice_keys: tuple) -> str:
+    # Exactly one explicit existing native action, not arbitrary command text.
+    if (not isinstance(edit, dict) or set(edit) != {"key", "action"} or
+        edit["action"] != "switchhands" or not isinstance(edit["key"], str) or
+        not re.fullmatch(r"[A-Z0-9_]{1,24}", edit["key"], re.ASCII)):
+        raise ValueError("Unsupported hand-switch bind.")
+    key=edit["key"]
+    if key in voice_keys:
+        raise ValueError("Hand-switch key conflicts with push-to-talk.")
+    _validate_editor_cfg_boundaries(cfg)
+    # A quoted key may be punctuation or another opaque existing key. Parse
+    # to establish identity, never modify it. Any disguised/multi-command
+    # bind, unbindall, alias, external exec or duplicate target refuses save.
+    bind_token=re.compile(r"(?<![A-Za-z0-9_])(?:bind|unbind|unbindall|bindtoggle|binddefaults|alias|exec|execifexists)(?![A-Za-z0-9_])",re.I|re.ASCII)
+    key_part=r'(?:"(?P<qkey>[^"\r\n]+)"|(?P<key>[^ \t/;"\r\n]+))'
+    bind_line=re.compile(r'[ \t]*bind[ \t]+'+key_part+r'[ \t]+(?:"(?P<qcmd>(?:\\.|[^"\\])*)"|(?P<cmd>[^ \t/;"\r\n]+))[ \t]*(?://[^\r\n]*)?(?:\r?\n)?',re.I|re.ASCII)
+    unbind_line=re.compile(r'[ \t]*unbind[ \t]+'+key_part+r'[ \t]*(?://[^\r\n]*)?(?:\r?\n)?',re.I|re.ASCII)
+    found=0
+    for line in re.split(r"(?<=\n)",cfg):
+        if line.lstrip(" \t").startswith("//") or not bind_token.search(line):
+            continue
+        m=bind_line.fullmatch(line)
+        if m:
+            cmd=m["qcmd"] if m["qcmd"] is not None else m["cmd"]
+            if bind_token.search(cmd):
+                raise ValueError("Ambiguous existing bind command.")
+        else:
+            m=unbind_line.fullmatch(line)
+            if not m:
+                raise ValueError("Ambiguous existing bind command.")
+            cmd=None
+        existing_key=(m["qkey"] if m["qkey"] is not None else m["key"])
+        if "\\" in existing_key or any(c.isspace() for c in existing_key):
+            raise ValueError("Ambiguous existing key identity.")
+        if existing_key.upper()==key:
+            found+=1
+            if found>1 or cmd is None or cmd.lower()!="switchhands":
+                raise ValueError("Existing hand-switch key is assigned or ambiguous.")
+    if found:
+        return cfg  # exact existing assignment needs no rewrite
+    newline="\r\n" if "\r\n" in cfg else "\n"
+    if cfg and not cfg.endswith("\n"):
+        cfg+=newline
+    return cfg+'bind "'+key+'" "switchhands"'+newline

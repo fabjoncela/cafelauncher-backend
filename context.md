@@ -285,3 +285,28 @@ serving poll boundary, and closes/removes only the process-owned admitted
 socket inode. Startup remains fail-closed on any preexisting socket and does
 not infer ownership from UID/GID alone. Abrupt termination or existing stale
 node requires independently verified operator recovery, not blind deletion.
+
+
+### Typed player CFG edits (viewmodel review)
+The own-profile editor still refuses arbitrary replacement of its opaque
+CFG text. The separately scoped optional save field `cfgEdits.viewmodel`
+contains only typed viewmodel convars from the existing pure preview parser.
+The server independently checks the closed fields, numeric/boolean ranges,
+preset reset set, existing exact standalone command lines and duplicates,
+before generating the scoped edits and running existing CFG validation in
+the same authenticated revision/base-digest CAS transaction. Other CFG
+content is preserved; ambiguous aliases and multi-command target lines are
+refused. Staging is local draft-only, does not launch any Runner action,
+and explicit Save is required. Apply remains disabled until a successful
+saved revision. Admin raw replacement remains separate. Hand-switch binds
+and crosshair import are not admitted by this slice. No live profile or
+game settings were changed by the review fixtures.
+
+### Typed authenticated crosshair share-code draft (source-only review)
+- Extends the same scoped, CAS-bound `cfgEdits` save envelope with exact `crosshair.shareCode`; no raw CFG edit or arbitrary convar request is accepted. Anonymous previews are unchanged.
+- The server independently decodes bounded native-supported base57/checksum/version formats; 66 synthetic supported-code vectors match the existing browser/native-parity decoder. Missing legacy values are preserved. Standalone matching modern commands and explicitly retired legacy aliases are the only CFG text touched; ambiguous lexical boundaries or duplicate targets refuse save.
+- Signed-in crosshair and viewmodel stages may be saved together, or separately discarded; existing Apply is unavailable while either draft is unsaved. Tests cover cross-profile denial, raw CFG and arbitrary fields refusal, exact stale/replay outcomes and zero action creation. Hosted genuine disposable Chromium and HTTP CI remain required. No deployment or actual profile changes. Hand-switch binds remain preview-only.
+
+### Exact one-key hand-switch draft (source-only review)
+- An optional single native `switchhands` bind is admitted through the same scoped typed save. Key is canonical ASCII `[A-Z0-9_]{1,24}`, no arbitrary command. The server checks both saved and draft voice push-to-talk keys, refuses existing different or ambiguous key assignments, duplicate/alias/multi-command binds, and preserves unrelated CFG. An exact existing switchhands assignment is left unchanged.
+- Browser parser accepts only the existing typed native hand-switch preview and one key; simultaneous crosshair/viewmodel staging remains one explicit CAS Save. Disposable targeted API/state tests pass; hosted genuine Chromium required. No real CFG, action or deployment.

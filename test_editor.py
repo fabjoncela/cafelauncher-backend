@@ -510,6 +510,125 @@ class PrivateEditorTests(unittest.TestCase):
         self.assertEqual(stale[0],409)
         self.assertEqual(self.save("FabMode",cookie,csrf,self.save_payload(after))[0],200)
 
+    def test_typed_viewmodel_save_preserves_opaque_cfg_and_revision_guards(self):
+        cookie,csrf=self.authenticate()
+        current=self.current(cookie)
+        patch={"viewmodel":{"viewmodel_fov":{"kind":"set","value":"68"},
+                            "viewmodel_presetpos":{"kind":"set","value":"0"}}}
+        payload={**self.save_payload(current),"cfgEdits":patch}
+        self.assertEqual(self.save("OliMode",cookie,csrf,payload)[0],403)
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"cfg":current["cfg"]+"// unsafe"})[0],422)
+        self.assertEqual(self.current(cookie),current)
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],200)
+        after=self.current(cookie)
+        self.assertEqual(after["revision"],current["revision"]+1)
+        self.assertEqual(after["cfg"],current["cfg"]+'viewmodel_fov "68"\nviewmodel_presetpos "0"\n')
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[1]["Idempotent-Replay"],"true")
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"requestId":self.request_id()})[0],409)
+        malformed={**self.save_payload(after),"cfgEdits":{"viewmodel":{"viewmodel_fov":{"kind":"set","value":"68;exec malicious"},"viewmodel_presetpos":{"kind":"set","value":"0"}}}}
+        self.assertEqual(self.save("FabMode",cookie,csrf,malformed)[0],422)
+        self.assertEqual(self.current(cookie),after)
+
+    def test_crosshair_decoder_matches_existing_native_parity_browser(self):
+        import random
+        import subprocess
+        from validation import decode_editor_crosshair
+        alphabet="ABCDEFGHJKLMNOPQRSTUVWXYZabcdefhijkmnopqrstuvwxyz23456789"
+        def encode(data, legacy):
+            value=int.from_bytes(data,"big");digits=[]
+            for _ in range(25 if legacy else 44):
+                value,index=divmod(value,57);digits.append(alphabet[index])
+            if value: raise AssertionError("fixture overflow")
+            text="".join(digits)
+            return "CSGO-"+"-".join(text[i:i+5] for i in range(0,25,5)) if legacy else "CS"+text
+        codes=[];rng=random.Random(933)
+        for legacy,version in ((True,1),(True,3),(True,4),(False,1)):
+            for _ in range(16):
+                b=bytearray(rng.randrange(256) for i in range(18 if legacy else 32));b[1]=version
+                if not legacy and b[2]==b[3]==0:b[2]=1
+                b[0]=sum(b[1:])&255
+                codes.append(encode(b,legacy))
+        codes.extend(["CSvbPubOq37zTGqtsPTP5QTrp5CB4xFXiKRLfzJsm49ZRe", "CShaXdKBo9S7q5HVUqoW2JvcJodRzmSaGBFN7TTUr6OVPH"])
+        # Browser decoder already has a native source parity fixture. Compare the
+        # server's independent closed result over all supported formats.
+        script='import {decodeCrosshairReview} from "./web/editor-local-previews/browser_crosshair_preview_review.mjs"; let input=""; for await(const x of process.stdin)input+=x; console.log(JSON.stringify(JSON.parse(input).map(c=>decodeCrosshairReview(c).Values)));'
+        result=subprocess.run(["node","--input-type=module","-e",script],input=json.dumps(codes),capture_output=True,text=True,check=True)
+        self.assertEqual([decode_editor_crosshair(c) for c in codes],json.loads(result.stdout))
+        for code in ("CS"+"A"*44,"CS"+"9"*44,"CS"+"I"*44,"CSGO-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA",codes[0]+";exec x",None):
+            with self.assertRaises(ValueError):decode_editor_crosshair(code)
+        for legacy,version in ((True,2),(False,2),(False,1)):
+            b=bytearray(18 if legacy else 32);b[1]=version;b[0]=sum(b[1:])&255
+            with self.assertRaises(ValueError):decode_editor_crosshair(encode(b,legacy))
+
+    def test_crosshair_exact_save_scope_and_legacy_retirement(self):
+        from validation import apply_editor_cfg_edits, decode_editor_crosshair
+        valid="CSvbPubOq37zTGqtsPTP5QTrp5CB4xFXiKRLfzJsm49ZRe"
+        patch={"crosshair":{"shareCode":valid}}
+        cfg='sensitivity "1.25"\r\n// opaque untouched\r\ncl_crosshairgap "5"\r\ncl_crosshaircolor 2\r\nbind "MOUSE4" "other"\n'
+        result=apply_editor_cfg_edits(cfg,patch)
+        self.assertTrue(result.startswith(cfg.replace('cl_crosshairgap "5"\r\ncl_crosshaircolor 2\r\n','')))
+        for key,value in decode_editor_crosshair(valid).items():
+            self.assertIn(key+' "'+value+'"\r\n',result)
+        for suffix in ('cl_crosshairgap 3\n','alias bad "cl_crosshaircolor_r 100"\n', 'cl_crosshair_length 2;echo hi\n','cl_crosshair_length 2 //comment\u2029cl_crosshair_length 3\n'):
+            with self.assertRaises(ValueError):apply_editor_cfg_edits(cfg+suffix,patch)
+        cookie,csrf=self.authenticate();current=self.current(cookie)
+        payload={**self.save_payload(current),"cfgEdits":patch}
+        self.assertEqual(self.save("OliMode",cookie,csrf,payload)[0],403)
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"cfg":current["cfg"]+"// unsafe"})[0],422)
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"cfgEdits":{"crosshair":{"shareCode":valid,"arbitrary":"exec"}}})[0],422)
+        self.assertEqual(self.current(cookie),current)
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],200)
+        after=self.current(cookie);self.assertEqual(after["cfg"],apply_editor_cfg_edits(current["cfg"],patch))
+        self.assertEqual(after["revision"],current["revision"]+1)
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[1]["Idempotent-Replay"],"true")
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"requestId":self.request_id()})[0],409)
+        with server._connect() as db:self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0],0)
+
+    def test_hand_switch_scoped_exact_existing_bind_and_collision_refusal(self):
+        from validation import apply_editor_cfg_edits
+        patch={"handSwitch":{"key":"V","action":"switchhands"}}
+        cfg='sensitivity "1.25"\r\nbind "MOUSE4" "+voicerecord"\r\nbind "K" "other;safe"\n'
+        new=apply_editor_cfg_edits(cfg,patch,voice_keys=("MOUSE4","MOUSE4"))
+        self.assertEqual(new,cfg+'bind "V" "switchhands"\r\n')
+        self.assertEqual(apply_editor_cfg_edits(new,patch,voice_keys=("MOUSE4","MOUSE4")),new)
+        for bad in ('bind "v" "+voicerecord"\n','bind V jump\n','unbind V\n','bind V "switchhands"\nbind v switchhands\n','alias x "bind V switchhands"\n','bind K "bind V switchhands"\n','unbindall\n','bindtoggle V convar\n','binddefaults\n','exec custom\n','execifexists custom\n','alias switchhands "echo other"\n','alias x "other"\n','bind "\\V" "+attack"\n','bind "V " "+attack"\n','echo x; bind V switchhands\n','bind V switchhands //comment\u2028bind V +attack\n'):
+            with self.assertRaises(ValueError):apply_editor_cfg_edits(cfg+bad,patch,voice_keys=("", ""))
+        for edit in ({"key":"v","action":"switchhands"},{"key":"V","action":"exec"},{"key":"V;X","action":"switchhands"},{"key":"V","action":"switchhands","other":1}):
+            with self.assertRaises(ValueError):apply_editor_cfg_edits(cfg,{"handSwitch":edit},voice_keys=("", ""))
+        for context in (("V",""),("","V"),None):
+            with self.assertRaises(ValueError):apply_editor_cfg_edits(cfg,patch,voice_keys=context)
+        cookie,csrf=self.authenticate();current=self.current(cookie)
+        payload={**self.save_payload(current),"cfgEdits":patch}
+        self.assertEqual(self.save("OliMode",cookie,csrf,payload)[0],403)
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"profile":{**payload["profile"],"VoicePushToTalkKey":"V"}})[0],422)
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"cfg":current["cfg"]+'bind V jump\n'})[0],422)
+        self.assertEqual(self.current(cookie),current)
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],200)
+        after=self.current(cookie);self.assertEqual(after["cfg"],current["cfg"]+'bind "V" "switchhands"\n')
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[1]["Idempotent-Replay"],"true")
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"requestId":self.request_id()})[0],409)
+        with server._connect() as db:self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0],0)
+
+    def test_viewmodel_typed_exact_line_preservation_and_refusal(self):
+        from validation import apply_editor_viewmodel_edits
+        custom={"viewmodel":{"viewmodel_fov":{"kind":"set","value":"67.5"},"viewmodel_presetpos":{"kind":"set","value":"0"}}}
+        cfg='// untouched\r\nsensitivity "1.25"\r\n  VIEWMODEL_FOV 60  // kept\r\nbind "K" "other"\n'
+        self.assertEqual(apply_editor_viewmodel_edits(cfg,custom),
+                         cfg.replace("60  // kept",'"67.5"  // kept')+'viewmodel_presetpos "0"\r\n')
+        for ambiguous in ('viewmodel_fov 60\nviewmodel_fov 61\n','alias test "viewmodel_fov 60"\n','viewmodel_fov 60; echo hi\n'):
+            with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg+ambiguous,custom)
+        for separator in ("\u0085", "\u2028", "\u2029", "\v", "\f", "\x1c", "\x1d", "\x1e", "\r"):
+            hidden = 'sensitivity "1.25"\nviewmodel_fov 60 //comment' + separator + 'viewmodel_fov 67\n'
+            with self.assertRaises(ValueError):apply_editor_viewmodel_edits(hidden,custom)
+        with self.assertRaises(ValueError):apply_editor_viewmodel_edits('sensitivity "1.25"\nviewmodel_fov 60\r',custom)
+        for opaque in ('alias test "open\nviewmodel_fov 60\n"\n', '/* begin\nviewmodel_fov 60\n*/\n', 'echo continued\\\nviewmodel_fov 60\n'):
+            with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg+opaque,custom)
+        with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg,{"viewmodel":{"viewmodel_fov":{"kind":"set","value":"69"},"viewmodel_presetpos":{"kind":"set","value":"0"}}})
+        with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg,{"viewmodel":{"viewmodel_fov":{"kind":"restore-default"}}})
+        with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg,{"viewmodel":{"bind":{"kind":"set","value":"switchhands"}}})
+        reset={"viewmodel":{"viewmodel_presetpos":{"kind":"set","value":"2"},**{k:{"kind":"restore-default"} for k in ("viewmodel_fov","viewmodel_offset_x","viewmodel_offset_y","viewmodel_offset_z")}}}
+        self.assertEqual(apply_editor_viewmodel_edits(cfg,reset),cfg.replace("  VIEWMODEL_FOV 60  // kept\r\n","")+'viewmodel_presetpos "2"\r\n')
+
     def test_authenticated_profile_quota_and_exact_replay(self):
         cookie,csrf=self.authenticate();other,other_csrf=self.authenticate("OliMode")
         current=self.current(cookie);payload=self.save_payload(current)

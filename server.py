@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import error_reports
 
-from validation import PROFILE_CFG_FILES, normalize_graphics, normalize_profile, validate_cfg, viewer_schema
+from validation import PROFILE_CFG_FILES, normalize_graphics, normalize_profile, validate_cfg, viewer_schema, apply_editor_cfg_edits
 
 
 APP_VERSION = "0.1.1"
@@ -2241,7 +2241,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _editor_save_validate(payload: object) -> tuple[int, dict] | None:
-        if not isinstance(payload, dict) or set(payload) != {"requestId", "expectedRevision", "baseDigest", "profile", "graphics", "cfg"}:
+        if not isinstance(payload, dict) or set(payload) not in ({"requestId", "expectedRevision", "baseDigest", "profile", "graphics", "cfg"}, {"requestId", "expectedRevision", "baseDigest", "profile", "graphics", "cfg", "cfgEdits"}):
             return 400, {"error": "invalid_editor_save", "message": "Editor save contains unsupported or missing fields."}
         if not isinstance(payload["requestId"], str) or not EDITOR_REQUEST_ID.fullmatch(payload["requestId"]):
             return 400, {"error": "invalid_request_id", "message": "requestId must be a random 43-character value."}
@@ -2281,6 +2281,10 @@ class ApiHandler(BaseHTTPRequestHandler):
             profile = normalize_profile(profile_name, payload["profile"], allow_legacy_cfg_url=False)
             graphics = normalize_graphics(profile_name, payload["graphics"], profile)
             cfg = validate_cfg(payload["cfg"], max_bytes=MAX_CFG_BYTES)
+            if "cfgEdits" in payload:
+                if actor != "player":
+                    raise ValueError("Unsupported admin typed CFG edit.")
+                cfg = validate_cfg(apply_editor_cfg_edits(cfg, payload["cfgEdits"], voice_keys=(profile["VoicePushToTalkKey"], json.loads(row["profile_json"]).get("VoicePushToTalkKey", ""))), max_bytes=MAX_CFG_BYTES)
             profile_json = _json_bytes(profile).decode("utf-8")
             graphics_json = _json_bytes(graphics).decode("utf-8")
         except (ValueError, TypeError, RecursionError):
