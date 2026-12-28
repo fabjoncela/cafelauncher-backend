@@ -20,10 +20,17 @@ const profiles=["FabMode"];
 el("login-profile").value="FabMode";el("profile-password").value="fixture-editor-password";
 const loginResponse={csrfToken:"csrf",schema:{profiles:profiles.map(name=>({name})),fields:{}},runnerActionsAvailable:true,profileName:"FabMode",authMethod:"profile-password"};
 const mk=(name,rev)=>({profile:{ProfileName:name,PointerSpeed:10,LogitechDPI:800,DisableAcceleration:true,ApplyNvidia:true,Width:1920,Height:1080,RefreshHz:300,Vibrance:75,Hue:-1,ScalingMode:2,VoicePushToTalkKey:"",LaunchApps:true,LaunchWebsiteEnabled:true},graphics:{DisplayPolicy:"ApplyPreset",RefreshPolicy:"Exact",ScalingMode:"Gpu",Settings:Object.fromEntries(["Width","Height","RefreshHz","AspectRatioMode","Fullscreen","MSAASamples","ShadowQuality","DynamicShadows","TextureDetail","ShaderQuality","ParticleDetail","AmbientOcclusion","HDRDetail","NvidiaReflex","TextureFiltering","FSRDetail","VSync","CMAA"].map((s,i)=>[s,[1280,960,240][i]??0]))},cfg:"example",revision:rev,baseDigest:"a".repeat(64)});
-const api=new Function("document","fetch","crypto","btoa","confirm",source+"\nreturn {collect,dirty,history,load,save,discard,apply,authenticate,controls,get pending(){return pendingSave},get current(){return current},get busy(){return busy}}")(document,fetch,crypto,btoa,confirm);
+const api=new Function("document","fetch","crypto","btoa","confirm",source+"\nreturn {collect,dirty,history,load,save,discard,apply,authenticate,stageViewmodel,clearViewmodelStage,controls,get pending(){return pendingSave},get current(){return current},get busy(){return busy}}")(document,fetch,crypto,btoa,confirm);
 async function run(){
  responses.push(loginResponse,mk("FabMode",2));
  await api.authenticate();assert(api.current.profile.ProfileName==="FabMode","auth loaded");assert(el("profile-password").value==="","password input cleared");assert(requests[0].options.headers.Authorization===undefined&&JSON.parse(requests[0].options.body).profileName==="FabMode","exact profile password JSON, no bearer");assert(!api.dirty(),"fresh profile clean");
+ const vm={reviewOnly:true,convars:{viewmodel_fov:{kind:"set",value:"68"},viewmodel_presetpos:{kind:"set",value:"0"}},binds:{}};
+ const beforeStage=requests.length;assert(api.stageViewmodel(vm),"typed viewmodel staged");
+ assert(api.dirty()&&el("apply-profile").disabled&&requests.length===beforeStage,"draft blocks Apply and sends nothing");
+ assert(api.collect().cfg==="example"&&api.collect().cfgEdits.viewmodel.viewmodel_fov.value==="68","opaque cfg unchanged, typed draft only");
+ assert(!api.stageViewmodel({...vm,binds:{K:{action:"switchhands"}}}),"unsupported binds refused");
+ api.clearViewmodelStage();assert(!api.dirty()&&!api.collect().cfgEdits,"clear draft is local");
+
  api.controls.get("profile.Width").value="1600";assert(!api.controls.has("graphics.DisplayPolicy"),"canonical DisplayPolicy not editable");api.controls.get("settings.Width").value="1024";api.controls.get("profile.RefreshHz").value="300";api.controls.get("settings.RefreshHz").value="240";
  const data=api.collect();assert(data.profile.Width===1600&&data.graphics.Settings.Width===1024&&data.graphics.DisplayPolicy==="ApplyPreset","namespaces and DisplayPolicy");assert(data.profile.RefreshHz===300&&data.graphics.Settings.RefreshHz===240,"separate Hz");
  api.controls.get("profile.Width").oninput();assert(el("apply-profile").disabled===true,"unsaved button disabled");const before=requests.length;await api.apply("apply-profile");assert(requests.length===before,"unsaved Apply blocked");

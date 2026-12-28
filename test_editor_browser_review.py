@@ -175,6 +175,14 @@ class EditorBrowserReview(unittest.TestCase):
                             page.remove_listener("request", track_preview)
                             self.assertEqual(preview_requests, [])
                             self.assertEqual(page.locator('input[name="graphics.DisplayPolicy"]').count(),0)
+                            # Explicit typed viewmodel staging is separate from anonymous preview.
+                            page.locator("#editor-viewmodel-text").fill("viewmodel_fov 68")
+                            page.locator("#stage-viewmodel").click()
+                            expect(page.locator("#viewmodel-stage-status")).to_contain_text("staged for FabMode")
+                            expect(page.locator("#apply-profile")).to_be_disabled()
+                            with server._connect() as db:
+                                self.assertEqual(db.execute("SELECT MAX(revision) FROM profile_revisions").fetchone()[0], 1)
+                                self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0], 0)
                             # Actual browser form namespaces and a durable disposable save.
                             page.locator('input[name="profile.Width"]').fill("1600")
                             page.locator('input[name="settings.Width"]').fill("1024")
@@ -185,7 +193,8 @@ class EditorBrowserReview(unittest.TestCase):
                             expect(page.locator("#revision")).to_contain_text("Revision 2")
                             expect(page.locator("#save")).to_be_enabled()
                             with server._connect() as db:
-                                row = db.execute("SELECT profile_json, graphics_json FROM profile_revisions ORDER BY revision DESC LIMIT 1").fetchone()
+                                row = db.execute("SELECT profile_json, graphics_json, cfg_text FROM profile_revisions ORDER BY revision DESC LIMIT 1").fetchone()
+                                self.assertEqual(row["cfg_text"], 'sensitivity "1.2"\nviewmodel_fov "68"\nviewmodel_presetpos "0"\n')
                                 self.assertEqual(json.loads(row["profile_json"])["Width"], 1600)
                                 self.assertEqual(json.loads(row["graphics_json"])["Settings"]["Width"], 1024)
                                 self.assertEqual(json.loads(row["graphics_json"])["DisplayPolicy"], "ApplyPreset")

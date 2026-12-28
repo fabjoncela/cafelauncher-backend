@@ -47,6 +47,14 @@
   <section id="editor-panel" class="card" hidden>
     <div class="toolbar"><label>Profile <select id="profile-select"></select></label><button id="reload">Reload</button><button id="logout">Sign out / switch profile</button><span id="revision"></span></div>
     <div id="fields" class="fields"></div>
+    <section class="card">
+      <h2>Viewmodel settings</h2>
+      <p>Paste supported viewmodel values for this profile only. Staging replaces the previous staged viewmodel change, not the saved CFG. Hand-switch binds are not editable here yet. Save explicitly to create a revision.</p>
+      <label for="editor-viewmodel-text">Viewmodel commands</label>
+      <textarea id="editor-viewmodel-text" rows="4" maxlength="4096" autocomplete="off" spellcheck="false" placeholder="viewmodel_fov 68"></textarea>
+      <div class="toolbar"><button id="stage-viewmodel" type="button" disabled>Stage viewmodel settings</button><button id="clear-viewmodel-stage" type="button" disabled>Discard staged viewmodel</button></div>
+      <p id="viewmodel-stage-status" role="status" aria-live="polite">No viewmodel changes staged.</p>
+    </section>
     <div class="toolbar"><button id="save">Save new revision</button><button id="retry-save" hidden>Retry exact save</button><button id="discard">Discard edits</button><button id="history">Load history</button><button id="graphics-history">Load CS2 graphics history</button></div>
     <div class="toolbar"><button id="apply-profile" disabled>Apply profile on this PC…</button><button id="apply-graphics" disabled>Apply CS2 graphics on this PC…</button></div>
     <section><h2>Profile history / restore</h2><ul id="history-list"></ul></section>

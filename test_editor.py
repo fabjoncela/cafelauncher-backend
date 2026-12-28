@@ -510,6 +510,41 @@ class PrivateEditorTests(unittest.TestCase):
         self.assertEqual(stale[0],409)
         self.assertEqual(self.save("FabMode",cookie,csrf,self.save_payload(after))[0],200)
 
+    def test_typed_viewmodel_save_preserves_opaque_cfg_and_revision_guards(self):
+        cookie,csrf=self.authenticate()
+        current=self.current(cookie)
+        patch={"viewmodel":{"viewmodel_fov":{"kind":"set","value":"68"},
+                            "viewmodel_presetpos":{"kind":"set","value":"0"}}}
+        payload={**self.save_payload(current),"cfgEdits":patch}
+        self.assertEqual(self.save("OliMode",cookie,csrf,payload)[0],403)
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"cfg":current["cfg"]+"// unsafe"})[0],422)
+        self.assertEqual(self.current(cookie),current)
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],200)
+        after=self.current(cookie)
+        self.assertEqual(after["revision"],current["revision"]+1)
+        self.assertEqual(after["cfg"],current["cfg"]+'viewmodel_fov "68"\nviewmodel_presetpos "0"\n')
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[1]["Idempotent-Replay"],"true")
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"requestId":self.request_id()})[0],409)
+        malformed={**self.save_payload(after),"cfgEdits":{"viewmodel":{"viewmodel_fov":{"kind":"set","value":"68;exec malicious"},"viewmodel_presetpos":{"kind":"set","value":"0"}}}}
+        self.assertEqual(self.save("FabMode",cookie,csrf,malformed)[0],422)
+        self.assertEqual(self.current(cookie),after)
+
+    def test_viewmodel_typed_exact_line_preservation_and_refusal(self):
+        from validation import apply_editor_viewmodel_edits
+        custom={"viewmodel":{"viewmodel_fov":{"kind":"set","value":"67.5"},"viewmodel_presetpos":{"kind":"set","value":"0"}}}
+        cfg='// untouched\r\nsensitivity "1.25"\r\n  VIEWMODEL_FOV 60  // kept\r\nbind "K" "other"\n'
+        self.assertEqual(apply_editor_viewmodel_edits(cfg,custom),
+                         cfg.replace("60  // kept",'"67.5"  // kept')+'viewmodel_presetpos "0"\r\n')
+        for ambiguous in ('viewmodel_fov 60\nviewmodel_fov 61\n','alias test "viewmodel_fov 60"\n','viewmodel_fov 60; echo hi\n'):
+            with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg+ambiguous,custom)
+        for opaque in ('alias test "open\nviewmodel_fov 60\n"\n', '/* begin\nviewmodel_fov 60\n*/\n', 'echo continued\\\nviewmodel_fov 60\n'):
+            with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg+opaque,custom)
+        with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg,{"viewmodel":{"viewmodel_fov":{"kind":"set","value":"69"},"viewmodel_presetpos":{"kind":"set","value":"0"}}})
+        with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg,{"viewmodel":{"viewmodel_fov":{"kind":"restore-default"}}})
+        with self.assertRaises(ValueError):apply_editor_viewmodel_edits(cfg,{"viewmodel":{"bind":{"kind":"set","value":"switchhands"}}})
+        reset={"viewmodel":{"viewmodel_presetpos":{"kind":"set","value":"2"},**{k:{"kind":"restore-default"} for k in ("viewmodel_fov","viewmodel_offset_x","viewmodel_offset_y","viewmodel_offset_z")}}}
+        self.assertEqual(apply_editor_viewmodel_edits(cfg,reset),cfg.replace("  VIEWMODEL_FOV 60  // kept\r\n","")+'viewmodel_presetpos "2"\r\n')
+
     def test_authenticated_profile_quota_and_exact_replay(self):
         cookie,csrf=self.authenticate();other,other_csrf=self.authenticate("OliMode")
         current=self.current(cookie);payload=self.save_payload(current)

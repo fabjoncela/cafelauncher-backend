@@ -363,3 +363,113 @@ def validate_cfg(value: object, *, max_bytes: int = 2 * 1024 * 1024) -> str:
     if not math.isfinite(number) or number <= 0 or number > 20:
         raise ValueError("CS2 sensitivity must be a decimal number greater than 0 and at most 20.")
     return value
+
+
+# Typed own-profile viewmodel edits only. Raw player CFG stays opaque.
+_EDITOR_VIEWMODEL_CUSTOM = {
+    "viewmodel_fov": (60, 68),
+    "viewmodel_offset_x": (-2, 2.5),
+    "viewmodel_offset_y": (-2, 2),
+    "viewmodel_offset_z": (-2, 2),
+}
+_EDITOR_VIEWMODEL_KEYS = set(_EDITOR_VIEWMODEL_CUSTOM) | {"viewmodel_presetpos", "cl_prefer_lefthanded"}
+_EDITOR_VIEWMODEL_NUMBER = re.compile(r"-?[0-9]+(?:\.[0-9]+)?", re.ASCII)
+
+
+def apply_editor_viewmodel_edits(cfg: str, patch: object) -> str:
+    """Change only exact standalone allowlisted commands; fail closed on ambiguity."""
+    if not isinstance(patch, dict) or set(patch) != {"viewmodel"}:
+        raise ValueError("Unsupported typed CFG edit.")
+    edits = patch["viewmodel"]
+    if not isinstance(edits, dict) or not edits or not set(edits) <= _EDITOR_VIEWMODEL_KEYS:
+        raise ValueError("Unsupported viewmodel fields.")
+    parsed = {}
+    for key, entry in edits.items():
+        if not isinstance(entry, dict):
+            raise ValueError("Invalid typed viewmodel edit.")
+        if entry == {"kind": "restore-default"} and key in _EDITOR_VIEWMODEL_CUSTOM:
+            parsed[key] = None
+            continue
+        if set(entry) != {"kind", "value"} or entry["kind"] != "set" or not isinstance(entry["value"], str):
+            raise ValueError("Invalid typed viewmodel value.")
+        raw = entry["value"]
+        if key in _EDITOR_VIEWMODEL_CUSTOM:
+            if len(raw) > 32 or not _EDITOR_VIEWMODEL_NUMBER.fullmatch(raw):
+                raise ValueError("Invalid viewmodel number.")
+            num = float(raw)
+            low, high = _EDITOR_VIEWMODEL_CUSTOM[key]
+            if not math.isfinite(num) or not low <= num <= high:
+                raise ValueError("Viewmodel value outside supported range.")
+        elif key == "viewmodel_presetpos":
+            if raw not in ("0", "1", "2"):
+                raise ValueError("Invalid viewmodel preset.")
+        elif raw not in ("true", "false"):
+            raise ValueError("Invalid handedness.")
+        parsed[key] = raw
+    preset = parsed.get("viewmodel_presetpos")
+    custom = set(parsed) & set(_EDITOR_VIEWMODEL_CUSTOM)
+    if preset in ("1", "2"):
+        if custom != set(_EDITOR_VIEWMODEL_CUSTOM) or any(parsed[name] is not None for name in custom):
+            raise ValueError("Built-in preset requires its exact reset set.")
+    elif custom and (preset != "0" or any(parsed[name] is None for name in custom)):
+        raise ValueError("Custom viewmodel requires preset zero and explicit values.")
+
+    # Standalone-line rewriting is only admitted when CFG lexical boundaries
+    # are unambiguous. A multiline quoted value, block comment or continued
+    # command could otherwise make a visually standalone target line opaque.
+    for raw_line in cfg.split("\n"):
+        line = raw_line.removesuffix("\r")
+        if "\r" in line or any(ord(c) < 32 and c != "\t" for c in line):
+            raise ValueError("Ambiguous CFG line boundary.")
+        quoted = False
+        i = 0
+        while i < len(line):
+            if not quoted and line.startswith("//", i):
+                break
+            if not quoted and line.startswith(("/*", "*/"), i):
+                raise ValueError("Ambiguous CFG block comment.")
+            if line[i] == "\\" and quoted:
+                i += 2
+                continue
+            if line[i] == '"':
+                quoted = not quoted
+            i += 1
+        if quoted or line[:i].rstrip().endswith("\\"):
+            raise ValueError("Ambiguous CFG continuation.")
+    newline = "\r\n" if "\r\n" in cfg else "\n"
+    result = cfg
+    for key in sorted(parsed):
+        # Preserve untouched bytes, including line endings and comments.
+        # Do not rewrite aliases, multi-command lines, invalid or duplicated
+        # active target commands. The same restriction covers reset.
+        token = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(key) + r"(?![A-Za-z0-9_])", re.I | re.ASCII)
+        line_pattern = re.compile(
+            r"(?P<prefix>[ \t]*" + re.escape(key) + r"[ \t]+)"
+            r"(?P<value>\"(?:-?[0-9]+(?:\.[0-9]+)?|true|false)\"|-?[0-9]+(?:\.[0-9]+)?|true|false)"
+            r"(?P<suffix>[ \t]*(?://[^\r\n]*)?)(?P<ending>\r?\n)?",
+            re.I | re.ASCII,
+        )
+        lines = re.split(r"(?<=\n)", result)
+        found = []
+        for index, line in enumerate(lines):
+            if line.lstrip(" \t").startswith("//") or not token.search(line):
+                continue
+            match = line_pattern.fullmatch(line)
+            if match is None:
+                raise ValueError("Ambiguous existing viewmodel command.")
+            found.append((index, match))
+        if len(found) > 1:
+            raise ValueError("Duplicate active viewmodel command.")
+        value = parsed[key]
+        if found:
+            index, match = found[0]
+            if value is None:
+                lines[index] = ""
+            else:
+                lines[index] = match["prefix"] + '"' + value + '"' + match["suffix"] + (match["ending"] or "")
+            result = "".join(lines)
+        elif value is not None:
+            if result and not result.endswith("\n"):
+                result += newline
+            result += key + ' "' + value + '"' + newline
+    return result

@@ -285,3 +285,19 @@ serving poll boundary, and closes/removes only the process-owned admitted
 socket inode. Startup remains fail-closed on any preexisting socket and does
 not infer ownership from UID/GID alone. Abrupt termination or existing stale
 node requires independently verified operator recovery, not blind deletion.
+
+
+### Typed player CFG edits (viewmodel review)
+The own-profile editor still refuses arbitrary replacement of its opaque
+CFG text. The separately scoped optional save field `cfgEdits.viewmodel`
+contains only typed viewmodel convars from the existing pure preview parser.
+The server independently checks the closed fields, numeric/boolean ranges,
+preset reset set, existing exact standalone command lines and duplicates,
+before generating the scoped edits and running existing CFG validation in
+the same authenticated revision/base-digest CAS transaction. Other CFG
+content is preserved; ambiguous aliases and multi-command target lines are
+refused. Staging is local draft-only, does not launch any Runner action,
+and explicit Save is required. Apply remains disabled until a successful
+saved revision. Admin raw replacement remains separate. Hand-switch binds
+and crosshair import are not admitted by this slice. No live profile or
+game settings were changed by the review fixtures.
