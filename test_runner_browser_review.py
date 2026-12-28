@@ -18,6 +18,14 @@ from playwright.sync_api import expect, sync_playwright
 import server
 
 
+WINDOWS_BROWSER_IDENTITY = """
+Object.defineProperty(navigator, 'platform', {configurable: true, get: () => 'Win32'});
+Object.defineProperty(navigator, 'userAgentData', {
+  configurable: true, get: () => ({platform: 'Windows'})
+});
+"""
+
+
 class RunnerBrowserReview(unittest.TestCase):
     def test_passive_first_load_refresh_new_tab_and_session_receipt(self):
         with tempfile.TemporaryDirectory() as root:
@@ -51,17 +59,28 @@ class RunnerBrowserReview(unittest.TestCase):
                                 channel=os.environ.get("CAFE_RUNNER_BROWSER_CHANNEL") or None,
                             )
                             context = browser.new_context(ignore_https_errors=True)
+                            # CI Chromium runs on Linux; this test exercises the
+                            # Windows-only browser path without an installed Runner.
+                            context.add_init_script(WINDOWS_BROWSER_IDENTITY)
                             requests = []
                             page = context.new_page()
+                            self.assertEqual(page.evaluate("navigator.userAgentData?.platform || navigator.platform"),
+                                             "Windows")
                             page.on("request", lambda request: requests.append((request.method, request.url)))
                             card = page.locator("#runner-setup-card")
                             for operation in (lambda: page.goto(origin + "/"), page.reload):
-                                operation()
+                                with page.expect_response(lambda response: response.url.endswith(
+                                        "/v1/actions/readiness/recent")):
+                                    operation()
+                                expect(page.locator("#runner-status")).to_contain_text("Run an action to check")
                                 expect(card).to_have_attribute("data-state", "unknown")
                                 self.assertEqual(page.url, origin + "/")
                             other_tab = context.new_page()
                             other_tab.on("request", lambda request: requests.append((request.method, request.url)))
-                            other_tab.goto(origin + "/")
+                            with other_tab.expect_response(lambda response: response.url.endswith(
+                                    "/v1/actions/readiness/recent")):
+                                other_tab.goto(origin + "/")
+                            expect(other_tab.locator("#runner-status")).to_contain_text("Run an action to check")
                             expect(other_tab.locator("#runner-setup-card")).to_have_attribute("data-state", "unknown")
                             self.assertFalse(any("/readiness/challenge" in url for _, url in requests))
                             self.assertFalse(any(method == "POST" and "/v1/actions/" in url
@@ -105,10 +124,16 @@ class RunnerBrowserReview(unittest.TestCase):
                             other_tab.reload()
                             expect(other_tab.locator("#runner-setup-card")).to_have_attribute("data-state", "ready")
                             isolated = browser.new_context(ignore_https_errors=True)
+                            isolated.add_init_script(WINDOWS_BROWSER_IDENTITY)
                             isolated_page = isolated.new_page()
+                            self.assertEqual(isolated_page.evaluate("navigator.userAgentData?.platform || navigator.platform"),
+                                             "Windows")
                             isolated_requests = []
                             isolated_page.on("request", lambda request: isolated_requests.append((request.method, request.url)))
-                            isolated_page.goto(origin + "/")
+                            with isolated_page.expect_response(lambda response: response.url.endswith(
+                                    "/v1/actions/readiness/recent")):
+                                isolated_page.goto(origin + "/")
+                            expect(isolated_page.locator("#runner-status")).to_contain_text("Run an action to check")
                             expect(isolated_page.locator("#runner-setup-card")).to_have_attribute("data-state", "unknown")
                             self.assertFalse(any("/readiness/challenge" in url for _, url in isolated_requests))
                             self.assertFalse(any(method == "POST" and "/v1/actions/" in url
