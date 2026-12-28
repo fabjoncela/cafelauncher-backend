@@ -36,6 +36,48 @@ identities; do not infer them from the public status revision.
   proof of current process or Steam/CS2 health. Initial page paint never starts
   a protocol; absent/expired/wrong-version evidence remains Unknown.
 
+## Shared Managed Cafe and Web Runner profile backend
+
+Managed Cafe Edit Profile and the public Web Runner **Edit Profile** surface
+are clients of the same CafeLauncher backend, not separate profile stores.
+The existing SQLite `profile_revisions` table is the shared revisioned
+profile, CS2 graphics and CFG source. Both write paths use the canonical
+server-side `normalize_profile`, `normalize_graphics` and `validate_cfg`
+functions, advance the same profile revision under an atomic transaction,
+and mark the same GitHub mirror dirty only when data changes. The local
+launcher retains its existing local cache and verified offline/mirror behavior;
+this is not a second authoritative web profile store. The contracts differ
+where authority or legacy compatibility differs, so do not assume identical
+client-side validation for every field.
+
+- Managed Cafe sync uses the existing token-authorized
+  `PUT /v1/profiles/{profile}/sync` and expected-revision check. The existing
+  backend sync token stays hidden and unchanged; it is not a browser password,
+  publish credential or Home pairing token.
+- The public HTTPS `/editor` is live for the approved pilot. Players sign in
+  with the selected profile's separate password; only the scoped session can
+  save that profile through `/v1/editor/profiles/{profile}/save`. Exact
+  origin/Host, Fetch Metadata, CSRF, generation/expiry, expected revision plus
+  base digest, and idempotent receipt checks remain mandatory. Ordinary Web
+  Runner buttons do not require the profile password. Public editor saves
+  preserve opaque current CFG; saving does not Apply or run a Windows action.
+- The owner manages passwords and authorized profile edits through the
+  separately deployed private Profile Admin, reached from Home Settings
+  over Tailscale Serve. Its peer-verified local IPC uses the same backend
+  editor save transaction, not a second profile database. One-time reset
+  links, scoped player passwords and the existing Managed sync token remain
+  distinct. No public administrator route or credentials are exposed.
+
+Future crosshair/viewmodel editing should reuse the existing backend,
+canonical validation, profile revision/CFG and history contracts rather than
+create another API service or duplicate storage. The existing Web editor
+crosshair/viewmodel previews are local-only; they do not yet grant public CFG
+write authority. Any future structured edit must explicitly validate only
+supported fields, preserve unrelated opaque CFG content, retain per-profile
+scope and stale-save prevention, and leave Apply as a separate explicit
+revision-pinned Windows Runner action. Keep Home Agent, Controller, Starter
+and private remote-control routes independent of ordinary profile features.
+
 ## Public Web Runner UI progress and remaining priority TODOs (December 26)
 
 **Implemented and deployed:** [#54](https://github.com/fabjoncela/cafelauncher-backend/pull/54), merge `eb3b79b55302573873d770b16a40793e25ae3842`, moved the one-time Windows setup into the responsive sticky setup/profile-action layout; [#55](https://github.com/fabjoncela/cafelauncher-backend/pull/55), merge `10a506a6289a3d6a2e73a4f799b740d929eb57a5`, added bounded current public-session Recent action details using existing sanitized result evidence; [#56](https://github.com/fabjoncela/cafelauncher-backend/pull/56), merge `3628b5d05bef1b41f377fbacff431636210da455`, checks recent authenticated Runner contact after initial page paint. These supersede the old sticky-card and Recent action detail TODOs. Do not duplicate them or infer Windows installation/PC/Steam/CS2 readiness from a download click, a rendered card, cached version or contact alone. Preserve the existing independent Web Runner update route, accessibility, bounded sanitized current-session logs, expiry/clear behavior and uncertainty semantics.
