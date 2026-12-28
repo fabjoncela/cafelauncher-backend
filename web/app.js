@@ -702,6 +702,8 @@ async function initialize() {
     }));
     csrfToken = session.csrfToken;
     runnerReadinessMode = ["explicit", "automatic"].includes(session.runnerReadinessMode) ? session.runnerReadinessMode : "off";
+    document.querySelector("#check-runner-connection").textContent =
+      runnerReadinessMode === "off" ? "Refresh connection status" : "Check connection";
     // The same-origin action session is ready. Revalidate recent Runner proof
     // after initial paint, in parallel with profile/schema reads; never wait
     // for those unrelated requests or launch a protocol here.

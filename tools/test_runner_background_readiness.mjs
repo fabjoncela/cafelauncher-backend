@@ -38,11 +38,12 @@ function deferred(){
   return {promise,resolve,reject};
 }
 const turn=()=>new Promise(resolve=>setImmediate(resolve));
-for(const pendingId of [null,"p".repeat(43)]){
+for(const [pendingId,mode] of [[null,"explicit"],["p".repeat(43),"off"]]){
   const session=deferred(),schema=deferred(),summary=deferred();
   const requests=[],frames=[],timers=[],disabled=[];
   let passiveCalls=0,watched=null;
   const select={options:[],disabled:true,replaceChildren(){this.options=[];},append(option){this.options.push(option);}};
+  const bootButton={textContent:"Refresh connection status"};
   const boot=vm.createContext({
     performance:{now:()=>0},csrfToken:"",runnerReadinessMode:"off",activeRequest:false,
     profileSelect:select,profileCfgFiles:new Map(),CANONICAL_PROFILE_NAMES:new Set(["FabMode"]),
@@ -51,7 +52,7 @@ for(const pendingId of [null,"p".repeat(43)]){
     setServiceStatus:()=>{},rememberDashboardError:()=>{throw Error("Unexpected startup failure");},
     getPendingRequest:()=>pendingId,watchRequest:async id=>{watched=id;return true;},
     checkRecentRunnerOnPageOpen:async()=>{passiveCalls++;},
-    document:{createElement:()=>({dataset:{}})},
+    document:{createElement:()=>({dataset:{}}),querySelector:selector=>selector==="#check-runner-connection"?bootButton:null},
     fetch:(path,options)=>{requests.push([path,options]);return path==="/v1/actions/session"?session.promise:schema.promise;},
     window:{requestAnimationFrame:callback=>frames.push(callback),setTimeout:callback=>timers.push(callback)}
   });
@@ -59,8 +60,9 @@ for(const pendingId of [null,"p".repeat(43)]){
   const initializing=boot.initialize();
   assert.deepEqual(requests.map(r=>r[0]),["/v1/actions/session"]);
   assert.equal(frames.length,0);
-  session.resolve({csrfToken:"fixture-csrf",runnerReadinessMode:"explicit"});
+  session.resolve({csrfToken:"fixture-csrf",runnerReadinessMode:mode});
   await turn();
+  assert.equal(bootButton.textContent,mode==="off"?"Refresh connection status":"Check connection");
   assert.deepEqual(requests.map(r=>r[0]),["/v1/actions/session","/v1/viewer-schema"]);
   assert.equal(frames.length,1);assert.equal(passiveCalls,0);assert.equal(timers.length,0);
   frames.shift()();assert.equal(passiveCalls,0);assert.equal(timers.length,1);

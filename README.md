@@ -394,7 +394,9 @@ Windows browser identity on Linux CI and simulates the native acknowledgment;
 this test does not qualify an installed Runner, external-app
 consent, or the fixed private backend origin.
 There is no automatic external-protocol launch, including the legacy warmup.
-The deliberate Check connection button uses the separate check-only scheme,
+When the check-only route is disabled, the button says Refresh connection
+status and only repeats the passive receipt lookup. When it is enabled, the
+deliberate Check connection button uses the separate check-only scheme,
 which the old cafelauncher action handler never receives. Its challenge is
 bound to the exact configured release in both modes; another version cannot
 acknowledge it. Browser/Windows external-app consent cannot be bypassed. A
