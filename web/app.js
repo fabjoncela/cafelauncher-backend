@@ -702,6 +702,8 @@ async function initialize() {
     }));
     csrfToken = session.csrfToken;
     runnerReadinessMode = ["explicit", "automatic"].includes(session.runnerReadinessMode) ? session.runnerReadinessMode : "off";
+    document.querySelector("#check-runner-connection").textContent =
+      runnerReadinessMode === "off" ? "Refresh connection status" : "Check connection";
     // The same-origin action session is ready. Revalidate recent Runner proof
     // after initial paint, in parallel with profile/schema reads; never wait
     // for those unrelated requests or launch a protocol here.
@@ -807,7 +809,9 @@ async function checkRecentRunnerOnPageOpen() {
     }
     const entry = loadRecentActions()[0];
     if (!entry || !runnerCheckIdPattern.test(entry.requestId || "")) {
-      clearRunnerSetupEvidence("Runner connection not confirmed. Run an action to check.");
+      clearRunnerSetupEvidence(runnerReadinessMode === "off"
+        ? "Runner connection not confirmed. Select Refresh connection status to try again."
+        : "Runner connection not confirmed. Select Check connection to try again.");
       return;
     }
     const response = await fetch(`/v1/actions/${encodeURIComponent(entry.requestId)}`, {

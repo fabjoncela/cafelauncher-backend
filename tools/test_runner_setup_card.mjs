@@ -74,6 +74,7 @@ assert.match(html,/ONE-TIME WINDOWS SETUP/);
 assert.match(html,/No admin rights are needed/);
 assert.match(html,/Deep Freeze/);
 assert.match(html,/id="runner-setup-help" open/);
+assert.match(html,/id="check-runner-connection"[^>]*>Refresh connection status<\/button>/);
 assert.match(html,/role="status" aria-live="polite">Checking recent Runner connection/);
 assert.match(css,/min-width: 1000px.*position: sticky/);
 assert.match(css,/max-width: 999px[\s\S]*?\.profile-area \{ grid-column: 1; grid-row: 2/);

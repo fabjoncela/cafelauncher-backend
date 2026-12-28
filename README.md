@@ -387,8 +387,16 @@ same-session, no-store GET for a recent authenticated Runner action receipt.
 Only a matching fresh server event with an exact version can show Connected.
 The lookup has a five-second timeout; missing, old, malformed, blocked and
 offline evidence is Connection not confirmed, never proof of Not installed.
+The disposable Chromium/loopback HTTPS fixture in `test_runner_browser_review.py`
+checks first open, refresh, a new tab, simulated one-use native acknowledgment,
+session separation, offline and malformed receipt fallback. It simulates a
+Windows browser identity on Linux CI and simulates the native acknowledgment;
+this test does not qualify an installed Runner, external-app
+consent, or the fixed private backend origin.
 There is no automatic external-protocol launch, including the legacy warmup.
-The deliberate Check connection button uses the separate check-only scheme,
+When the check-only route is disabled, the button says Refresh connection
+status and only repeats the passive receipt lookup. When it is enabled, the
+deliberate Check connection button uses the separate check-only scheme,
 which the old cafelauncher action handler never receives. Its challenge is
 bound to the exact configured release in both modes; another version cannot
 acknowledge it. Browser/Windows external-app consent cannot be bypassed. A
