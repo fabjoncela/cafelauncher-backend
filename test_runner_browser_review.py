@@ -72,7 +72,7 @@ class RunnerBrowserReview(unittest.TestCase):
                                 with page.expect_response(lambda response: response.url.endswith(
                                         "/v1/actions/readiness/recent")):
                                     operation()
-                                expect(page.locator("#runner-status")).to_contain_text("Run an action to check")
+                                expect(page.locator("#runner-status")).to_contain_text("Runner connection not confirmed. Select Check connection to try again.")
                                 expect(card).to_have_attribute("data-state", "unknown")
                                 self.assertEqual(page.url, origin + "/")
                             other_tab = context.new_page()
@@ -80,7 +80,7 @@ class RunnerBrowserReview(unittest.TestCase):
                             with other_tab.expect_response(lambda response: response.url.endswith(
                                     "/v1/actions/readiness/recent")):
                                 other_tab.goto(origin + "/")
-                            expect(other_tab.locator("#runner-status")).to_contain_text("Run an action to check")
+                            expect(other_tab.locator("#runner-status")).to_contain_text("Runner connection not confirmed. Select Check connection to try again.")
                             expect(other_tab.locator("#runner-setup-card")).to_have_attribute("data-state", "unknown")
                             self.assertFalse(any("/readiness/challenge" in url for _, url in requests))
                             self.assertFalse(any(method == "POST" and "/v1/actions/" in url
@@ -133,7 +133,7 @@ class RunnerBrowserReview(unittest.TestCase):
                             with isolated_page.expect_response(lambda response: response.url.endswith(
                                     "/v1/actions/readiness/recent")):
                                 isolated_page.goto(origin + "/")
-                            expect(isolated_page.locator("#runner-status")).to_contain_text("Run an action to check")
+                            expect(isolated_page.locator("#runner-status")).to_contain_text("Runner connection not confirmed. Select Check connection to try again.")
                             expect(isolated_page.locator("#runner-setup-card")).to_have_attribute("data-state", "unknown")
                             self.assertFalse(any("/readiness/challenge" in url for _, url in isolated_requests))
                             self.assertFalse(any(method == "POST" and "/v1/actions/" in url
