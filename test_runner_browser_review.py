@@ -60,6 +60,7 @@ class RunnerBrowserReview(unittest.TestCase):
                                 expect(card).to_have_attribute("data-state", "unknown")
                                 self.assertEqual(page.url, origin + "/")
                             other_tab = context.new_page()
+                            other_tab.on("request", lambda request: requests.append((request.method, request.url)))
                             other_tab.goto(origin + "/")
                             expect(other_tab.locator("#runner-setup-card")).to_have_attribute("data-state", "unknown")
                             self.assertFalse(any("/readiness/challenge" in url for _, url in requests))
@@ -105,8 +106,13 @@ class RunnerBrowserReview(unittest.TestCase):
                             expect(other_tab.locator("#runner-setup-card")).to_have_attribute("data-state", "ready")
                             isolated = browser.new_context(ignore_https_errors=True)
                             isolated_page = isolated.new_page()
+                            isolated_requests = []
+                            isolated_page.on("request", lambda request: isolated_requests.append((request.method, request.url)))
                             isolated_page.goto(origin + "/")
                             expect(isolated_page.locator("#runner-setup-card")).to_have_attribute("data-state", "unknown")
+                            self.assertFalse(any("/readiness/challenge" in url for _, url in isolated_requests))
+                            self.assertFalse(any(method == "POST" and "/v1/actions/" in url
+                                                 for method, url in isolated_requests))
                             isolated.close()
                             context.close()
                             browser.close()
