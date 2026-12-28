@@ -529,6 +529,61 @@ class PrivateEditorTests(unittest.TestCase):
         self.assertEqual(self.save("FabMode",cookie,csrf,malformed)[0],422)
         self.assertEqual(self.current(cookie),after)
 
+    def test_crosshair_decoder_matches_existing_native_parity_browser(self):
+        import random
+        import subprocess
+        from validation import decode_editor_crosshair
+        alphabet="ABCDEFGHJKLMNOPQRSTUVWXYZabcdefhijkmnopqrstuvwxyz23456789"
+        def encode(data, legacy):
+            value=int.from_bytes(data,"big");digits=[]
+            for _ in range(25 if legacy else 44):
+                value,index=divmod(value,57);digits.append(alphabet[index])
+            if value: raise AssertionError("fixture overflow")
+            text="".join(digits)
+            return "CSGO-"+"-".join(text[i:i+5] for i in range(0,25,5)) if legacy else "CS"+text
+        codes=[];rng=random.Random(933)
+        for legacy,version in ((True,1),(True,3),(True,4),(False,1)):
+            for _ in range(16):
+                b=bytearray(rng.randrange(256) for i in range(18 if legacy else 32));b[1]=version
+                if not legacy and b[2]==b[3]==0:b[2]=1
+                b[0]=sum(b[1:])&255
+                codes.append(encode(b,legacy))
+        codes.extend(["CSvbPubOq37zTGqtsPTP5QTrp5CB4xFXiKRLfzJsm49ZRe", "CShaXdKBo9S7q5HVUqoW2JvcJodRzmSaGBFN7TTUr6OVPH"])
+        # Browser decoder already has a native source parity fixture. Compare the
+        # server's independent closed result over all supported formats.
+        script='import {decodeCrosshairReview} from "./web/editor-local-previews/browser_crosshair_preview_review.mjs"; let input=""; for await(const x of process.stdin)input+=x; console.log(JSON.stringify(JSON.parse(input).map(c=>decodeCrosshairReview(c).Values)));'
+        result=subprocess.run(["node","--input-type=module","-e",script],input=json.dumps(codes),capture_output=True,text=True,check=True)
+        self.assertEqual([decode_editor_crosshair(c) for c in codes],json.loads(result.stdout))
+        for code in ("CS"+"A"*44,"CS"+"9"*44,"CS"+"I"*44,"CSGO-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA",codes[0]+";exec x",None):
+            with self.assertRaises(ValueError):decode_editor_crosshair(code)
+        for legacy,version in ((True,2),(False,2),(False,1)):
+            b=bytearray(18 if legacy else 32);b[1]=version;b[0]=sum(b[1:])&255
+            with self.assertRaises(ValueError):decode_editor_crosshair(encode(b,legacy))
+
+    def test_crosshair_exact_save_scope_and_legacy_retirement(self):
+        from validation import apply_editor_cfg_edits, decode_editor_crosshair
+        valid="CSvbPubOq37zTGqtsPTP5QTrp5CB4xFXiKRLfzJsm49ZRe"
+        patch={"crosshair":{"shareCode":valid}}
+        cfg='sensitivity "1.25"\r\n// opaque untouched\r\ncl_crosshairgap "5"\r\ncl_crosshaircolor 2\r\nbind "MOUSE4" "other"\n'
+        result=apply_editor_cfg_edits(cfg,patch)
+        self.assertTrue(result.startswith(cfg.replace('cl_crosshairgap "5"\r\ncl_crosshaircolor 2\r\n','')))
+        for key,value in decode_editor_crosshair(valid).items():
+            self.assertIn(key+' "'+value+'"\r\n',result)
+        for suffix in ('cl_crosshairgap 3\n','alias bad "cl_crosshaircolor_r 100"\n', 'cl_crosshair_length 2;echo hi\n','cl_crosshair_length 2 //comment\u2029cl_crosshair_length 3\n'):
+            with self.assertRaises(ValueError):apply_editor_cfg_edits(cfg+suffix,patch)
+        cookie,csrf=self.authenticate();current=self.current(cookie)
+        payload={**self.save_payload(current),"cfgEdits":patch}
+        self.assertEqual(self.save("OliMode",cookie,csrf,payload)[0],403)
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"cfg":current["cfg"]+"// unsafe"})[0],422)
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"cfgEdits":{"crosshair":{"shareCode":valid,"arbitrary":"exec"}}})[0],422)
+        self.assertEqual(self.current(cookie),current)
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[0],200)
+        after=self.current(cookie);self.assertEqual(after["cfg"],apply_editor_cfg_edits(current["cfg"],patch))
+        self.assertEqual(after["revision"],current["revision"]+1)
+        self.assertEqual(self.save("FabMode",cookie,csrf,payload)[1]["Idempotent-Replay"],"true")
+        self.assertEqual(self.save("FabMode",cookie,csrf,{**payload,"requestId":self.request_id()})[0],409)
+        with server._connect() as db:self.assertEqual(db.execute("SELECT COUNT(*) FROM action_requests").fetchone()[0],0)
+
     def test_viewmodel_typed_exact_line_preservation_and_refusal(self):
         from validation import apply_editor_viewmodel_edits
         custom={"viewmodel":{"viewmodel_fov":{"kind":"set","value":"67.5"},"viewmodel_presetpos":{"kind":"set","value":"0"}}}

@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const PROFILE_FIELDS = ["PointerSpeed","LogitechDPI","DisableAcceleration","ApplyNvidia","Width","Height","RefreshHz","Vibrance","Hue","ScalingMode","VoicePushToTalkKey","LaunchApps","LaunchWebsiteEnabled"];
 const GRAPHICS_FIELDS = ["RefreshPolicy","ScalingMode"];
 const SETTING_FIELDS = ["Width","Height","RefreshHz","AspectRatioMode","Fullscreen","MSAASamples","ShadowQuality","DynamicShadows","TextureDetail","ShaderQuality","ParticleDetail","AmbientOcclusion","HDRDetail","NvidiaReflex","TextureFiltering","FSRDetail","VSync","CMAA"];
-let csrf="", sessionProfile="", schema=null, current=null, controls=new Map(), runnerActionsAvailable=false, pendingSave=null, busy=false, viewEpoch=0, draftLoaded=false, applyUncertain=false, stagedViewmodel=null;
+let csrf="", sessionProfile="", schema=null, current=null, controls=new Map(), runnerActionsAvailable=false, pendingSave=null, busy=false, viewEpoch=0, draftLoaded=false, applyUncertain=false, stagedViewmodel=null, stagedCrosshair=null;
 const status = text => $("status").textContent=text;
 const profileName = () => current?.profile?.ProfileName;
 const route = name => "/v1/editor/profiles/"+encodeURIComponent(name);
@@ -33,7 +33,8 @@ function collect() {
     const value=input.type==="checkbox"?raw:typeof input.originalValue==="number"&&raw!==""&&Number.isInteger(n)&&String(n)===raw?n:raw;
     if(scope==="profile")p[name]=value;else if(scope==="graphics")g[name]=value;else if(scope==="settings")g.Settings[name]=value;
   }
-  return {profile:p,graphics:g,cfg:current.cfg,...(stagedViewmodel?{cfgEdits:{viewmodel:stagedViewmodel}}:{})};
+  const cfgEdits={...(stagedViewmodel?{viewmodel:stagedViewmodel}:{}),...(stagedCrosshair?{crosshair:{shareCode:stagedCrosshair}}:{})};
+  return {profile:p,graphics:g,cfg:current.cfg,...(Object.keys(cfgEdits).length?{cfgEdits}:{})};
 }
 function stable(value) {
   if(Array.isArray(value))return "["+value.map(stable).join(",")+"]";
@@ -56,6 +57,9 @@ function refreshControls() {
   $("stage-viewmodel").disabled=!ready;
   $("clear-viewmodel-stage").disabled=!ready||!stagedViewmodel;
   $("editor-viewmodel-text").disabled=!ready;
+  $("stage-crosshair").disabled=!ready;
+  $("clear-crosshair-stage").disabled=!ready||!stagedCrosshair;
+  $("editor-crosshair-code").disabled=!ready;
   $("retry-save").hidden=!pendingSave||busy;
   $("retry-save").disabled=busy||!pendingSave;
   for(const input of controls.values())input.disabled=!ready;
@@ -63,8 +67,9 @@ function refreshControls() {
   for(const id of ["history-list","graphics-history-list"])for(const button of $(id).querySelectorAll("button"))button.disabled=!ready;
 }
 function clearView() {
-  viewEpoch++;current=null;draftLoaded=false;controls.clear();stagedViewmodel=null;
+  viewEpoch++;current=null;draftLoaded=false;controls.clear();stagedViewmodel=null;stagedCrosshair=null;
   $("editor-viewmodel-text").value="";$("viewmodel-stage-status").textContent="No viewmodel changes staged.";
+  $("editor-crosshair-code").value="";$("crosshair-stage-status").textContent="No crosshair changes staged.";
   $("fields").replaceChildren();$("history-list").replaceChildren();$("graphics-history-list").replaceChildren();$("revision").textContent="";
 }
 function expireEditorSession(error) {
@@ -211,6 +216,26 @@ function clearViewmodelStage() {
   stagedViewmodel=null;$("editor-viewmodel-text").value="";
   $("viewmodel-stage-status").textContent="No viewmodel changes staged.";refreshControls();
 }
+async function stageCrosshairText() {
+  if(busy||pendingSave||!current)return;
+  const name=profileName(),epoch=viewEpoch,revision=current.revision,digest=current.baseDigest;
+  const code=$("editor-crosshair-code").value;
+  busy=true;refreshControls();
+  try {
+    const {decodeCrosshairReview}=await import("/editor/browser_crosshair_preview_review.mjs");
+    if(!bound(name,epoch,revision,digest)||sessionProfile!==name)return;
+    const decoded=decodeCrosshairReview(code);
+    stagedCrosshair=code;
+    $("crosshair-stage-status").textContent="Crosshair changes staged for "+name+". Save explicitly; no action has run."+(decoded.Warnings.length?" "+decoded.Warnings.join(" "):"");
+  }catch{
+    $("crosshair-stage-status").textContent="Invalid or unsupported crosshair code. Existing staged changes remain unchanged.";
+  }finally{busy=false;refreshControls();}
+}
+function clearCrosshairStage() {
+  if(busy||pendingSave||!current)return;
+  stagedCrosshair=null;$("editor-crosshair-code").value="";
+  $("crosshair-stage-status").textContent="No crosshair changes staged.";refreshControls();
+}
 async function apply(action) {
   if(busy||pendingSave||!current||!runnerActionsAvailable||applyUncertain||dirty())return;
   const name=profileName(), epoch=viewEpoch, revision=current.revision, digest=current.baseDigest;
@@ -230,4 +255,4 @@ async function apply(action) {
   }catch(e){if(!e.status||e.status>=500)applyUncertain=true;if(!expireEditorSession(e))status("Action request failed or is uncertain. Check the public action dashboard before trying again: "+e.message);}
   finally{busy=false;refreshControls();}
 }
-$("stage-viewmodel").onclick=stageViewmodelText;$("clear-viewmodel-stage").onclick=clearViewmodelStage;$("authenticate").onclick=authenticate;$("logout").onclick=logout;$("profile-select").onchange=()=>load();$("reload").onclick=()=>load();$("save").onclick=()=>save();$("retry-save").onclick=()=>save(true);$("discard").onclick=discard;$("history").onclick=()=>history();$("graphics-history").onclick=()=>history(true);$("apply-profile").onclick=()=>apply("apply-profile");$("apply-graphics").onclick=()=>apply("apply-graphics");refreshControls();
+$("stage-crosshair").onclick=stageCrosshairText;$("clear-crosshair-stage").onclick=clearCrosshairStage;$("stage-viewmodel").onclick=stageViewmodelText;$("clear-viewmodel-stage").onclick=clearViewmodelStage;$("authenticate").onclick=authenticate;$("logout").onclick=logout;$("profile-select").onchange=()=>load();$("reload").onclick=()=>load();$("save").onclick=()=>save();$("retry-save").onclick=()=>save(true);$("discard").onclick=discard;$("history").onclick=()=>history();$("graphics-history").onclick=()=>history(true);$("apply-profile").onclick=()=>apply("apply-profile");$("apply-graphics").onclick=()=>apply("apply-graphics");refreshControls();

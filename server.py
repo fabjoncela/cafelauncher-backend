@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import error_reports
 
-from validation import PROFILE_CFG_FILES, normalize_graphics, normalize_profile, validate_cfg, viewer_schema, apply_editor_viewmodel_edits
+from validation import PROFILE_CFG_FILES, normalize_graphics, normalize_profile, validate_cfg, viewer_schema, apply_editor_cfg_edits
 
 
 APP_VERSION = "0.1.1"
@@ -2284,7 +2284,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             if "cfgEdits" in payload:
                 if actor != "player":
                     raise ValueError("Unsupported admin typed CFG edit.")
-                cfg = validate_cfg(apply_editor_viewmodel_edits(cfg, payload["cfgEdits"]), max_bytes=MAX_CFG_BYTES)
+                cfg = validate_cfg(apply_editor_cfg_edits(cfg, payload["cfgEdits"]), max_bytes=MAX_CFG_BYTES)
             profile_json = _json_bytes(profile).decode("utf-8")
             graphics_json = _json_bytes(graphics).decode("utf-8")
         except (ValueError, TypeError, RecursionError):

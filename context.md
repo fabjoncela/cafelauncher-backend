@@ -301,3 +301,8 @@ and explicit Save is required. Apply remains disabled until a successful
 saved revision. Admin raw replacement remains separate. Hand-switch binds
 and crosshair import are not admitted by this slice. No live profile or
 game settings were changed by the review fixtures.
+
+### Typed authenticated crosshair share-code draft (source-only review)
+- Extends the same scoped, CAS-bound `cfgEdits` save envelope with exact `crosshair.shareCode`; no raw CFG edit or arbitrary convar request is accepted. Anonymous previews are unchanged.
+- The server independently decodes bounded native-supported base57/checksum/version formats; 66 synthetic supported-code vectors match the existing browser/native-parity decoder. Missing legacy values are preserved. Standalone matching modern commands and explicitly retired legacy aliases are the only CFG text touched; ambiguous lexical boundaries or duplicate targets refuse save.
+- Signed-in crosshair and viewmodel stages may be saved together, or separately discarded; existing Apply is unavailable while either draft is unsaved. Tests cover cross-profile denial, raw CFG and arbitrary fields refusal, exact stale/replay outcomes and zero action creation. Hosted genuine disposable Chromium and HTTP CI remain required. No deployment or actual profile changes. Hand-switch binds remain preview-only.

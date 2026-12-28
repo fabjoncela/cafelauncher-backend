@@ -179,6 +179,13 @@ class EditorBrowserReview(unittest.TestCase):
                             page.locator("#editor-viewmodel-text").fill("viewmodel_fov 68")
                             page.locator("#stage-viewmodel").click()
                             expect(page.locator("#viewmodel-stage-status")).to_contain_text("staged for FabMode")
+                            crosshair_code="CSvbPubOq37zTGqtsPTP5QTrp5CB4xFXiKRLfzJsm49ZRe"
+                            page.locator("#editor-crosshair-code").fill(crosshair_code)
+                            page.locator("#stage-crosshair").click()
+                            expect(page.locator("#crosshair-stage-status")).to_contain_text("staged for FabMode")
+                            page.locator("#editor-crosshair-code").fill("invalid fixture")
+                            page.locator("#stage-crosshair").click()
+                            expect(page.locator("#crosshair-stage-status")).to_contain_text("Existing staged changes remain unchanged")
                             expect(page.locator("#apply-profile")).to_be_disabled()
                             with server._connect() as db:
                                 self.assertEqual(db.execute("SELECT MAX(revision) FROM profile_revisions").fetchone()[0], 1)
@@ -194,7 +201,8 @@ class EditorBrowserReview(unittest.TestCase):
                             expect(page.locator("#save")).to_be_enabled()
                             with server._connect() as db:
                                 row = db.execute("SELECT profile_json, graphics_json, cfg_text FROM profile_revisions ORDER BY revision DESC LIMIT 1").fetchone()
-                                self.assertEqual(row["cfg_text"], 'sensitivity "1.2"\nviewmodel_fov "68"\nviewmodel_presetpos "0"\n')
+                                from validation import apply_editor_cfg_edits
+                                self.assertEqual(row["cfg_text"], apply_editor_cfg_edits('sensitivity "1.2"\nviewmodel_fov "68"\nviewmodel_presetpos "0"\n', {"crosshair":{"shareCode":crosshair_code}}))
                                 self.assertEqual(json.loads(row["profile_json"])["Width"], 1600)
                                 self.assertEqual(json.loads(row["graphics_json"])["Settings"]["Width"], 1024)
                                 self.assertEqual(json.loads(row["graphics_json"])["DisplayPolicy"], "ApplyPreset")
