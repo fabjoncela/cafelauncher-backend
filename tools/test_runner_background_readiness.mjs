@@ -165,6 +165,12 @@ assert.equal(calls.at(-2)[0],"/v1/actions/readiness/challenge/explicit");
 assert.equal(card.dataset.state,"unknown");
 sandbox.runnerReadinessMode="off";const count=calls.length;location.href=undefined;response=reply(state);
 await sandbox.checkRunnerConnection(true);assert.equal(calls.length,count+1);assert.equal(location.href,undefined);
+entries=[];sandbox.clearRunnerSetupEvidence();const emptyCount=calls.length;
+await sandbox.checkRunnerConnection(true);
+assert.equal(calls.length,emptyCount);
+assert.match(status.textContent,/Select Refresh connection status/);
+assert.equal(card.dataset.state,"unknown");assert.equal(location.href,undefined);
+entries=[entry];
 // Explicit failures are actionable without reading the untrusted error body,
 // revealing identifiers, launching a protocol, or retrying automatically.
 sandbox.runnerReadinessMode="explicit";

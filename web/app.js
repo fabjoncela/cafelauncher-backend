@@ -809,7 +809,9 @@ async function checkRecentRunnerOnPageOpen() {
     }
     const entry = loadRecentActions()[0];
     if (!entry || !runnerCheckIdPattern.test(entry.requestId || "")) {
-      clearRunnerSetupEvidence("Runner connection not confirmed. Select Check connection to try again.");
+      clearRunnerSetupEvidence(runnerReadinessMode === "off"
+        ? "Runner connection not confirmed. Select Refresh connection status to try again."
+        : "Runner connection not confirmed. Select Check connection to try again.");
       return;
     }
     const response = await fetch(`/v1/actions/${encodeURIComponent(entry.requestId)}`, {
