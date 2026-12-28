@@ -162,6 +162,8 @@ class PrivateEditorTests(unittest.TestCase):
         result=json.loads(body)
         self.assertEqual(result["profileName"],profile)
         self.assertEqual([p["name"] for p in result["schema"]["profiles"]],[profile])
+        from validation import GRAPHICS_RULES, GRAPHICS_REQUIRED_SETTINGS, PROFILE_CFG_FILES
+        self.assertEqual(result["schema"]["graphicsCopy"],json.loads(json.dumps({"profiles":list(PROFILE_CFG_FILES),"rules":GRAPHICS_RULES,"required":sorted(GRAPHICS_REQUIRED_SETTINGS)})))
         return headers["Set-Cookie"].split(";",1)[0],result["csrfToken"]
 
     def issue(self,profile,request_id=None):

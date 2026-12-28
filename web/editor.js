@@ -30,8 +30,12 @@ function collect() {
   const p={...current.profile}, g={...current.graphics,DisplayPolicy:"ApplyPreset",Settings:{...current.graphics.Settings}};
   for(const [key,input] of controls){
     const [scope,name]=key.split("."), raw=input.type==="checkbox"?input.checked:input.value, n=Number(raw);
-    const value=input.type==="checkbox"?raw:typeof input.originalValue==="number"&&raw!==""&&Number.isInteger(n)&&String(n)===raw?n:raw;
-    if(scope==="profile")p[name]=value;else if(scope==="graphics")g[name]=value;else if(scope==="settings")g.Settings[name]=value;
+    const numeric=typeof input.originalValue==="number"||scope==="settings";
+    const value=input.type==="checkbox"?raw:numeric&&raw!==""&&Number.isSafeInteger(n)&&String(n)===raw?n:raw;
+    if(scope==="profile")p[name]=value;else if(scope==="graphics")g[name]=value;else if(scope==="settings"){
+      if(name==="RefreshHz"&&raw===""&&g.RefreshPolicy==="Highest")delete g.Settings[name];
+      else g.Settings[name]=value;
+    }
   }
   const cfgEdits={...(stagedViewmodel?{viewmodel:stagedViewmodel}:{}),...(stagedCrosshair?{crosshair:{shareCode:stagedCrosshair}}:{}),...(stagedHandSwitch?{handSwitch:stagedHandSwitch}:{})};
   return {profile:p,graphics:g,cfg:current.cfg,...(Object.keys(cfgEdits).length?{cfgEdits}:{})};
@@ -60,6 +64,8 @@ function refreshControls() {
   $("stage-crosshair").disabled=!ready;
   $("clear-crosshair-stage").disabled=!ready||!stagedCrosshair;
   $("editor-crosshair-code").disabled=!ready;
+  $("copy-graphics-source").disabled=!ready||!copySourceNames().length;
+  $("copy-graphics").disabled=!ready||!copySourceNames().includes($("copy-graphics-source").value);
   $("retry-save").hidden=!pendingSave||busy;
   $("retry-save").disabled=busy||!pendingSave;
   for(const input of controls.values())input.disabled=!ready;
@@ -70,6 +76,7 @@ function clearView() {
   viewEpoch++;current=null;draftLoaded=false;controls.clear();stagedViewmodel=null;stagedCrosshair=null;stagedHandSwitch=null;
   $("editor-viewmodel-text").value="";$("viewmodel-stage-status").textContent="No viewmodel changes staged.";
   $("editor-crosshair-code").value="";$("crosshair-stage-status").textContent="No crosshair changes staged.";
+  $("copy-graphics-source").replaceChildren();$("copy-graphics-status").textContent="No graphics copied.";
   $("fields").replaceChildren();$("history-list").replaceChildren();$("graphics-history-list").replaceChildren();$("revision").textContent="";
 }
 function expireEditorSession(error) {
@@ -84,6 +91,7 @@ function render() {
   const policy=document.createElement("p"); policy.id="display-policy";policy.textContent="CS2 display policy: ApplyPreset (fixed by Cafe validation; not editable).";$("fields").append(policy);
   for(const name of GRAPHICS_FIELDS)field("graphics",name,current.graphics[name]);
   for(const name of SETTING_FIELDS)field("settings",name,current.graphics.Settings[name]);
+  renderCopySources();
   $("revision").textContent="Revision "+current.revision+" · base "+current.baseDigest.slice(0,12);
   refreshControls();
 }
@@ -156,6 +164,65 @@ async function discard() {
   if(busy)return;
   if(pendingSave&&!confirm("The previous save may already have committed. Stop retrying and reload the latest server revision?"))return;
   pendingSave=null;await load(true);
+}
+function copySourceNames() {
+  const names=schema?.graphicsCopy?.profiles;
+  if(!current||!Array.isArray(names)||new Set(names).size!==names.length||!names.includes(profileName())||
+     names.some(n=>typeof n!=="string"||!(/^[A-Za-z0-9_-]{1,64}$/).test(n)))return [];
+  return names.filter(n=>n!==profileName());
+}
+function renderCopySources() {
+  const select=$("copy-graphics-source");select.replaceChildren();
+  const blank=document.createElement("option");blank.value="";blank.textContent="Choose source profile";select.append(blank);
+  for(const name of copySourceNames()){
+    const option=document.createElement("option");option.value=name;option.textContent=name;select.append(option);
+  }
+  select.value="";
+}
+function validCopyGraphics(graphics,source) {
+  const meta=schema?.graphicsCopy, rules=meta?.rules, required=meta?.required;
+  const object=value=>Boolean(value&&typeof value==="object"&&!Array.isArray(value));
+  const exact=(value,keys)=>object(value)&&Object.keys(value).length===keys.length&&keys.every(k=>Object.hasOwn(value,k));
+  if(!exact(rules,SETTING_FIELDS)||!Array.isArray(required)||new Set(required).size!==required.length||required.some(k=>!SETTING_FIELDS.includes(k))||
+     !exact(graphics,["SchemaVersion","ProfileName","DisplayPolicy","RefreshPolicy","ScalingMode","Settings"])||graphics.SchemaVersion!==1||graphics.ProfileName!==source||
+     graphics.DisplayPolicy!=="ApplyPreset"||!["Highest","Exact"].includes(graphics.RefreshPolicy)||![2,3,5].includes(graphics.ScalingMode)||!object(graphics.Settings))return false;
+  const settings=graphics.Settings;
+  if(!["Width","Height",...required].every(k=>Object.hasOwn(settings,k))||(graphics.RefreshPolicy==="Exact"&&!Object.hasOwn(settings,"RefreshHz")))return false;
+  for(const [key,value] of Object.entries(settings)){
+    const rule=rules[key];if(!Object.hasOwn(rules,key)||!Number.isSafeInteger(value)||!Array.isArray(rule))return false;
+    if(rule[0]==="range"){
+      if(rule.length!==3||!Number.isSafeInteger(rule[1])||!Number.isSafeInteger(rule[2])||value<rule[1]||value>rule[2])return false;
+    }else if(rule[0]==="enum"){
+      if(rule.length!==2||!Array.isArray(rule[1])||!rule[1].every(Number.isSafeInteger)||!rule[1].includes(value))return false;
+    }else return false;
+  }
+  return true;
+}
+async function copyGraphics() {
+  if(busy||pendingSave||!current)return;
+  const source=$("copy-graphics-source").value,name=profileName(),epoch=viewEpoch,revision=current.revision,digest=current.baseDigest;
+  if(sessionProfile!==name||!copySourceNames().includes(source))return;
+  busy=true;refreshControls();$("copy-graphics-status").textContent="Reading saved graphics.";
+  try {
+    const response=await fetch("/v1/graphics/"+encodeURIComponent(source),{method:"GET",credentials:"omit",mode:"same-origin",redirect:"error",cache:"no-store"});
+    if(!response.ok||response.status!==200)throw Error("Source graphics unavailable.");
+    const rev=response.headers.get("X-Profile-Revision"),etag=response.headers.get("ETag");
+    if(!rev||!(/^[1-9][0-9]*$/).test(rev)||!Number.isSafeInteger(Number(rev))||etag!==`"${source}-${rev}"`)throw Error("Source revision could not be verified.");
+    const graphics=await response.json();
+    if(!bound(name,epoch,revision,digest)||sessionProfile!==name||$("copy-graphics-source").value!==source)return;
+    if(!validCopyGraphics(graphics,source))throw Error("Source graphics failed validation.");
+    // Validate all destination controls before touching any. Never rerender or
+    // collect the surrounding draft: invalid unsaved numeric text, CFG and
+    // staged crosshair/viewmodel/hand-switch changes must remain as entered.
+    const updates=[...GRAPHICS_FIELDS.map(k=>[controls.get("graphics."+k),graphics[k]]),
+                   ...SETTING_FIELDS.map(k=>[controls.get("settings."+k),graphics.Settings[k]])];
+    if(updates.some(([input])=>!input||input.type!=="text"))throw Error("Destination graphics controls changed.");
+    for(const [input,value] of updates)input.value=value===undefined?"":String(value);
+    draftLoaded=true;
+    $("copy-graphics-status").textContent="Copied saved graphics from "+source+" revision "+rev+" into "+name+" draft. Nothing saved or applied.";
+  }catch{
+    if(bound(name,epoch,revision,digest))$("copy-graphics-status").textContent="Copy unavailable or source invalid. Existing draft unchanged.";
+  }finally{busy=false;refreshControls();}
 }
 async function history(graphicsOnly=false) {
   if(busy||pendingSave||!current)return;
@@ -261,4 +328,4 @@ async function apply(action) {
   }catch(e){if(!e.status||e.status>=500)applyUncertain=true;if(!expireEditorSession(e))status("Action request failed or is uncertain. Check the public action dashboard before trying again: "+e.message);}
   finally{busy=false;refreshControls();}
 }
-$("stage-crosshair").onclick=stageCrosshairText;$("clear-crosshair-stage").onclick=clearCrosshairStage;$("stage-viewmodel").onclick=stageViewmodelText;$("clear-viewmodel-stage").onclick=clearViewmodelStage;$("authenticate").onclick=authenticate;$("logout").onclick=logout;$("profile-select").onchange=()=>load();$("reload").onclick=()=>load();$("save").onclick=()=>save();$("retry-save").onclick=()=>save(true);$("discard").onclick=discard;$("history").onclick=()=>history();$("graphics-history").onclick=()=>history(true);$("apply-profile").onclick=()=>apply("apply-profile");$("apply-graphics").onclick=()=>apply("apply-graphics");refreshControls();
+$("copy-graphics-source").onchange=refreshControls;$("copy-graphics").onclick=copyGraphics;$("stage-crosshair").onclick=stageCrosshairText;$("clear-crosshair-stage").onclick=clearCrosshairStage;$("stage-viewmodel").onclick=stageViewmodelText;$("clear-viewmodel-stage").onclick=clearViewmodelStage;$("authenticate").onclick=authenticate;$("logout").onclick=logout;$("profile-select").onchange=()=>load();$("reload").onclick=()=>load();$("save").onclick=()=>save();$("retry-save").onclick=()=>save(true);$("discard").onclick=discard;$("history").onclick=()=>history();$("graphics-history").onclick=()=>history(true);$("apply-profile").onclick=()=>apply("apply-profile");$("apply-graphics").onclick=()=>apply("apply-graphics");refreshControls();

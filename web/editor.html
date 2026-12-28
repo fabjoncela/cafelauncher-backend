@@ -48,6 +48,12 @@
     <div class="toolbar"><label>Profile <select id="profile-select"></select></label><button id="reload">Reload</button><button id="logout">Sign out / switch profile</button><span id="revision"></span></div>
     <div id="fields" class="fields"></div>
     <section class="card">
+      <h2>Copy CS2 graphics</h2>
+      <p>Copy another profile's saved graphics into your current draft only. Your other profile edits and CFG stay unchanged. Review and Save explicitly.</p>
+      <div class="toolbar"><label>Copy from <select id="copy-graphics-source" disabled></select></label><button id="copy-graphics" type="button" disabled>Copy saved graphics to draft</button></div>
+      <p id="copy-graphics-status" role="status" aria-live="polite">No graphics copied.</p>
+    </section>
+    <section class="card">
       <h2>Crosshair settings</h2>
       <p>Paste a supported CS2 or older crosshair share code for this profile only. Imported settings are a draft until you explicitly save. Unsupported fields remain unchanged.</p>
       <label for="editor-crosshair-code">Crosshair share code</label>
