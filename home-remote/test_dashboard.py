@@ -162,6 +162,50 @@ class StateTests(unittest.TestCase):
     def wake(self):
         self.wakes += 1
 
+    def test_native_starter_observation_reads_one_current_pair_snapshot_only(self):
+        repo = self.service
+        agent = self.pair()
+
+        def assert_observation(token, expected):
+            before = tuple(repo.db.iterdump())
+            changes = repo.db.total_changes
+            statements = []
+            repo.db.set_trace_callback(statements.append)
+            try:
+                self.assertEqual(repo.observe_starter_registration(token), expected)
+            finally:
+                repo.db.set_trace_callback(None)
+            self.assertEqual(repo.db.total_changes, changes)
+            self.assertEqual(tuple(repo.db.iterdump()), before)
+            self.assertEqual(len(statements), 1)
+            self.assertTrue(statements[0].startswith("SELECT CASE"))
+
+        assert_observation(agent, ("Absent", int(self.now)))
+        assert_observation("B" * 43, None)
+        legacy = repo.enroll_starter()
+        assert_observation(agent, ("Legacy", int(self.now)))
+        assert_observation(legacy, None)
+        repo.revoke_starter()
+        scoped = repo.enroll_starter(managed=True)
+        assert_observation(agent, ("Managed", int(self.now)))
+        assert_observation(scoped, None)
+        with repo.db:
+            repo.db.execute("UPDATE device_starter_managed SET pairing=? WHERE id=1", ("e" * 64,))
+        assert_observation(agent, ("Unknown", int(self.now)))
+        with repo.db:
+            repo.db.execute("DELETE FROM device_starter")
+        assert_observation(agent, ("Unknown", int(self.now)))
+        # Rotated, expired and malformed current device rows never say Absent.
+        new_agent = self.pair()
+        assert_observation(agent, None)
+        assert_observation(new_agent, ("Absent", int(self.now)))
+        with repo.db:
+            repo.db.execute("UPDATE device SET deadline=? WHERE id=1", (self.now,))
+        assert_observation(new_agent, None)
+        with repo.db:
+            repo.db.execute("UPDATE device SET deadline=?,enrolled=2 WHERE id=1", (self.now+1,))
+        assert_observation(new_agent, None)
+
     def test_managed_starter_create_only_preserves_existing_registration_and_read_only_classification(self):
         repo = self.service
         self.assertEqual(repo.starter_registration(), "Unknown")
@@ -664,6 +708,126 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(self.http("GET", path)[0], 403)
         # The Settings link does not activate the legacy same-service admin route.
         self.assertEqual(self.http("GET", "/admin/profiles", headers=owner)[0], 404)
+
+    def test_native_starter_registration_evidence_exact_private_read_only(self):
+        agent = self.paired_token()
+        route = "/device/starter/registration-evidence"
+        headers = {"Tailscale-User-Login": self.server.owner,
+                   "Host": "home.test.ts.net",
+                   "Authorization": "Bearer " + agent,
+                   "X-Cafe-Starter-Observation-Nonce": "a" * 64,
+                   "X-Cafe-Starter-Transition-Sha256": "b" * 64}
+        topology = []
+        self.server.verify_starter_serve = lambda *args: topology.append(args) is None
+        # Run this wrapper on the real fixture's server thread, not a second
+        # SQLite connection. A request cannot change any database or challenge.
+        remote = self.server.remote
+        actual = remote.observe_starter_registration
+        observations = []
+        def observed(token):
+            before = tuple(remote.db.iterdump())
+            changes = remote.db.total_changes
+            value = actual(token)
+            observations.append((before == tuple(remote.db.iterdump()), changes == remote.db.total_changes))
+            return value
+        remote.observe_starter_registration = observed
+
+        def request(h=None, path=route, method="GET", body=None):
+            return self.http(method, path, body, headers if h is None else h, include_headers="Cache-Control")
+
+        status, body, cache = request()
+        self.assertEqual((status, cache), (200, "no-store"))
+        self.assertEqual(json.loads(body), {"schema": 1, "kind": "starter-registration-observation",
+                                          "registration": "Absent", "nonce": "a" * 64,
+                                          "transitionSha256": "b" * 64,
+                                          "observedAt": int(self.now), "ttlSeconds": 15})
+        self.assertNotIn(agent, body)
+        self.assertEqual(topology, [(self.server.origin, self.server.server_port)])
+        self.assertEqual(observations, [(True, True), (True, True)])
+        for key, value, expected in (
+                ("Tailscale-User-Login", "wrong@example.test", 403),
+                ("Host", "other.test.ts.net", 403),
+                ("Authorization", "Bearer " + "B" * 43, 401),
+                ("X-Cafe-Starter-Observation-Nonce", "A" * 64, 400),
+                ("X-Cafe-Starter-Transition-Sha256", "b" * 63, 400),
+                ("Origin", self.server.origin, 400),
+                ("Sec-Fetch-Mode", "cors", 400),
+                ("Content-Length", "1", 400),
+                ("Transfer-Encoding", "chunked", 400)):
+            with self.subTest(key=key):
+                self.assertEqual(request({**headers, key: value})[0], expected)
+        for key, expected in (("Authorization", 401), ("X-Cafe-Starter-Observation-Nonce", 400),
+                              ("X-Cafe-Starter-Transition-Sha256", 400)):
+            with self.subTest(missing=key):
+                self.assertEqual(request({k:v for k,v in headers.items() if k != key})[0], expected)
+        self.assertEqual(request(path=route+"?device=2")[0], 404)
+        self.assertEqual(request(method="POST", body="{}")[0], 405)
+        # Raw HTTP headers are deliberately duplicated, not flattened by a
+        # dict. Each duplicate must refuse before topology or response.
+        for key, expected in (("Authorization",401), ("Host",403), ("Tailscale-User-Login",403),
+                              ("X-Cafe-Starter-Observation-Nonce",400), ("X-Cafe-Starter-Transition-Sha256",400),
+                              ("Content-Length",400)):
+            with self.subTest(duplicate=key):
+                h = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+                try:
+                    h.putrequest("GET", route, skip_host=True)
+                    for name, value in headers.items():
+                        h.putheader(name,value)
+                    value = headers.get(key, "0")
+                    if key == "Content-Length":
+                        h.putheader(key, value)
+                    h.putheader(key, value)
+                    h.endheaders()
+                    response = h.getresponse()
+                    self.assertEqual(response.status, expected)
+                    response.read()
+                finally:
+                    h.close()
+        self.assertEqual(len(topology), 1)
+        self.assertTrue(all(a and b for a,b in observations))
+        self.assertFalse(hasattr(self.server, "managed_starter_serve_challenge"))
+        self.assertFalse(hasattr(self.server, "active_starter_retirement_challenge"))
+        self.server.verify_starter_serve = lambda *_: False
+        self.assertEqual(request()[0], 409)
+
+    def test_native_starter_observation_refuses_pair_change_and_reports_torn_state_unknown(self):
+        agent = self.paired_token()
+        route = "/device/starter/registration-evidence"
+        headers = {"Tailscale-User-Login": self.server.owner,
+                   "Host": "home.test.ts.net", "Authorization": "Bearer " + agent,
+                   "X-Cafe-Starter-Observation-Nonce": "a" * 64,
+                   "X-Cafe-Starter-Transition-Sha256": "b" * 64}
+
+        def create_torn_state(*_):
+            # Only fixture state, mutated in server thread between the two
+            # authenticated observations. The final joined SELECT must say
+            # Unknown, never reuse the earlier Absent classification.
+            remote = self.server.remote
+            with remote.db:
+                remote.db.execute("INSERT INTO device_starter_managed VALUES(1,?,?)", ("a"*64, "b"*64))
+            return True
+
+        self.server.verify_starter_serve = create_torn_state
+        status, body = self.http("GET", route, headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["registration"], "Unknown")
+
+        rotated = []
+        def rotate(*_):
+            self.server.remote.pair()
+            rotated.append(self.server.remote.enroll())
+            return True
+        self.server.verify_starter_serve = rotate
+        status, body = self.http("GET", route, headers=headers)
+        self.assertEqual(status, 401)
+        self.assertNotIn("Absent", body)
+        self.server.verify_starter_serve = lambda *_: True
+        headers["Authorization"] = "Bearer " + rotated[0]
+        self.now += 2
+        status, body = self.http("GET", route, headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["registration"], "Absent")
+        self.assertEqual(json.loads(body)["observedAt"], int(self.now))
 
     def test_managed_starter_serve_proof_is_private_exact_fresh_and_one_use(self):
         token = self.paired_token()
