@@ -1172,12 +1172,11 @@ class Remote:
         return bool(self.db.execute("SELECT 1 FROM device_starter_managed AS m JOIN device AS d "
                                     "ON d.id=m.id AND d.digest=m.pairing WHERE m.id=1").fetchone())
 
-    def starter_registration(self):
-        # Owner-visible classification only. No bearer, digest, request,
-        # heartbeat or proof details leave the database. A registration is
-        # not receiver readiness, and ambiguous or expired state is Unknown.
+    def _starter_registration_snapshot(self, now):
+        # One database read binds registration and the current device identity
+        # together. No heartbeat, challenge, registration or job state writes.
         try:
-            row = self.db.execute(
+            return self.db.execute(
                 "SELECT CASE WHEN typeof(d.enrolled)='integer' AND d.enrolled=1 "
                 "AND typeof(d.deadline) IN ('integer','real') AND d.deadline>? AND d.deadline<253402300800 "
                 "AND typeof(d.digest)='text' AND length(d.digest)=64 AND d.digest NOT GLOB '*[^a-f0-9]*' THEN "
@@ -1187,14 +1186,42 @@ class Remote:
                 "CASE WHEN m.id IS NULL THEN 'Legacy' "
                 "WHEN typeof(m.pairing)='text' AND typeof(m.digest)='text' "
                 "AND m.pairing=d.digest AND m.digest=s.digest THEN 'Managed' "
-                "ELSE 'Unknown' END ELSE 'Unknown' END ELSE 'Unknown' END "
+                "ELSE 'Unknown' END ELSE 'Unknown' END ELSE 'Unknown' END, "
+                "d.digest,d.deadline,d.enrolled "
                 "FROM device AS d LEFT JOIN device_starter AS s ON s.id=d.id "
                 "LEFT JOIN device_starter_managed AS m ON m.id=d.id WHERE d.id=1",
-                (self.clock(),),
+                (now,),
             ).fetchone()
-            return row[0] if row and row[0] in {"Absent", "Legacy", "Managed", "Unknown"} else "Unknown"
         except sqlite3.Error:
-            return "Unknown"
+            return None
+
+    def starter_registration(self):
+        # Owner-visible classification only. No pairing, receiver readiness
+        # or operational authority is inferred from an unknown snapshot.
+        row = self._starter_registration_snapshot(self.clock())
+        return row[0] if row and row[0] in {"Absent", "Legacy", "Managed", "Unknown"} else "Unknown"
+
+    def observe_starter_registration(self, token):
+        # Same pairing fingerprint/authentication primitive as authorized(),
+        # but use the very SELECT that classifies the Starter. An expired,
+        # malformed or replaced pairing cannot authorize an Absent reply.
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            return None
+        now = self.clock()
+        if type(now) not in (int, float) or not 0 <= now < 253402300800:
+            return None
+        row = self._starter_registration_snapshot(now)
+        if not row:
+            return None
+        registration, digest, deadline, enrolled = row
+        if (type(digest) is not str or not re.fullmatch(r"[a-f0-9]{64}", digest)
+                or not hmac.compare_digest(digest, fingerprint(token))
+                or type(deadline) not in (int, float) or not now < deadline < 253402300800
+                or type(enrolled) is not int or enrolled != 1):
+            return None
+        if registration not in {"Absent", "Legacy", "Managed", "Unknown"}:
+            return None
+        return registration, int(now)
 
     def _legacy_starter_retirement_record(self):
         # Read only, fixed legacy classification and current pairing.
@@ -3348,7 +3375,47 @@ class Handler(BaseHTTPRequestHandler):
             # re-reading current state is a separate deliberate owner operation.
             return self.send(400, "Profile Admin operation was rejected or unconfirmed. Reload the profile and inspect current state before choosing another action. Do not retry the old submission.")
 
+    def starter_registration_evidence(self):
+        # Native read-only corroboration for a specific local transition.
+        # It never creates a challenge, writes state, authenticates local
+        # Windows ownership, or authorizes a controller/Starter operation.
+        if not self.private_starter_origin():
+            return self.send(403, "Owner-only private route required.")
+        authorization = self.headers.get_all("Authorization", [])
+        if len(authorization) != 1 or not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", authorization[0]):
+            return self.send(401, "Device pairing is invalid.")
+        nonce = self.headers.get_all("X-Cafe-Starter-Observation-Nonce", [])
+        transition = self.headers.get_all("X-Cafe-Starter-Transition-Sha256", [])
+        if (len(nonce) != 1 or not re.fullmatch(r"[a-f0-9]{64}", nonce[0])
+                or len(transition) != 1 or not re.fullmatch(r"[a-f0-9]{64}", transition[0])
+                or self.headers.get_all("Content-Length", []) not in ([], ["0"])
+                or self.headers.get_all("Transfer-Encoding", [])
+                or any(self.headers.get_all(name, []) for name in (
+                    "Origin", "Referer", "Sec-Fetch-Site", "Sec-Fetch-Mode",
+                    "Sec-Fetch-Dest", "Sec-Fetch-User"))):
+            return self.send(400, "Invalid Starter registration observation.")
+        # Reject an invalid pairing before expensive topology inspection,
+        # then observe it again afterwards. The final single SQL snapshot,
+        # not the earlier authentication, determines the response.
+        remote = self.server.remote
+        token = authorization[0][7:]
+        if remote.observe_starter_registration(token) is None:
+            return self.send(401, "Device pairing or current registration could not be verified.")
+        if not self.local_starter_route_verified():
+            return self.send(409, "Private Serve verification is unavailable.")
+        observation = remote.observe_starter_registration(token)
+        if observation is None:
+            return self.send(401, "Device pairing or current registration could not be verified.")
+        registration, observed_at = observation
+        payload = {"schema": 1, "kind": "starter-registration-observation",
+                   "registration": registration, "nonce": nonce[0],
+                   "transitionSha256": transition[0], "observedAt": observed_at,
+                   "ttlSeconds": 15}
+        return self.send(200, json.dumps(payload, separators=(",", ":")), "application/json")
+
     def do_GET(self):
+        if self.path == "/device/starter/registration-evidence":
+            return self.starter_registration_evidence()
         if self.path == "/admin/profiles" or self.path.startswith("/admin/profiles?"):
             return self.profile_admin_get()
         if not self.owner():
@@ -3630,6 +3697,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, json.dumps(payload), "application/json")
 
     def do_POST(self):
+        if self.path == "/device/starter/registration-evidence":
+            return self.send(405, "GET required.", headers=(("Allow", "GET"),))
         if self.path.startswith("/admin/profiles/"):
             return self.profile_admin_post()
         if self.path.startswith("/device/"):

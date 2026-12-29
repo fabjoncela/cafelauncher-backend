@@ -50,6 +50,52 @@ identities; do not infer them from the public status revision.
   proof of current process or Steam/CS2 health. Initial page paint never starts
   a protocol; absent/expired/wrong-version evidence remains Unknown.
 
+### Read-only native Starter registration evidence (source review only)
+
+The private Home Remote service has a narrow proposed native observation
+route, exact GET `/device/starter/registration-evidence`. This is not a
+new public Runner endpoint, a Starter enrollment/retirement route, or
+permission to replace a Windows controller. It requires the existing
+private Tailscale Serve topology, exact owner login and Host, and current
+full-agent pairing Bearer (not a Starter or enrollment token). Only a
+native request without body, query, browser-origin/fetch headers, or
+duplicate authorization/scope headers is accepted. The caller supplies one
+random lowercase 64-hex nonce and one lowercase 64-hex digest of its
+exact locally verified transition in `X-Cafe-Starter-Observation-Nonce`
+and `X-Cafe-Starter-Transition-Sha256`. The server does not interpret or
+approve that local transition.
+
+The existing owner-visible registration classifier is reused. A single
+joined SQLite SELECT includes the current pairing and registration
+classification; authenticate and take a fresh snapshot again after the
+existing bounded read-only topology check. Only a valid current pair
+and both registration tables absent give `Absent`; legacy, managed or
+torn state respectively give `Legacy`, `Managed` or `Unknown`. Failed,
+expired or replaced pairing is refused. No nonce/challenge is stored,
+and no heartbeat, registration, job, other database row or authentication
+state changes. The closed no-store JSON response has schema 1, kind
+`starter-registration-observation`, registration, nonce,
+transitionSha256, observedAt (UTC Unix integer seconds), and ttlSeconds
+15. The nonce and scope are echoes, not server-issued authority.
+
+The future native client must use exact configured HTTPS with normal
+certificate validation and no redirects, verify the closed response and
+exact echoed fresh nonce/scope in memory, and enforce a bounded local
+monotonic lifetime and current paired/verified native gate. A preflight
+observation cannot authorize a subsequent controller replacement,
+retirement, activation, or future request. Recheck actual pairing and
+registration at the final native transaction fence. `Unknown`, an absent
+response, authentication/topology refusal, stale data, and any other
+classification are not absence evidence. No live endpoint deployment
+or native integration is established here.
+
+See the Cs-script dormant Starter/controller recovery review for the
+separate native authority and exact historical artifact requirements; do
+not replace existing owner UI or the existing scoped Starter lifecycle.
+The backend's disposable `home-remote/test_dashboard.py` tests exercise
+the current-pair snapshot, no writes, strict HTTP shape and pair rotation
+during topology verification.
+
 ## Backend CI and delivery ordering
 
 The public backend CI runs the Python 3.10/3.14 matrix and the pinned
