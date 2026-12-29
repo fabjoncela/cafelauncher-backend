@@ -4,6 +4,20 @@
 
 Use the plain ASCII spelling **Cafe** for the brand everywhere, including page titles, UI text, code strings, and documentation. Keep **CafeLauncher** and **Cafe Home Agent** as their respective names. Do not add an accent to the final letter.
 
+## Maintaining architecture context
+
+Whenever implementation changes alter architecture, component relationships,
+shared contracts or their ownership, update the relevant context section or
+linked topic in the same change, including affected dependency navigation.
+For contracts spanning this backend and
+[Cs-script](https://github.com/fabjoncela/Cs-script/blob/main/context.md#maintainer-quick-index),
+coordinate context updates in both repositories even if runtime changes are
+needed in only one. Describe the actual reviewed contract and explicitly
+distinguish plans, source changes, disposable fixtures, verified builds,
+immutable publication, deployed service state and paired-PC acceptance. Never
+record proposed or locally tested changes as live. Preserve the existing
+security boundaries and use fresh deployment evidence for status claims.
+
 ## Current deployed architecture and operational checkpoint (December 27)
 
 The approved public backend pilot is verified at revision
