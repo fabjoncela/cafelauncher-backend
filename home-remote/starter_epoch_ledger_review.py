@@ -182,6 +182,14 @@ def _replay(history, intent):
     ) or epoch >= MAX_EPOCH:
         raise Conflict("predecessor changed")
     kind, scope = intent["kind"], intent["scope"]
+    candidate = intent["candidate"]
+    # One exact controller image may never acquire contradictory source or
+    # release identities, even after tombstoning a pair or replaying history.
+    if candidate is not None and any(
+        row["controller"]["sha256"] == candidate["sha256"]
+        and row["controller"] != candidate for row, _ in history
+    ):
+        raise Conflict("contradictory image identity")
     if kind == "seed":
         if prior:
             if prior["intent"]["kind"] != "tombstone":
@@ -193,6 +201,8 @@ def _replay(history, intent):
                    scope["issuer"] == h[0]["intent"]["scope"]["issuer"] for h in history):
                 raise Conflict("retired identity")
         controller = intent["candidate"]
+        # A separately authenticated new pair/issuer begins its own floor;
+        # the global ledger epoch and immutable image identities continue.
         high_water = controller["release"]
     else:
         if not prior or prior["intent"]["kind"] == "tombstone" or prior["intent"]["scope"] != scope:

@@ -90,6 +90,39 @@ class EpochLedgerReviewTests(unittest.TestCase):
         self.assertEqual(self.append(intent(4, "rollback", head=rolled, candidate=IMAGE3)).status, "Conflict")
         self.assertEqual(self.append(intent(4, "advance", head=rolled, candidate=IMAGE3)).status, "Stored")
 
+    def test_global_image_identity_cannot_be_reassigned(self):
+        first = self.seed()
+        second = self.append(intent(2, "advance", head=first, candidate=IMAGE2))
+        self.assertEqual(second.status, "Stored")
+        contradictory = {**IMAGE3, "sha256": IMAGE1["sha256"]}
+        self.assertEqual(self.append(intent(3, "advance", head=second, candidate=contradictory)).status, "Conflict")
+        # A new pair can have its own admitted version floor but cannot relabel
+        # an existing image hash from any retired scope.
+        tomb = self.append(intent(3, "tombstone", head=second, candidate=None))
+        self.assertEqual(tomb.status, "Stored")
+        new_scope = {**SCOPE, "pair": "6" * 64, "issuer": "7" * 64}
+        self.assertEqual(self.append(intent(4, scope=new_scope, head=tomb, candidate=contradictory)).status, "Conflict")
+        new_seed = self.append(intent(4, scope=new_scope, head=tomb, candidate=IMAGE1))
+        self.assertEqual(new_seed.status, "Stored")
+        self.assertEqual(self.head(new_seed)["epoch"], 4)
+        self.assertEqual(self.head(new_seed)["high_water"], IMAGE1["release"])
+
+    def test_replayed_chain_with_contradictory_image_is_unknown(self):
+        first = self.seed()
+        second = self.append(intent(2, "advance", head=first, candidate=IMAGE2))
+        self.assertEqual(second.status, "Stored")
+        contradictory = {**IMAGE3, "sha256": IMAGE1["sha256"]}
+        row = intent(3, "advance", head=second, candidate=contradictory)
+        # Direct writer models coherent bytes/digest but impossible identity;
+        # triggers are not an adversarial security boundary.
+        raw = ledger.canonical({"schema": 1, "epoch": 3, "intent": row,
+                                "controller": contradictory, "high_water": IMAGE3["release"]})
+        with closing(sqlite3.connect(self.path)) as conn:
+            conn.execute("INSERT INTO ledger_events VALUES(?,?,?,?)",
+                         (3, row["operation"], raw, ledger.digest(raw)))
+            conn.commit()
+        self.assertEqual(self.append(row).status, "Unknown")
+
     def test_idempotent_before_cas_and_conflicting_duplicate(self):
         first = self.seed()
         row = intent(2, "advance", head=first, candidate=IMAGE2)
