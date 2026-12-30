@@ -1,0 +1,21 @@
+# Optional Home Remote notifications and backend health alerts
+
+**Status:** Review source only. The feature is disabled by default. Installation, enabling subscriptions, and real device delivery require independent acceptance; a source merge does not activate it.
+
+## User experience
+
+Open the private Home Remote dashboard, then Settings → Phone notifications. Enable notifications on this device, choose all action results or failures/uncertain results only, and optionally enable backend health alerts. On iPhone use the Home Screen web app. A test notification is explicitly requested by the owner; disable removes the device subscription. Tapping an alert opens the private Activity or Settings view, never runs an action. Private connectivity remains required to open the website. No offline cache is added.
+
+## Architecture
+
+Home Remote observes committed terminal job results after the original action transaction. It does not write notification state into the job database, run additional Windows polling, modify pairing or retry actions. Initial startup and pairing changes establish a baseline: an unobserved result near a restart may be omitted rather than replaying historical results. Activity is authoritative. `notification_delivery.py` owns the private per-device subscription and durable outbox, bounded retries and expiry, and exact provider restrictions. Ambiguous provider outcomes are not retried. Delivery is separate from action execution; provider acceptance does not prove phone receipt. A stable operator-provisioned Web Push identity and independently reviewed optional dependency are required; no keys or subscriptions belong in the repository.
+
+`backend_health_alerts.py` separately observes recorded mirror publication generations and verifies explicitly selected completed backup evidence read-only. It emits a closed, minimal status projection to the Home trust domain. Unknown/stale evidence is not failure or recovery. Persistent lag and verified backup failure can generate deduplicated alerts, followed by fresh confirmed recovery. No backup is restored, no public endpoint or shared credential is introduced.
+
+## Review and acceptance
+
+The ordinary dashboard must continue working with notification modules absent or disabled. Companion modules and their optional dependencies require explicit staged review; the dashboard updater does not automatically install them. Preserve privacy and ownership boundaries, verified rollback, and ordinary job permissions. Run existing backend/Home suites plus the notification delivery, acceptance, transport, and health tests with disposable fixtures. Independently verify actual browser permission and subscription, app-closed phone delivery, tap navigation, duplicate/interrupted outcomes, stale health and recovery, and notification transport failures. Never report a shutdown acknowledgment as confirmation that the PC powered off.
+
+## Disable and rollback
+
+Stop optional delivery and health workers before turning off notifications. Restore the previously verified dashboard if necessary; retain existing private pairing, jobs, state and stable Web Push identity. Do not resend uncertain actions or restore backups automatically. Deployment-specific provisioning instructions remain operator-private.
