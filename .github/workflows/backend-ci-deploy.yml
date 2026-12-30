@@ -47,7 +47,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Run backend tests
-        run: python -m unittest -v test_backend test_error_reports
+        run: python -m unittest -v test_backend test_error_reports test_backend_health_alerts test_mirror_checker_concurrent_review
       - name: Run private editor authorization and stale-save tests
         run: python -m unittest -v test_editor.PrivateEditorTests
       - name: Verify disposable Linux private-admin socket peer authority
@@ -136,6 +136,9 @@ jobs:
           trap 'rm -f "$changed"' EXIT
           git diff --no-renames --name-only -z "$BEFORE" "$AFTER" -- . \
             ':(exclude)home-remote/**' \
+            ':(exclude)backend_health_alerts.py' \
+            ':(exclude)test_backend_health_alerts.py' \
+            ':(exclude)test_mirror_checker_concurrent_review.py' \
             ':(exclude)context.md' \
             ':(exclude)README.md' \
             ':(exclude).github/workflows/backend-ci-deploy.yml' > "$changed"

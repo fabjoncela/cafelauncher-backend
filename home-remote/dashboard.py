@@ -9,6 +9,8 @@ import hmac
 import http.client
 import html
 import ipaddress
+import importlib.util
+import sys
 import json
 import logging
 import math
@@ -26,8 +28,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-# Embedded static branding keeps the dashboard.py deployment atomic.
-# No service worker, network dependency, or user-specific data.
+# Embedded static branding keeps dashboard.py deployment atomic.
+# Notification assets are served on the private owner route only.
 HOME_REMOTE_ASSETS = {
     "/home-remote.webmanifest": ("application/manifest+json", b'{"name":"Cafe Home Remote","short_name":"Cafe Remote","id":"/","start_url":"/","scope":"/","display":"standalone","background_color":"#0C1423","theme_color":"#0C1423","icons":[{"src":"/home-remote-icon-192.png","sizes":"192x192","type":"image/png","purpose":"any"},{"src":"/home-remote-icon-512.png","sizes":"512x512","type":"image/png","purpose":"any"}]}'),
     "/apple-touch-icon.png": ("image/png", base64.b64decode(
@@ -1000,7 +1002,7 @@ STARTER_CONFIRM_TTL = 30
 
 
 class Remote:
-    def __init__(self, db, wake, clock=time.time, confirmation=None, revision_source=published_profile_revision):
+    def __init__(self, db, wake, clock=time.time, confirmation=None, revision_source=published_profile_revision, notification_store=None):
         self.db = sqlite3.connect(db)
         db_path = None if db == ":memory:" else Path(db).resolve()
         self.admission_lock = None if db_path is None else db_path.with_name(db_path.name + ".deploy-gate")
@@ -1097,6 +1099,10 @@ class Remote:
             self.db.execute("DELETE FROM device_play_hint")
             # A process restart cannot resume an in-memory probe.
             self.db.execute("UPDATE wake_check SET status='unconfirmed' WHERE status='checking'")
+        # Notification state is only a projection. Never write a notification
+        # row or trigger into the original job database/transaction.
+        self.notification_store = notification_store
+        self._notification_baseline()
 
     def cleanup(self):
         now = self.clock()
@@ -1109,6 +1115,56 @@ class Remote:
             self.db.execute("DELETE FROM job_do_all_reason WHERE id NOT IN (SELECT id FROM job)")
             self.db.execute("DELETE FROM job_do_all_detail WHERE id NOT IN (SELECT id FROM job)")
             self.db.execute("DELETE FROM job_do_all_contact WHERE id NOT IN (SELECT id FROM job)")
+
+    def _notification_baseline(self):
+        self._notification_pairing = None
+        self._notification_seen = set()
+        if self.notification_store is None:
+            return
+        try:
+            device = self.device()
+            if device is not None:
+                self._notification_pairing = device[0]
+            self._notification_seen = {row[0] for row in self.db.execute("SELECT id FROM job")}
+        except Exception:
+            # Failure to identify history is not permission to send it.
+            self.notification_store = None
+
+    def drain_notifications(self):
+        if self.notification_store is None:
+            return
+        # Best-effort postcommit observation only. Restart/enable/pair change
+        # establishes a new baseline; unobserved outcomes may be missed at
+        # restart, but old outcomes are never replayed. Existing Activity is
+        # authoritative. No notification mutation occurs in the job DB.
+        try:
+            if self.db.execute("SELECT 1 FROM job WHERE state IN ('queued','claimed') AND expires<=? LIMIT 1",
+                               (self.clock(),)).fetchone():
+                self.cleanup()  # existing lease expiry transition only when due
+            device = self.device()
+            pairing = device[0] if device is not None else None
+            if pairing != self._notification_pairing:
+                self._notification_baseline()
+                return
+            if device is None or not device[4]:
+                return
+            rows = self.db.execute("SELECT id,action,state,made FROM job ORDER BY made DESC LIMIT 30").fetchall()
+            self._notification_seen.intersection_update(row[0] for row in rows)
+            for job_id, action, outcome, made in reversed(rows):
+                if job_id in self._notification_seen or outcome in ("queued", "claimed"):
+                    continue
+                # Existing jobs have a bounded lease; suppress very old results
+                # if the separate outbox stayed unavailable for a long time.
+                message = notification_job_message(action, outcome)
+                if message is not None and self.clock() - made <= 3600:
+                    key = "job:" + hashlib.sha256((pairing + ":" + job_id).encode()).hexdigest()
+                    self.notification_store.enqueue(key, *message, url="/?view=activity")
+                self._notification_seen.add(job_id)
+                return  # one bounded notification DB admission per tick
+        except Exception:
+            # Keep the event eligible for bounded retry; no action result is
+            # changed, rolled back, acknowledged differently or re-executed.
+            return
 
     def once(self, key):
         if not re.fullmatch(r"[A-Za-z0-9_-]{24,64}", key):
@@ -1125,6 +1181,7 @@ class Remote:
         with self.db:
             self.db.execute("INSERT INTO device(id,digest,deadline) VALUES(1,?,?)",
                             (fingerprint(token), self.clock() + 600))
+        self._notification_baseline()
         return token
 
     def revoke(self):
@@ -1145,6 +1202,7 @@ class Remote:
             self.db.execute("DELETE FROM wake_check")
             self.db.execute("UPDATE job SET state='canceled' WHERE state='queued'")
             self.db.execute("UPDATE job SET state='unknown_result' WHERE state='claimed'")
+        self._notification_baseline()
 
     def device(self):
         return self.db.execute("SELECT digest,deadline,seen,ready,enrolled,allowed FROM device").fetchone()
@@ -1160,6 +1218,7 @@ class Remote:
         with self.db:
             self.db.execute("UPDATE device SET digest=?, deadline=?, enrolled=1 WHERE id=1 AND enrolled=0",
                             (fingerprint(token), self.clock() + 90 * 86400))
+        self._notification_baseline()
         return token
 
     @staticmethod
@@ -2311,7 +2370,7 @@ def render_recent_jobs(rows):
             f'<p class="time-note" data-no-jobs{" hidden" if jobs else ""}>No recent jobs recorded.</p></div>')
 
 
-def render_dashboard(remote, view, *, notice="", token="", confirm="", deployment=None, receipt_ids=(), profile_admin=False, profile_admin_link=""):
+def render_dashboard(remote, view, *, notice="", token="", confirm="", deployment=None, receipt_ids=(), profile_admin=False, profile_admin_link="", notifications=False):
     route = "/"
     data = preview_snapshot(remote)
     esc = html.escape
@@ -2753,7 +2812,8 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
             target = profile_admin_link + "/admin/profiles" if profile_admin_link else "/admin/profiles"
             referrer = ' referrerpolicy="origin"' if profile_admin_link else ""
             admin_link = f'<section class="card section"><h2>Profile administration</h2><p class="muted">Edit profiles and manage player access.</p><a href="{esc(target)}"{referrer}>Open Profile Admin</a></section>'
-        main = f"""{admin_link}{preference_card}<section class="card section"><h2>{label}</h2><div id="settings-status" data-live><p>{esc(agent_status)}</p>
+        notification_card = NOTIFICATION_SETTINGS if notifications and not token and not confirm else ""
+        main = f"""{notification_card}{admin_link}{preference_card}<section class="card section"><h2>{label}</h2><div id="settings-status" data-live><p>{esc(agent_status)}</p>
           <p class="muted">{esc(checked)}</p></div>{pairing}</section>{about_card}"""
     heading = "Gaming PC" if view == "home" else PREVIEW_VIEWS[view]
     mode = "Private · Home Remote controls"
@@ -2767,7 +2827,7 @@ def render_dashboard(remote, view, *, notice="", token="", confirm="", deploymen
     notice_view = f'<p class="notice" role="status">{esc(notice)}</p>' if notice else ""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-    <title>Cafe Home Remote · Controls</title>{HOME_REMOTE_HEAD}{refresh}<style>{PREVIEW_STYLE}</style></head>
+    <title>Cafe Home Remote · Controls</title>{HOME_REMOTE_HEAD}{refresh}{'<script src="/notification-settings.js" defer></script>' if notifications and view == 'settings' and not token and not confirm else ''}<style>{PREVIEW_STYLE}</style></head>
     <body data-refresh="{refresh_seconds}"><div class="shell"><nav class="sidebar" aria-label="Home Remote navigation"><strong>Cafe Home Remote</strong>{nav}</nav>
     <main><div class="top"><span class="eyebrow">{mode}</span>
     <div class="links"><a href="/?view={view}">Refresh status</a></div></div>
@@ -3217,6 +3277,180 @@ def render_profile_admin(admin, *, profile=None, notice="", reset_url=None):
     return f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Profile Admin</title><style>body{{font:16px system-ui;background:#0c1423;color:#edf3ff;max-width:56rem;margin:0 auto;padding:1rem}}a{{color:#9bbdff}}section{{background:#152138;padding:1rem;margin:1rem 0;border-radius:.6rem}}label,textarea{{display:block;margin:.7rem 0}}textarea{{width:100%;box-sizing:border-box;background:#111b2d;color:#fff;padding:.5rem}}button{{font:inherit;padding:.6rem;margin:.4rem 0}}a:focus,button:focus,textarea:focus{{outline:3px solid #9bbdff}}</style></head><body><a href="{home_settings}">Home Remote Settings</a> · <a href="/admin/profiles">All profiles</a><h1>Private Profile Admin</h1>{message}{"".join(cards)}</body></html>'
 
 
+# Notification texts are derived only from closed terminal enums, never agent data.
+def notification_job_message(action, outcome):
+    label = ({**ACTIONS, **PLAY_ACTIONS, **SESSION_ACTIONS, **CENTER_ACTIONS}).get(action)
+    if label is None:
+        return None
+    if outcome in {"completed", "center_confirmed", "center_checked", "cs2_closed",
+                   "cs2_already_closed", "cs2_ended", "detected", "detected_steam"}:
+        kind = "action_success"
+    elif outcome in {"interrupted", "unknown_result", "shutdown_unconfirmed", "cs2_close_unconfirmed",
+                     "launch_requested", "shutdown_requested"}:
+        kind = "action_unknown"
+    elif outcome in {"partial", "skipped", "blocked_cs2", "not_ready", "failed", "expired", "canceled",
+                     "not_found", "detected_no_steam", "center_deferred", "center_failed", "shutdown_rejected",
+                     "shutdown_cs2_unverified", "cs2_target_changed", "cs2_target_unverified", "cs2_access_denied"}:
+        kind = "action_failure"
+    else:
+        return None
+    # A request acknowledgment is not terminal proof of the requested physical effect.
+    state = PREVIEW_JOB_STATES.get(outcome, CENTER_RESULTS.get(outcome, ("Outcome unverified",))[0])
+    if outcome in ("shutdown_requested", "launch_requested"):
+        state += " · completion not verified"
+    return kind, "Cafe Remote", label + ": " + state + ". Tap for details."
+
+
+NOTIFICATION_SETTINGS = """<section class="card section" id="notification-settings">
+<h2>Phone notifications</h2><p class="muted">Optional alerts on this device. On iPhone, open your Cafe Remote Home Screen app.</p>
+<label for="notification-mode">Action results</label>
+<select id="notification-mode"><option value="all">All results</option><option value="action-failures">Failures and uncertain outcomes only</option></select>
+<label><input type="checkbox" id="notification-health"> Backend health alerts</label>
+<div class="actions"><button type="button" id="notification-enable">Enable notifications / save preferences</button>
+<button type="button" id="notification-test" disabled>Send test</button>
+<button type="button" id="notification-disable" disabled>Disable on this device</button></div>
+<p id="notification-status" role="status" class="muted">Checking notification support…</p></section>"""
+
+NOTIFICATION_SW = r"""
+self.addEventListener("push", event => {
+  let notification;
+  try { notification = event.data.json(); } catch { return; }
+  if (!notification || typeof notification.title !== "string" ||
+      typeof notification.body !== "string" || notification.title.length > 80 ||
+      notification.body.length > 200) return;
+  // No cache, action commands, external URL or background page requests.
+  const target = notification.url === "/?view=settings" ? "/?view=settings" : "/?view=activity";
+  event.waitUntil(self.registration.showNotification(notification.title,
+      {body: notification.body, icon: "/home-remote-icon-192.png", data: {target},
+       tag: typeof notification.tag === "string" ? notification.tag.slice(0, 100) : undefined}));
+});
+self.addEventListener("notificationclick", event => {
+  event.notification.close();
+  const path = event.notification.data?.target === "/?view=settings" ? "/?view=settings" : "/?view=activity";
+  const target = new URL(path, self.location.origin);
+  event.waitUntil(clients.matchAll({type: "window", includeUncontrolled: true}).then(async windows => {
+    const existing = windows.find(client => client.url === target.href);
+    if (existing) return existing.focus();
+    return clients.openWindow(target.href);
+  }));
+});
+"""
+
+NOTIFICATION_JS = r"""
+(() => {
+  const panel = document.getElementById("notification-settings");
+  if (!panel) return;
+  const byId = id => document.getElementById("notification-" + id);
+  const status = byId("status"), enable = byId("enable"), test = byId("test"), disable = byId("disable");
+  const mode = byId("mode"), health = byId("health");
+  const key = "cafe-notification-device-v1";
+  const readDevice = () => localStorage.getItem(key) || "";
+  const token = () => Array.from(crypto.getRandomValues(new Uint8Array(24)),
+    b => b.toString(16).padStart(2, "0")).join("");
+  const request = async (name, args) => {
+    const response = await fetch("/notifications/" + name, {
+      method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
+      headers: {"Content-Type":"application/x-www-form-urlencoded","X-Cafe-Notification-Intent":"1"},
+      body: new URLSearchParams({id:token(), ...args})
+    });
+    if (!response.ok) throw new Error("Notification request failed");
+    return response.json();
+  };
+  function state(text, active = false) {
+    status.textContent = text;
+    test.disabled = !active; disable.disabled = !active;
+  }
+  let config;
+  async function run(fn) {
+    enable.disabled = test.disabled = disable.disabled = true;
+    try { await fn(); }
+    catch { state("Notification change not confirmed. Retry or refresh Settings.", !!readDevice()); }
+    finally { enable.disabled = false; }
+  }
+  const supported = window.isSecureContext && "serviceWorker" in navigator &&
+      "PushManager" in window && "Notification" in window;
+  if (!supported) { enable.disabled = true; state("Web Push is unavailable. Add Cafe Remote to the Home Screen and reopen it."); return; }
+  enable.disabled = true;
+  fetch("/notifications/config", {credentials:"same-origin", cache:"no-store", redirect:"error"})
+    .then(response => {if (!response.ok) throw new Error(); return response.json();})
+    .then(async data => {
+      config = data;
+      const current = readDevice();
+      if (!current) { state("Notifications off on this device."); return; }
+      const result = await request("status", {device:current});
+      if (!result.subscription || !result.subscription.enabled) { localStorage.removeItem(key); state("Notifications off on this device."); return; }
+      mode.value = result.subscription.mode; health.checked = result.subscription.health;
+      state(Notification.permission === "granted" ? "Notifications enabled." : "Notifications blocked by browser settings.", true);
+    }).catch(() => state("Notification status unavailable."))
+    .finally(() => { enable.disabled = !config; });
+  enable.addEventListener("click", () => {
+    // Must request permission directly from this gesture (iOS).
+    const permission = Notification.requestPermission();
+    run(async () => {
+      if (await permission !== "granted") { state("Allow notifications in device settings first.", !!readDevice()); return; }
+      const reg = await navigator.serviceWorker.register("/notification-sw.js", {scope:"/"});
+      await navigator.serviceWorker.ready;
+      const raw = config.public_key.replace(/-/g, "+").replace(/_/g, "/");
+      const publicKey = Uint8Array.from(atob(raw.padEnd(Math.ceil(raw.length/4)*4, "=")), c => c.charCodeAt(0));
+      const current = await reg.pushManager.getSubscription() ||
+        await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:publicKey});
+      const value = current.toJSON();
+      const result = await request("subscribe", {endpoint:value.endpoint, p256dh:value.keys.p256dh,
+        auth:value.keys.auth,mode:mode.value,health:health.checked?"1":"0"});
+      localStorage.setItem(key, result.subscription_id);
+      state("Notifications enabled.", true);
+    });
+  });
+  test.addEventListener("click", () => run(async () => {
+    await request("test", {device:readDevice()});
+    state("Test queued. Check your phone.", true);
+  }));
+  disable.addEventListener("click", () => run(async () => {
+    await request("unsubscribe", {device:readDevice()});
+    localStorage.removeItem(key);
+    // Server already removed this device; browser cleanup is best-effort.
+    try {
+      const reg = await navigator.serviceWorker.getRegistration("/");
+      const subscription = await reg?.pushManager.getSubscription();
+      await subscription?.unsubscribe();
+    } catch {}
+    state("Notifications disabled.");
+  }));
+})();
+"""
+
+
+def load_notification_store():
+    # The ordinary dashboard updater stages only dashboard.py. Default off and
+    # explicit optional module; incomplete deployment cannot break Home Remote.
+    if os.environ.get("CAFE_HOME_NOTIFICATIONS_ENABLED") != "1":
+        return None, None
+    try:
+        public_key = os.environ["CAFE_HOME_NOTIFICATION_PUBLIC_KEY"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{87}", public_key):
+            raise ValueError("Invalid public key")
+        path = Path(__file__).resolve().with_name("notification_delivery.py")
+        spec = importlib.util.spec_from_file_location("notification_delivery", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        if module.NOTIFICATION_API_VERSION != 1:
+            raise ValueError("Unsupported notification module")
+        return module.NotificationStore(os.environ["CAFE_HOME_NOTIFICATION_DB"], timeout=0), public_key
+    except Exception:
+        logging.warning("Optional notification module unavailable; Home Remote remains enabled.")
+        return None, None
+
+
+class HomeHTTPServer(HTTPServer):
+    def service_actions(self):
+        remote = getattr(self, "remote", None)
+        now = time.monotonic()
+        if remote is not None and remote.notification_store is not None and now >= getattr(self, "_next_notification_drain", 0):
+            self._next_notification_drain = now + 2
+            remote.drain_notifications()
+
+
 class Handler(BaseHTTPRequestHandler):
     # Loopback-only origin behind Serve. Tailscale itself injects this identity header.
     server_version = "CafeHome"
@@ -3277,7 +3511,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send(status, render_dashboard(remote, view, notice=notice, token=token, confirm=confirm,
                                            deployment=deployment, receipt_ids=receipt_ids,
                                            profile_admin=getattr(self.server, "profile_admin", None) is not None,
-                                           profile_admin_link=getattr(self.server, "profile_admin_link", "")), "text/html; charset=utf-8")
+                                           profile_admin_link=getattr(self.server, "profile_admin_link", ""),
+                                           notifications=self.notifications_available()), "text/html; charset=utf-8")
 
     def profile_admin_get_fetch_allowed(self, fetch_site):
         return fetch_site in ([], ["same-origin"], ["none"])
@@ -3413,7 +3648,91 @@ class Handler(BaseHTTPRequestHandler):
                    "ttlSeconds": 15}
         return self.send(200, json.dumps(payload, separators=(",", ":")), "application/json")
 
+    def notifications_available(self):
+        return bool(self.private_starter_origin() and
+                    getattr(self.server, "notification_topology", False) and
+                    getattr(self.server, "notification_public_key", None) and
+                    getattr(self.server.remote, "notification_store", None) is not None)
+
+    def notifications_get(self):
+        if not self.private_starter_origin() or self.headers.get_all("Sec-Fetch-Site", []) not in (
+                [], ["same-origin"], ["none"]):
+            return self.send(403, "Owner-only private route required.")
+        if not self.notifications_available() or not self.local_starter_route_verified():
+            return self.send(404, "Notifications unavailable.")
+        if self.path == "/notification-sw.js":
+            return self.send(200, NOTIFICATION_SW, "text/javascript; charset=utf-8")
+        if self.path == "/notification-settings.js":
+            return self.send(200, NOTIFICATION_JS, "text/javascript; charset=utf-8")
+        return self.send(200, json.dumps({"public_key": self.server.notification_public_key}), "application/json")
+
+    def notifications_post(self):
+        if (not self.private_starter_origin() or
+                self.headers.get_all("Origin", []) != [self.server.origin] or
+                self.headers.get_all("Sec-Fetch-Site", []) != ["same-origin"] or
+                self.headers.get_all("X-Cafe-Notification-Intent", []) != ["1"]):
+            return self.send(403, "Owner-only same-origin notification request required.")
+        if not self.notifications_available() or not self.local_starter_route_verified():
+            return self.send(404, "Notifications unavailable.")
+        name = self.path.removeprefix("/notifications/")
+        fields = {
+            "subscribe": {"id", "endpoint", "p256dh", "auth", "mode", "health"},
+            "status": {"id", "device"}, "unsubscribe": {"id", "device"},
+            "test": {"id", "device"}, "preferences": {"id", "device", "mode", "health"},
+        }
+        if name not in fields:
+            return self.send(404, "Not found.")
+        store = self.server.remote.notification_store
+        try:
+            lengths = self.headers.get_all("Content-Length", [])
+            if (self.headers.get_content_type() != "application/x-www-form-urlencoded" or
+                    len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,4}", lengths[0]) or
+                    not 0 < int(lengths[0]) <= 4096 or self.headers.get("Transfer-Encoding")):
+                raise ValueError()
+            length = int(lengths[0])
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise ValueError()
+            data = parse_qs(raw.decode("utf-8"), keep_blank_values=True,
+                            max_num_fields=len(fields[name]), strict_parsing=True)
+            if set(data) != fields[name] or any(len(values) != 1 for values in data.values()):
+                raise ValueError()
+            data = {key: values[0] for key, values in data.items()}
+            if name in ("subscribe", "preferences"):
+                if data["mode"] not in ("all", "action-failures") or data["health"] not in ("0", "1"):
+                    raise ValueError()
+            self.server.remote.once(data["id"])
+            if name == "subscribe":
+                result = {"subscription_id": store.subscribe(data["endpoint"], data["p256dh"], data["auth"],
+                                                               mode=data["mode"], health=data["health"] == "1")}
+            elif name == "status":
+                result = {"subscription": store.get_subscription(data["device"])}
+            elif name == "unsubscribe":
+                store.unsubscribe(data["device"])
+                result = {"ok": True}
+            elif name == "preferences":
+                if not store.set_preferences(data["device"], data["mode"], data["health"] == "1"):
+                    raise ValueError()
+                result = {"ok": True}
+            else:
+                sub = store.get_subscription(data["device"])
+                if not sub or not sub["enabled"]:
+                    raise ValueError()
+                queued = store.enqueue("test:" + data["id"], "test", "Cafe Remote",
+                                       "Test notification. Tap to open Settings.",
+                                       url="/?view=settings", target_id=data["device"])
+                if queued != 1:
+                    raise ValueError()
+                result = {"ok": True}
+            return self.send(200, json.dumps(result), "application/json")
+        except (ValueError, TypeError, KeyError, TimeoutError):
+            return self.send(400, "Invalid notification request.")
+        except Exception:
+            return self.send(503, "Notifications temporarily unavailable.")
+
     def do_GET(self):
+        if self.path in ("/notifications/config", "/notification-sw.js", "/notification-settings.js"):
+            return self.notifications_get()
         if self.path == "/device/starter/registration-evidence":
             return self.starter_registration_evidence()
         if self.path == "/admin/profiles" or self.path.startswith("/admin/profiles?"):
@@ -3697,6 +4016,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, json.dumps(payload), "application/json")
 
     def do_POST(self):
+        if self.path.startswith("/notifications/"):
+            return self.notifications_post()
         if self.path == "/device/starter/registration-evidence":
             return self.send(405, "GET required.", headers=(("Allow", "GET"),))
         if self.path.startswith("/admin/profiles/"):
@@ -3830,7 +4151,7 @@ def main():
     port = int(os.environ.get("CAFE_HOME_PORT", "8765"))
     peer = parse_probe_peer(os.environ.get("CAFE_HOME_WINDOWS_TAILSCALE_IP"))
     confirmation = WakeConfirmation(peer) if peer is not None else None
-    with HTTPServer(("127.0.0.1", port), Handler) as server:
+    with HomeHTTPServer(("127.0.0.1", port), Handler) as server:
         server.owner, server.origin = owner, origin
         server.profile_admin = None
         server.profile_admin_link = ""
@@ -3852,7 +4173,14 @@ def main():
                 logging.warning("Profile Admin configuration unavailable; Home Remote remains enabled.")
         state = Path.home() / ".local/state/cafe-home-remote/deploy"
         server.deployment_info = DeploymentInfo(__file__, state)
-        server.remote = Remote(db, lambda: send_wake(mac, broadcast), confirmation=confirmation)
+        server.notification_topology = (os.environ.get("CAFE_HOME_NOTIFICATIONS_ENABLED") == "1" and
+                                        verify_private_starter_serve(origin, port))
+        if server.notification_topology:
+            notification_store, server.notification_public_key = load_notification_store()
+        else:
+            notification_store, server.notification_public_key = None, None
+        server.remote = Remote(db, lambda: send_wake(mac, broadcast), confirmation=confirmation,
+                               notification_store=notification_store)
         server.serve_forever()
 
 
