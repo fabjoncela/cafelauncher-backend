@@ -2,8 +2,10 @@
 import hashlib
 import json
 import os
+import socket
 from pathlib import Path
 import threading
+from contextlib import closing
 import unittest
 from unittest.mock import patch
 
@@ -15,7 +17,12 @@ import test_backend
 
 class ConcurrentMirrorCheckerReview(unittest.TestCase):
     setUp = test_backend.ApiTests.setUp
-    tearDown = test_backend.ApiTests.tearDown
+    def tearDown(self):
+        try:
+            if hasattr(self, "_rpc_cleanup"):
+                self._rpc_cleanup()
+        finally:
+            test_backend.ApiTests.tearDown(self)
     request = test_backend.ApiTests.request
     put_bundle = test_backend.ApiTests.put_bundle
 
@@ -24,6 +31,20 @@ class ConcurrentMirrorCheckerReview(unittest.TestCase):
         token = os.environ["CAFELAUNCHER_SYNC_TOKEN"]
         expected = []
         mirror_state = None
+        rpc = None
+        if hasattr(socket, "SO_PEERCRED") and getattr(os, "geteuid", lambda: 0)() > 0:
+            rpc = backend_health_alerts.MirrorHealthSocket(Path(self.temp.name) / "m.sock", db)
+            rpc_thread = threading.Thread(target=rpc.serve, daemon=True)
+            rpc_thread.start()
+            def stop_rpc():
+                rpc.close()
+                rpc_thread.join(4)
+                self.assertFalse(rpc_thread.is_alive())
+            self._rpc_cleanup = stop_rpc
+
+        def assert_rpc(status):
+            if rpc is not None:
+                self.assertEqual(backend_health_alerts.local_mirror_status(rpc.path), status)
 
         def payload(revision):
             profile = test_backend.profile_payload()
@@ -59,6 +80,7 @@ class ConcurrentMirrorCheckerReview(unittest.TestCase):
                     except Exception as exc:
                         errors.append(exc)
                 before = backend_health_alerts.mirror_status(db)
+                assert_rpc(before)
                 with patch.object(server,"_mark_github_mirror_dirty",side_effect=mark):
                     worker=threading.Thread(target=writer,daemon=True)
                     worker.start()
@@ -66,7 +88,8 @@ class ConcurrentMirrorCheckerReview(unittest.TestCase):
                         self.assertTrue(entered.wait(3),"no genuine writer transaction")
                         for _ in range(12):
                             self.assertEqual(backend_health_alerts.mirror_status(db),before)
-                        with backend_health_alerts._db(db) as read:
+                            assert_rpc(before)
+                        with closing(backend_health_alerts._db(db)) as read:
                             self.assertEqual(read.execute("SELECT COUNT(*) FROM profile_revisions").fetchone()[0],revision-1)
                     finally:
                         release.set()
@@ -85,11 +108,13 @@ class ConcurrentMirrorCheckerReview(unittest.TestCase):
                                      revision+1)
                     self.assertEqual([tuple(x) for x in c.execute("SELECT revision,profile_json,graphics_json,cfg_text FROM profile_revisions ORDER BY revision")],expected)
                 self.assertEqual(backend_health_alerts.mirror_status(db),"lag")
+                assert_rpc("lag")
                 if revision==1:
                     # Fixture establishes recorded successful baseline using only local existing
                     # recorder, not remote publisher, then next actual write transitions to lag.
                     github_mirror._record_success(2)
                     self.assertEqual(backend_health_alerts.mirror_status(db),"current")
+                    assert_rpc("current")
                     with server._connect() as c:
                         mirror_state=tuple(c.execute("SELECT mirrored_generation,last_attempt_utc,last_success_utc,last_error FROM github_mirror_state WHERE singleton=1").fetchone())
                 else:

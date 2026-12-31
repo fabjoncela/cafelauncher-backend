@@ -12,7 +12,11 @@ import json
 import os
 import re
 import sqlite3
+import socket
 import stat
+import struct
+import threading
+import time
 import tempfile
 from datetime import datetime
 import uuid
@@ -34,28 +38,212 @@ def _db(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)
 
 
-def mirror_status(backend_db: Path) -> str:
-    """Compare durable generations from the existing successful mirror recorder.
+def _classify_mirror(rows: list) -> str:
+    if len(rows) != 1:
+        return "unknown"
+    generation, mirrored, last_success = rows[0]
+    if type(generation) is not int or type(mirrored) is not int or not 0 <= mirrored <= generation:
+        return "unknown"
+    if generation != mirrored:
+        return "lag"
+    if not isinstance(last_success, str) or not last_success.endswith("Z"):
+        return "unknown"
+    try:
+        datetime.fromisoformat(last_success[:-1] + "+00:00")
+    except ValueError:
+        return "unknown"
+    return "current"
 
-    This is recorded publication evidence, not a fresh remote GitHub fetch.
-    Unknown/ahead or malformed evidence cannot be reported as current.
-    """
+
+def _query_mirror(connection: sqlite3.Connection) -> str:
+    connection.execute("PRAGMA query_only=ON")
+    return _classify_mirror(connection.execute(
+        "SELECT generation, mirrored_generation, last_success_utc FROM github_mirror_state WHERE singleton=1"
+    ).fetchall())
+
+
+def mirror_status(backend_db: Path) -> str:
+    """Recorded publication evidence, not a fresh remote GitHub fetch."""
     try:
         with closing(_db(backend_db)) as c:
-            rows = c.execute("SELECT generation, mirrored_generation, last_success_utc FROM github_mirror_state WHERE singleton=1").fetchall()
-        if len(rows) != 1:
-            return "unknown"
-        generation, mirrored, last_success = rows[0]
-        if type(generation) is not int or type(mirrored) is not int or not 0 <= mirrored <= generation:
-            return "unknown"
-        if generation != mirrored:
-            return "lag"
-        if not isinstance(last_success, str) or not last_success.endswith("Z"):
-            return "unknown"
-        datetime.fromisoformat(last_success[:-1] + "+00:00")
-        return "current"
+            return _query_mirror(c)
     except (OSError, sqlite3.Error, ValueError):
         return "unknown"
+
+
+def _backend_mirror_status(backend_db: Path) -> str:
+    """Only inside backend's existing DB trust domain, never the collector.
+
+    Existing-file-only mode=rw permits SQLite's normal WAL/SHM coordination
+    when idle sidecars are absent. query_only prevents application writes.
+    No initialization, new DB, publisher, profile, CFG or JSON reads.
+    """
+    try:
+        with closing(sqlite3.connect(backend_db.absolute().as_uri() + "?mode=rw",
+                                     uri=True, timeout=1)) as c:
+            return _query_mirror(c)
+    except (OSError, sqlite3.Error, ValueError):
+        return "unknown"
+
+
+MIRROR_RPC_PATH = Path("/run/cafelauncher-mirror-health/status.sock")
+_RPC_REQUEST = b"CAFE-MIRROR/1 STATUS\n"
+_RPC_RESPONSES = {b"CAFE-MIRROR/1 " + s.encode("ascii") + b"\n": s for s in MIRROR}
+_RPC_TIMEOUT = 2.0
+
+
+def _rpc_uid() -> int:
+    if not hasattr(socket, "SO_PEERCRED") or not hasattr(os, "geteuid") or os.geteuid() <= 0:
+        raise OSError("Nonroot Linux mirror health authority required")
+    return os.geteuid()
+
+
+def _rpc_peer(connection: socket.socket) -> None:
+    pid, uid, _gid = struct.unpack("3i", connection.getsockopt(
+        socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+    if pid <= 0 or uid != _rpc_uid():
+        raise OSError("Unexpected mirror health peer")
+
+
+def _rpc_parent(path: Path) -> tuple[int, int]:
+    if not path.is_absolute() or path.parent.resolve() != path.parent:
+        raise OSError("Mirror IPC parent must be absolute and not symlinked")
+    entry = path.parent.lstat()
+    if (not stat.S_ISDIR(entry.st_mode) or entry.st_uid != _rpc_uid()
+            or entry.st_gid != os.getegid() or stat.S_IMODE(entry.st_mode) != 0o700):
+        raise OSError("Mirror IPC parent must be private and backend-owned")
+    return entry.st_dev, entry.st_ino
+
+
+def _rpc_node(path: Path) -> tuple[int, int]:
+    entry = path.lstat()
+    if (not stat.S_ISSOCK(entry.st_mode) or entry.st_uid != _rpc_uid()
+            or entry.st_gid != os.getegid() or stat.S_IMODE(entry.st_mode) != 0o600
+            or entry.st_nlink != 1):
+        raise OSError("Mirror IPC node must be private and backend-owned")
+    return entry.st_dev, entry.st_ino
+
+
+def _rpc_read(connection: socket.socket, limit: int, deadline: float) -> bytes:
+    payload = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Mirror IPC deadline")
+        connection.settimeout(remaining)
+        chunk = connection.recv(limit + 1 - len(payload))
+        if not chunk:
+            return bytes(payload)
+        payload.extend(chunk)
+        if len(payload) > limit:
+            raise ValueError("Mirror IPC excess data")
+
+
+def local_mirror_status(path: Path = MIRROR_RPC_PATH) -> str:
+    """Collector only: no DB access, no TCP/public route, no cached evidence."""
+    try:
+        directory, inode = _rpc_parent(path), _rpc_node(path)
+        deadline = time.monotonic() + _RPC_TIMEOUT
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(_RPC_TIMEOUT)
+            connection.connect(str(path))
+            _rpc_peer(connection)
+            if (_rpc_parent(path), _rpc_node(path)) != (directory, inode):
+                return "unknown"
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "unknown"
+            connection.settimeout(remaining)
+            connection.sendall(_RPC_REQUEST)
+            connection.shutdown(socket.SHUT_WR)
+            result = _rpc_read(connection, max(map(len, _RPC_RESPONSES)), deadline)
+        if (_rpc_parent(path), _rpc_node(path)) != (directory, inode):
+            return "unknown"
+        return _RPC_RESPONSES.get(result, "unknown")
+    except (OSError, ValueError, RuntimeError, TypeError, struct.error):
+        return "unknown"
+
+
+class MirrorHealthSocket:
+    """Optional same-UID Linux IPC owned by the existing backend process."""
+
+    def __init__(self, path: Path, backend_db: Path):
+        self.path, self.backend_db = path, backend_db
+        self.directory = _rpc_parent(path)
+        self.identity = None
+        self.stopped = threading.Event()
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            # Never remove an orphan, other socket or unexpected file.
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                raise OSError("Mirror IPC path already exists")
+            self.listener.bind(str(path))
+            created = path.lstat()
+            self.identity = (created.st_dev, created.st_ino)
+            # The parent is mode 0700 before bind; chmod cannot expose clients.
+            if _rpc_parent(path) != self.directory or not stat.S_ISSOCK(created.st_mode) or created.st_uid != _rpc_uid():
+                raise OSError("Mirror IPC ownership changed")
+            os.chmod(path, 0o600)
+            if _rpc_node(path) != self.identity:
+                raise OSError("Mirror IPC identity changed")
+            self.listener.listen(2)
+            self.listener.settimeout(0.25)
+        except BaseException:
+            self.close()
+            raise
+
+    def _handle(self, connection: socket.socket) -> None:
+        try:
+            deadline = time.monotonic() + _RPC_TIMEOUT
+            _rpc_peer(connection)
+            if (_rpc_parent(self.path), _rpc_node(self.path)) != (self.directory, self.identity):
+                return
+            if _rpc_read(connection, len(_RPC_REQUEST), deadline) != _RPC_REQUEST:
+                return
+            # A fixed operation, no caller path, SQL, profile or parameters.
+            status = _backend_mirror_status(self.backend_db)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or (_rpc_parent(self.path), _rpc_node(self.path)) != (self.directory, self.identity):
+                return
+            connection.settimeout(remaining)
+            connection.sendall(b"CAFE-MIRROR/1 " + status.encode("ascii") + b"\n")
+        except (OSError, ValueError, RuntimeError, TypeError, struct.error):
+            return
+
+    def serve(self) -> None:
+        while not self.stopped.is_set():
+            try:
+                connection, _address = self.listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with connection:
+                self._handle(connection)
+
+    def close(self) -> None:
+        self.stopped.set()
+        self.listener.close()
+        if self.identity is not None:
+            try:
+                current = self.path.lstat()
+                if (_rpc_parent(self.path) == self.directory and stat.S_ISSOCK(current.st_mode)
+                        and current.st_uid == _rpc_uid()
+                        and (current.st_dev, current.st_ino) == self.identity):
+                    self.path.unlink()
+            except (OSError, RuntimeError, ValueError):
+                pass
+
+
+def collect_local_mirror(now: int) -> dict:
+    if type(now) is not int or now < 0:
+        raise ValueError("invalid observation time")
+    return {"version": VERSION, "observed_at": now,
+            "mirror": local_mirror_status(), "backup": "unknown"}
 
 
 def _component(value: object) -> bool:
@@ -346,11 +534,12 @@ def _load_notification_store():
 def main(argv=None) -> int:
     """Explicit one-shot collector or owner-side enqueue; no sender or network."""
     import argparse
-    import time
     parser = argparse.ArgumentParser(description="Project or consume private backend health evidence")
     commands = parser.add_subparsers(dest="command", required=True)
     project = commands.add_parser("project")
-    project.add_argument("--backend-db", required=True, type=Path)
+    mirror_source = project.add_mutually_exclusive_group(required=True)
+    mirror_source.add_argument("--backend-db", type=Path)
+    mirror_source.add_argument("--mirror-local-rpc", action="store_true")
     project.add_argument("--backup-dir", type=Path)
     project.add_argument("--projection", required=True, type=Path)
     consume = commands.add_parser("consume")
@@ -362,7 +551,12 @@ def main(argv=None) -> int:
     try:
         now = int(time.time())
         if args.command == "project":
-            p = collect(args.backend_db, args.backup_dir, now)
+            if args.mirror_local_rpc:
+                if args.backup_dir is not None:
+                    raise ValueError("Local mirror RPC is mirror-only")
+                p = collect_local_mirror(now)
+            else:
+                p = collect(args.backend_db, args.backup_dir, now)
             write_projection(args.projection, p, int(time.time()))
             print("Backend health projection written.")
         else:

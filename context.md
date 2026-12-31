@@ -18,6 +18,20 @@ immutable publication, deployed service state and paired-PC acceptance. Never
 record proposed or locally tested changes as live. Preserve the existing
 security boundaries and use fresh deployment evidence for status claims.
 
+## Optional mirror health IPC (source review only)
+
+The [notification/health contract](home-remote/NOTIFICATIONS-DEPLOYMENT.md#mirror-only-local-rpc-source-review)
+adds an explicitly disabled separate local same-UID Unix socket as a mirror-only
+collector source. The backend role already owns its live SQLite directory and
+allows SQLite normal WAL coordination while enforcing query-only single-row
+publication-state reads. Collector retains its strict read-only backend-data
+boundary, writes only the existing private closed projection, and uses Unknown
+for unavailable RPC and unselected backup. Public profile/CFG/graphics routes,
+private admin socket/authentication, notification consumer and legacy direct
+collector mode are unchanged. The socket/unit provisioning and actual private
+projection acceptance are separate deployment gates; source or CI success is
+not evidence that monitoring is live.
+
 ## Starter epoch ledger storage (isolated source review)
 
 The [independent Starter/Controller transition plan](https://github.com/fabjoncela/Cs-script/blob/main/home-remote/managed/STARTER-CONTROLLER-STABLE-IDENTITY-PLAN.md) requires a durable independent epoch. The new [review-only SQLite storage module](home-remote/starter_epoch_ledger_review.py) and [disposable fixtures](home-remote/test_starter_epoch_ledger_review.py) implement only the storage contract: explicit create-new fixture, closed canonical intent and receipt, strict schema/domain, append-only receipt chain, atomic epoch/receipt/controller CAS, exact operation-id idempotency before CAS, verified-pair observation contract, tombstones before a new pair generation, and forward rollback to a previously recorded exact image with its within-pair high-water version retained. The global epoch and exact image SHA/source/release identities continue across retired generations; a separately authenticated new pair/issuer seed has its own version floor (no cross-pair floor claim). Missing/malformed storage or mismatched active ledger/current pair is Unknown. A tombstone receipt may be recovered idempotently by the same authenticated current pair before rotation; earlier receipts and old pair after rotation cannot be recovered as authority. Stored/Historical results are storage evidence only, not permission. The engine does not authenticate the typed caller; no active service imports it.
