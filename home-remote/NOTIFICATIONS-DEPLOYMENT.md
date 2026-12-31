@@ -12,6 +12,33 @@ Home Remote observes committed terminal job results after the original action tr
 
 `backend_health_alerts.py` separately observes recorded mirror publication generations and verifies explicitly selected completed backup evidence read-only. It emits a closed, minimal status projection to the Home trust domain. Unknown/stale evidence is not failure or recovery. Persistent lag and verified backup failure can generate deduplicated alerts, followed by fresh confirmed recovery. No backup is restored, no public endpoint or shared credential is introduced.
 
+### Mirror-only local RPC (source review)
+
+A strict read-only service mount cannot reliably open a WAL database after the
+last writer closes and SQLite removes its transient WAL/SHM files. Do not make
+the backend data directory writable to the collector or use immutable SQLite
+on a changing live database. The optional same-UID Linux AF_UNIX bridge is
+disabled unless the backend is explicitly configured with
+`CAFELAUNCHER_MIRROR_HEALTH_RPC_ENABLED=1`. It uses a fixed independent private
+socket, owner-only directory/node permissions, kernel peer UID verification,
+exact request and response framing, bounded deadlines and no caller arguments.
+The existing backend process opens only the existing database (mode=rw for
+ordinary SQLite WAL coordination, PRAGMA query_only=ON) and selects the three
+publication-state fields in one read. No profile/CFG/JSON read or write, public
+route, editor/admin credential or publication operation is introduced.
+
+The collector's explicit `project --mirror-local-rpc --projection ...` mode
+uses no backend database path; it cannot be combined with backup verification.
+It writes the same authenticated closed projection, with backup Unknown.
+Missing, invalid, timed-out or disabled RPC yields fresh Unknown instead of a
+cached result. The old `--backend-db` mode and consumer contract remain
+unchanged. The optional bridge does not stop the existing backend if unavailable.
+An operator must separately provision the fixed socket directory and reviewed
+unit policy; normal deployment does not enable that policy. Validate exact
+socket ownership and process identity, then the new collector output, before
+enabling the consumer, and keep rollback to disabled monitoring available.
+No root-owned files, services, profiles or backups are changed by source review.
+
 ## Review and acceptance
 
 The ordinary dashboard must continue working with notification modules absent or disabled. Companion modules and their optional dependencies require explicit staged review; the dashboard updater does not automatically install them. Preserve privacy and ownership boundaries, verified rollback, and ordinary job permissions. Run existing backend/Home suites plus the notification delivery, acceptance, transport, and health tests with disposable fixtures. Independently verify actual browser permission and subscription, app-closed phone delivery, tap navigation, duplicate/interrupted outcomes, stale health and recovery, and notification transport failures. Never report a shutdown acknowledgment as confirmation that the PC powered off.

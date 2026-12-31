@@ -3558,6 +3558,8 @@ def main() -> None:
     httpd = None
     admin_socket = None
     admin_thread = None
+    mirror_health_socket = None
+    mirror_health_thread = None
     try:
         httpd = BoundedHTTPServer((host, port), ApiHandler)
         httpd.termination_requested = lambda: terminate
@@ -3577,6 +3579,17 @@ def main() -> None:
                 # closed for this process rather than exposing it without admin.
                 os.environ["CAFELAUNCHER_EDITOR_ENABLED"] = "0"
                 print("Profile editor disabled: verified private admin socket unavailable.")
+        if not terminate and os.environ.get("CAFELAUNCHER_MIRROR_HEALTH_RPC_ENABLED") == "1":
+            try:
+                from backend_health_alerts import MirrorHealthSocket, MIRROR_RPC_PATH
+                mirror_health_socket = MirrorHealthSocket(MIRROR_RPC_PATH, _db_path())
+                mirror_health_thread = threading.Thread(target=mirror_health_socket.serve, daemon=True)
+                mirror_health_thread.start()
+            except Exception:
+                # Optional monitoring must never deny ordinary API availability.
+                if mirror_health_socket is not None:
+                    mirror_health_socket.close()
+                print("Optional mirror health IPC unavailable.")
         if not terminate:
             httpd.serve_forever()
     except (KeyboardInterrupt, BackendGracefulStop):
@@ -3592,7 +3605,13 @@ def main() -> None:
                 if admin_thread is not None and admin_thread.ident is not None:
                     admin_thread.join(timeout=4)
             finally:
-                signal.signal(signal.SIGTERM, previous_sigterm)
+                try:
+                    if mirror_health_socket is not None:
+                        mirror_health_socket.close()
+                    if mirror_health_thread is not None and mirror_health_thread.ident is not None:
+                        mirror_health_thread.join(timeout=4)
+                finally:
+                    signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 if __name__ == "__main__":

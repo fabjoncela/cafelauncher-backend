@@ -9,11 +9,280 @@ import subprocess
 import time
 from pathlib import Path
 import os
+import socket
+import threading
+from contextlib import closing
+import backend_health_alerts as health
+from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
 
 from backend_health_alerts import (
     HealthMonitor, PENDING_TTL, backup_status, collect, mirror_status, read_projection,
     validate_projection, write_projection, _load_notification_store,
 )
+
+class MirrorRuntimeDeployScopeTests(unittest.TestCase):
+    def test_backend_health_runtime_change_is_not_deploy_excluded(self):
+        workflow = (Path(__file__).parent / ".github/workflows/backend-ci-deploy.yml").read_text(encoding="utf-8")
+        segment = workflow.split('git diff --no-renames --name-only -z "$BEFORE" "$AFTER" -- .', 1)[1].split('> "$changed"', 1)[0]
+        paths = [line.strip().split("'")[1] for line in segment.splitlines()
+                 if line.strip().startswith("':(exclude)")]
+        self.assertEqual(set(paths), {":(exclude)home-remote/**",
+                         ":(exclude)test_backend_health_alerts.py",
+                         ":(exclude)test_mirror_checker_concurrent_review.py",
+                         ":(exclude)context.md", ":(exclude)README.md",
+                         ":(exclude).github/workflows/backend-ci-deploy.yml"})
+        with tempfile.TemporaryDirectory(prefix="cafe-deploy-scope-") as temp:
+            root = Path(temp)
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=Cafe fixture",
+                                       "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                                       *args], cwd=root, capture_output=True, check=True, timeout=10).stdout
+            def commit(label):
+                git("add", ".")
+                git("commit", "-qm", label)
+                return git("rev-parse", "HEAD").decode().strip()
+            git("init", "-q")
+            files = ["backend_health_alerts.py", "server.py", "home-remote/notification_delivery.py",
+                     "test_backend_health_alerts.py", "test_mirror_checker_concurrent_review.py",
+                     "context.md", "README.md", ".github/workflows/backend-ci-deploy.yml"]
+            for name in files:
+                f = root / name
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("fixture before")
+            before = commit("before")
+            for name in files[2:]:
+                (root / name).write_text("fixture excluded change")
+            standalone = commit("standalone")
+            self.assertEqual(git("diff", "--no-renames", "--name-only", "-z",
+                                 before, standalone, "--", ".", *paths), b"")
+            (root / files[0]).write_text("fixture runtime dependency change")
+            runtime = commit("runtime")
+            self.assertEqual(git("diff", "--no-renames", "--name-only", "-z",
+                                 standalone, runtime, "--", ".", *paths), b"backend_health_alerts.py" + bytes(1))
+            (root / files[1]).write_text("fixture ordinary API change")
+            core = commit("core")
+            self.assertEqual(git("diff", "--no-renames", "--name-only", "-z",
+                                 runtime, core, "--", ".", *paths), b"server.py" + bytes(1))
+
+
+@unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and hasattr(os, "geteuid")
+                     and getattr(os, "geteuid", lambda: 0)() > 0,
+                     "nonroot Linux same-UID socket fixture required")
+class MirrorLocalRpcTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="cafe-mhrpc-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.path = self.root / "s"
+        self.db = self.root / "live.sqlite3"
+        with closing(sqlite3.connect(self.db)) as c, c:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("CREATE TABLE github_mirror_state(singleton INT PRIMARY KEY,generation INT,mirrored_generation INT,last_success_utc TEXT)")
+            c.execute("INSERT INTO github_mirror_state VALUES(1,10,10,'2026-12-30T00:00:00Z')")
+            c.execute("CREATE TABLE unrelated_profile(profile_json TEXT,cfg TEXT)")
+            c.execute("INSERT INTO unrelated_profile VALUES('fixture','cfg')")
+        self.assertFalse(Path(str(self.db) + "-wal").exists())
+        self.assertFalse(Path(str(self.db) + "-shm").exists())
+
+    def start(self):
+        server = health.MirrorHealthSocket(self.path, self.db)
+        thread = threading.Thread(target=server.serve, daemon=True)
+        thread.start()
+        def stop():
+            server.close()
+            thread.join(4)
+            self.assertFalse(thread.is_alive())
+        self.addCleanup(stop)
+        return server, stop
+
+    def test_real_wal_idle_rpc_fresh_generation_and_no_content_changes(self):
+        server, stop = self.start()
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        before = self.db.read_bytes()
+        self.assertEqual(health.local_mirror_status(self.path), "current")
+        self.assertEqual(self.db.read_bytes(), before)
+        with closing(sqlite3.connect(self.db)) as c, c:
+            c.execute("UPDATE github_mirror_state SET generation=11")
+            c.execute("UPDATE unrelated_profile SET cfg='new cfg'")
+        self.assertEqual(health.local_mirror_status(self.path), "lag")
+        with closing(sqlite3.connect(self.db)) as c, c:
+            c.execute("UPDATE github_mirror_state SET mirrored_generation=11")
+        self.assertEqual(health.local_mirror_status(self.path), "current")
+        with closing(sqlite3.connect(self.db)) as c:
+            self.assertEqual(c.execute("SELECT * FROM unrelated_profile").fetchall(), [("fixture", "new cfg")])
+        stop()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(health.local_mirror_status(self.path), "unknown")
+        missing = self.root / "missing.sqlite3"
+        self.assertEqual(health._backend_mirror_status(missing), "unknown")
+        self.assertFalse(missing.exists())
+
+    def test_exact_query_only_and_fixed_request(self):
+        statements = []
+        original = sqlite3.connect
+        def traced(*args, **kwargs):
+            c = original(*args, **kwargs)
+            c.set_trace_callback(statements.append)
+            return c
+        self.start()
+        with patch.object(health.sqlite3, "connect", side_effect=traced):
+            self.assertEqual(health.local_mirror_status(self.path), "current")
+            self.assertEqual(statements, [
+                "PRAGMA query_only=ON",
+                "SELECT generation, mirrored_generation, last_success_utc FROM github_mirror_state WHERE singleton=1"])
+            statements.clear()
+            for payload in (b"wrong", health._RPC_REQUEST + b"extra",
+                            health._RPC_REQUEST[:-1], b"SELECT * FROM unrelated_profile"):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(2)
+                    client.connect(str(self.path))
+                    client.sendall(payload)
+                    client.shutdown(socket.SHUT_WR)
+                    try:
+                        self.assertEqual(client.recv(256), b"")
+                    except ConnectionResetError:
+                        pass
+            self.assertEqual(statements, [])
+
+    def test_socket_permissions_wrong_peer_and_existing_node(self):
+        self.path.write_text("do not touch")
+        with self.assertRaises(OSError):
+            health.MirrorHealthSocket(self.path, self.db)
+        self.assertEqual(self.path.read_text(), "do not touch")
+        self.path.unlink()
+        self.start()
+        self.root.chmod(0o750)
+        try:
+            self.assertEqual(health.local_mirror_status(self.path), "unknown")
+        finally:
+            self.root.chmod(0o700)
+        self.path.chmod(0o660)
+        try:
+            self.assertEqual(health.local_mirror_status(self.path), "unknown")
+        finally:
+            self.path.chmod(0o600)
+        a, b = socket.socketpair()
+        with a, b:
+            health._rpc_peer(a)  # actual SO_PEERCRED
+            with patch.object(health, "_rpc_uid", return_value=os.geteuid()+1):
+                with self.assertRaises(OSError):
+                    health._rpc_peer(a)
+
+    def test_backend_entrypoint_default_off_invalid_and_enabled_isolated(self):
+        root = Path(__file__).resolve().parent
+        for enabled in (None, "invalid", "1"):
+            with self.subTest(enabled=enabled):
+                socket_path = self.root / "backend.sock"
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserve:
+                    reserve.bind(("127.0.0.1", 0))
+                    port = reserve.getsockname()[1]
+                env = {k:v for k,v in os.environ.items() if not k.startswith("CAFELAUNCHER_")}
+                env.update(CAFELAUNCHER_DATA_DIR=str(self.root/"backend"),
+                           CAFELAUNCHER_BIND="127.0.0.1", CAFELAUNCHER_PORT=str(port),
+                           CAFELAUNCHER_SYNC_TOKEN="s"*32, CAFELAUNCHER_PUBLISH_TOKEN="p"*32)
+                if enabled == "invalid":
+                    env["CAFELAUNCHER_MIRROR_HEALTH_RPC_ENABLED"] = "1"
+                    socket_path.write_text("preserve")
+                elif enabled is not None:
+                    env["CAFELAUNCHER_MIRROR_HEALTH_RPC_ENABLED"] = enabled
+                code = ("import sys; from pathlib import Path; import backend_health_alerts as h; "
+                        "h.MIRROR_RPC_PATH=Path(sys.argv[1]); import server; server.main()")
+                process = subprocess.Popen([sys.executable, "-B", "-c", code, str(socket_path)],
+                                           cwd=root, env=env, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL)
+                try:
+                    deadline = time.monotonic()+5
+                    while True:
+                        try:
+                            with urlopen(f"http://127.0.0.1:{port}/v1/health", timeout=0.5) as reply:
+                                self.assertEqual(reply.status, 200)
+                            break
+                        except URLError:
+                            self.assertIsNone(process.poll(), "ordinary backend stopped")
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(0.05)
+                    with self.assertRaises(HTTPError) as refused:
+                        urlopen(f"http://127.0.0.1:{port}/v1/mirror-health", timeout=1)
+                    self.assertEqual(refused.exception.code, 404)
+                    refused.exception.close()
+                    if enabled == "1":
+                        self.assertTrue(socket_path.exists())
+                        # Fresh ledger starts with a recorded generation gap; preserve the existing classifier.
+                        self.assertEqual(health.local_mirror_status(socket_path), "lag")
+                        with closing(sqlite3.connect(self.root/"backend"/"cafelauncher.sqlite3")) as c, c:
+                            c.execute("UPDATE github_mirror_state SET generation=2,mirrored_generation=2,last_success_utc='2026-12-30T00:00:00Z'")
+                        self.assertEqual(health.local_mirror_status(socket_path), "current")
+                    elif enabled == "invalid":
+                        self.assertEqual(socket_path.read_text(), "preserve")
+                    else:
+                        self.assertFalse(socket_path.exists())
+                finally:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=3)
+                if enabled == "invalid":
+                    self.assertEqual(socket_path.read_text(), "preserve")
+                    socket_path.unlink()
+                else:
+                    self.assertFalse(socket_path.exists())
+
+
+    def test_stale_malformed_timeout_and_unknown_projection(self):
+        # Untrusted responses, even from an allowed-UID fixture, cannot make a
+        # healthy state from arbitrary bytes or a substituted socket inode.
+        for data, replace, pause in ((b"current", False, 0),
+                                     (b"x"*1024, False, 0),
+                                     (b"CAFE-MIRROR/1 current\n", True, 0),
+                                     (b"CAFE-MIRROR/1 current\n", False, 0.3)):
+            with self.subTest(data=data[:20], replace=replace, pause=pause):
+                listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                listener.bind(str(self.path))
+                self.path.chmod(0o600)
+                listener.listen(1)
+                listener.settimeout(1)
+                def serve():
+                    try:
+                        with listener:
+                            c, _ = listener.accept()
+                            with c:
+                                c.recv(256)
+                                if replace:
+                                    self.path.unlink()
+                                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as substitute:
+                                        substitute.bind(str(self.path))
+                                        self.path.chmod(0o600)
+                                        c.sendall(data)
+                                else:
+                                    time.sleep(pause)
+                                    c.sendall(data)
+                    except OSError:
+                        pass
+                t = threading.Thread(target=serve, daemon=True)
+                t.start()
+                try:
+                    with patch.object(health, "_RPC_TIMEOUT", 0.1 if pause else 2):
+                        self.assertEqual(health.local_mirror_status(self.path), "unknown")
+                finally:
+                    t.join(2)
+                    self.assertFalse(t.is_alive())
+                    self.path.unlink(missing_ok=True)
+        projection = self.root / "projection.json"
+        # The production CLI uses exactly the fixed path; this fixture knows
+        # its test socket is absent and proves no DB path/backup is consulted.
+        actual = health.local_mirror_status
+        with (patch.object(health, "local_mirror_status", side_effect=lambda: actual(self.path)),
+              patch.object(health, "_db", side_effect=AssertionError("collector DB access"))):
+            self.assertEqual(health.main(["project", "--mirror-local-rpc", "--projection", str(projection)]), 0)
+        p = health.read_projection(projection, os.geteuid(), int(time.time()))
+        self.assertEqual((p["mirror"], p["backup"]), ("unknown", "unknown"))
+        self.assertEqual(health.main(["project", "--mirror-local-rpc", "--backup-dir",
+                                      str(self.root), "--projection", str(projection)]), 1)
+
+
 
 
 class HealthAlertTests(unittest.TestCase):

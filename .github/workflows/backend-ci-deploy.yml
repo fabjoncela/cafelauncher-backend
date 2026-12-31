@@ -136,7 +136,6 @@ jobs:
           trap 'rm -f "$changed"' EXIT
           git diff --no-renames --name-only -z "$BEFORE" "$AFTER" -- . \
             ':(exclude)home-remote/**' \
-            ':(exclude)backend_health_alerts.py' \
             ':(exclude)test_backend_health_alerts.py' \
             ':(exclude)test_mirror_checker_concurrent_review.py' \
             ':(exclude)context.md' \
