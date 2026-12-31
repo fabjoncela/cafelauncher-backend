@@ -39,6 +39,24 @@ socket ownership and process identity, then the new collector output, before
 enabling the consumer, and keep rollback to disabled monitoring available.
 No root-owned files, services, profiles or backups are changed by source review.
 
+### Consumer host UID boundary (source review)
+
+Render the [consumer-only unit template](cafe-home-notification-health-consume.service.in)
+with the independently verified nonroot publisher UID. Leave the exact
+publisher UID check in the reader and the projection ACL unchanged. A per-user
+systemd service with `PrivateTmp=yes` can implicitly enter a restricted user
+namespace, even when the configured `PrivateUsers` property is false. An
+otherwise readable projection then appears owned by the overflow UID rather
+than the real publisher. The consumer-only unit explicitly uses `PrivateTmp=no`
+to retain host UID identity, keeping `NoNewPrivileges=yes`, `UMask=0077` and
+the private absolute state/outbox paths. Its consume path does not use the
+temporary-file writer used by the separate projection producer. Do not accept
+an overflow publisher UID, expand ACLs, or change the existing Home Remote
+dashboard, sender, admin, backend or collector sandbox. A disposable stat-only
+user-service probe verified the two namespace mappings without reading or
+writing any consumer state. Installation and genuine application baseline remain
+separate acceptance steps; a template change itself does not enable monitoring.
+
 ## Review and acceptance
 
 The ordinary dashboard must continue working with notification modules absent or disabled. Companion modules and their optional dependencies require explicit staged review; the dashboard updater does not automatically install them. Preserve privacy and ownership boundaries, verified rollback, and ordinary job permissions. Run existing backend/Home suites plus the notification delivery, acceptance, transport, and health tests with disposable fixtures. Independently verify actual browser permission and subscription, app-closed phone delivery, tap navigation, duplicate/interrupted outcomes, stale health and recovery, and notification transport failures. Never report a shutdown acknowledgment as confirmation that the PC powered off.

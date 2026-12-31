@@ -1,0 +1,9 @@
+[Unit]
+Description=Cafe Home optional notification component
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I %h/.local/lib/cafe-home-remote/backend_health_alerts.py consume --projection /var/lib/cafelauncher-health/status.json --publisher-uid @PUBLISHER_UID@ --state-db %h/.local/state/cafe-home-remote/notifications/health.sqlite3 --notification-db %h/.local/state/cafe-home-remote/notifications/outbox.sqlite3
+TimeoutStartSec=15
+NoNewPrivileges=yes
+PrivateTmp=no
+UMask=0077
