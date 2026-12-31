@@ -35,6 +35,14 @@ The backend deploy-scope comparison now treats `backend_health_alerts.py` as a
 runtime dependency even when it alone changes; standalone Home files, tests and
 documentation retain their prior exclusions and the protected deployment gate.
 
+The [consumer-only unit template](home-remote/cafe-home-notification-health-consume.service.in)
+uses `PrivateTmp=no` because a per-user systemd private temporary mount can
+implicitly remap the separate publisher UID to the overflow UID. The consumer
+must observe and authenticate the real host publisher UID instead. The existing
+strict projection owner/ACL checks, private state paths, NoNewPrivileges and
+UMask remain in force; other units keep their original sandbox. This template
+is source review, not installation or notification evidence.
+
 ## Starter epoch ledger storage (isolated source review)
 
 The [independent Starter/Controller transition plan](https://github.com/fabjoncela/Cs-script/blob/main/home-remote/managed/STARTER-CONTROLLER-STABLE-IDENTITY-PLAN.md) requires a durable independent epoch. The new [review-only SQLite storage module](home-remote/starter_epoch_ledger_review.py) and [disposable fixtures](home-remote/test_starter_epoch_ledger_review.py) implement only the storage contract: explicit create-new fixture, closed canonical intent and receipt, strict schema/domain, append-only receipt chain, atomic epoch/receipt/controller CAS, exact operation-id idempotency before CAS, verified-pair observation contract, tombstones before a new pair generation, and forward rollback to a previously recorded exact image with its within-pair high-water version retained. The global epoch and exact image SHA/source/release identities continue across retired generations; a separately authenticated new pair/issuer seed has its own version floor (no cross-pair floor claim). Missing/malformed storage or mismatched active ledger/current pair is Unknown. A tombstone receipt may be recovered idempotently by the same authenticated current pair before rotation; earlier receipts and old pair after rotation cannot be recovered as authority. Stored/Historical results are storage evidence only, not permission. The engine does not authenticate the typed caller; no active service imports it.
