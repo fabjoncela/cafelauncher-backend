@@ -1,0 +1,9 @@
+[Unit]
+Description=Cafe Home optional mirror Sentry observer timer
+[Timer]
+OnActiveSec=60s
+OnUnitInactiveSec=60s
+AccuracySec=1s
+Unit=cafe-home-mirror-sentry.service
+[Install]
+WantedBy=timers.target

@@ -57,6 +57,39 @@ user-service probe verified the two namespace mappings without reading or
 writing any consumer state. Installation and genuine application baseline remain
 separate acceptance steps; a template change itself does not enable monitoring.
 
+### Optional Sentry incident logging (source review, explicitly disabled)
+
+The independent [mirror Sentry observer](mirror_sentry.py) is a secondary,
+best-effort log of genuine committed mirror health events. It does not change
+the collector, incident calculation, private dashboard, phone sender or public
+error-report route. The existing outbox records the fixed mirror transition
+even with no subscribed devices. The observer opens that exact existing
+private outbox read-only and selects only closed mirror health event fields,
+validates the known literals, then constructs a separate fixed sanitized
+envelope. No raw stored payload, profile/CFG/JSON data, account, endpoint,
+generation details, credential, or path is sent. Initial healthy/Unknown
+observations and individual polling cycles are not incidents.
+
+The optional owner-side service and timer templates remain off unless explicitly
+staged and enabled. The operator must stage the exact reviewed
+mirror_sentry.py and existing pinned error_reports.py as owner-private siblings;
+the observer verifies the fixed transport source digest and reuses its
+stdlib HTTPS transport without redirects, proxy, SDK, new project or token.
+The separate opt-in setting CAFE_HOME_MIRROR_SENTRY_ENABLED=1 does not reuse the
+public browser relay's automatic origin activation. No existing user consent
+or public validator is widened.
+
+A separate private ledger records an activation baseline (no historical
+backfill), resets after a monitoring gap, ignores stale and future evidence,
+and commits one bounded attempt before any transport call. Unknown delivery
+results and interrupted attempts are never retried. The stable event ID and
+bounded retained ledger prevent replay; rolling limits cap attempts at four
+per minute and 24 per day, with at most one per run. A fixed fingerprint
+groups each transition type; Sentry acceptance is not proof of email or phone
+delivery, which depends on existing project rules and device preferences.
+No synthetic live event is required for acceptance. A health transition that
+never reached the existing private outbox is not recovered by this observer.
+
 ## Review and acceptance
 
 The ordinary dashboard must continue working with notification modules absent or disabled. Companion modules and their optional dependencies require explicit staged review; the dashboard updater does not automatically install them. Preserve privacy and ownership boundaries, verified rollback, and ordinary job permissions. Run existing backend/Home suites plus the notification delivery, acceptance, transport, and health tests with disposable fixtures. Independently verify actual browser permission and subscription, app-closed phone delivery, tap navigation, duplicate/interrupted outcomes, stale health and recovery, and notification transport failures. Never report a shutdown acknowledgment as confirmation that the PC powered off.
