@@ -31,6 +31,9 @@ private admin socket/authentication, notification consumer and legacy direct
 collector mode are unchanged. The socket/unit provisioning and actual private
 projection acceptance are separate deployment gates; source or CI success is
 not evidence that monitoring is live.
+The backend deploy-scope comparison now treats `backend_health_alerts.py` as a
+runtime dependency even when it alone changes; standalone Home files, tests and
+documentation retain their prior exclusions and the protected deployment gate.
 
 ## Starter epoch ledger storage (isolated source review)
 

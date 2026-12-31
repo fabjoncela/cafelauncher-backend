@@ -21,6 +21,49 @@ from backend_health_alerts import (
     validate_projection, write_projection, _load_notification_store,
 )
 
+class MirrorRuntimeDeployScopeTests(unittest.TestCase):
+    def test_backend_health_runtime_change_is_not_deploy_excluded(self):
+        workflow = (Path(__file__).parent / ".github/workflows/backend-ci-deploy.yml").read_text(encoding="utf-8")
+        segment = workflow.split('git diff --no-renames --name-only -z "$BEFORE" "$AFTER" -- .', 1)[1].split('> "$changed"', 1)[0]
+        paths = [line.strip().split("'")[1] for line in segment.splitlines()
+                 if line.strip().startswith("':(exclude)")]
+        self.assertEqual(set(paths), {":(exclude)home-remote/**",
+                         ":(exclude)test_backend_health_alerts.py",
+                         ":(exclude)test_mirror_checker_concurrent_review.py",
+                         ":(exclude)context.md", ":(exclude)README.md",
+                         ":(exclude).github/workflows/backend-ci-deploy.yml"})
+        with tempfile.TemporaryDirectory(prefix="cafe-deploy-scope-") as temp:
+            root = Path(temp)
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=Cafe fixture",
+                                       "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                                       *args], cwd=root, capture_output=True, check=True, timeout=10).stdout
+            def commit(label):
+                git("add", ".")
+                git("commit", "-qm", label)
+                return git("rev-parse", "HEAD").decode().strip()
+            git("init", "-q")
+            files = ["backend_health_alerts.py", "server.py", "home-remote/notification_delivery.py",
+                     "test_backend_health_alerts.py", "test_mirror_checker_concurrent_review.py",
+                     "context.md", "README.md", ".github/workflows/backend-ci-deploy.yml"]
+            for name in files:
+                f = root / name
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text("fixture before")
+            before = commit("before")
+            for name in files[2:]:
+                (root / name).write_text("fixture excluded change")
+            standalone = commit("standalone")
+            self.assertEqual(git("diff", "--no-renames", "--name-only", "-z",
+                                 before, standalone, "--", ".", *paths), b"")
+            (root / files[0]).write_text("fixture runtime dependency change")
+            runtime = commit("runtime")
+            self.assertEqual(git("diff", "--no-renames", "--name-only", "-z",
+                                 standalone, runtime, "--", ".", *paths), b"backend_health_alerts.py" + bytes(1))
+            (root / files[1]).write_text("fixture ordinary API change")
+            core = commit("core")
+            self.assertEqual(git("diff", "--no-renames", "--name-only", "-z",
+                                 runtime, core, "--", ".", *paths), b"server.py" + bytes(1))
 
 
 @unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and hasattr(os, "geteuid")
