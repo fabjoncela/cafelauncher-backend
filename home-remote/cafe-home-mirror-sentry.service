@@ -1,0 +1,10 @@
+[Unit]
+Description=Cafe Home optional mirror Sentry observer
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/cafe-home-remote/mirror-sentry.env
+ExecStart=/usr/bin/python3 -I -B %h/.local/lib/cafe-home-remote/mirror_sentry.py
+TimeoutStartSec=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077

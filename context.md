@@ -43,6 +43,19 @@ strict projection owner/ACL checks, private state paths, NoNewPrivileges and
 UMask remain in force; other units keep their original sandbox. This template
 is source review, not installation or notification evidence.
 
+## Optional mirror Sentry incident observer (source review only)
+
+The [private optional Sentry observer](home-remote/NOTIFICATIONS-DEPLOYMENT.md#optional-sentry-incident-logging-source-review-explicitly-disabled)
+reuses only the existing fixed low-level Sentry transport from error_reports.py.
+It reads the already committed closed mirror incident/recovery rows in the
+private notification outbox with a read-only connection, keeps its own bounded
+durable attempt ledger, and sends constant sanitized events only after explicit
+opt-in. Neither collector/consumer, phone notifications, public relay/validator,
+profile/CFG/JSON data nor existing service configuration is changed. Historical,
+unknown, stale and ambiguous observations are not replayed. Exact sibling
+transport source, independently staged unit/timer, and real operational
+acceptance remain separate from source review.
+
 ## Starter epoch ledger storage (isolated source review)
 
 The [independent Starter/Controller transition plan](https://github.com/fabjoncela/Cs-script/blob/main/home-remote/managed/STARTER-CONTROLLER-STABLE-IDENTITY-PLAN.md) requires a durable independent epoch. The new [review-only SQLite storage module](home-remote/starter_epoch_ledger_review.py) and [disposable fixtures](home-remote/test_starter_epoch_ledger_review.py) implement only the storage contract: explicit create-new fixture, closed canonical intent and receipt, strict schema/domain, append-only receipt chain, atomic epoch/receipt/controller CAS, exact operation-id idempotency before CAS, verified-pair observation contract, tombstones before a new pair generation, and forward rollback to a previously recorded exact image with its within-pair high-water version retained. The global epoch and exact image SHA/source/release identities continue across retired generations; a separately authenticated new pair/issuer seed has its own version floor (no cross-pair floor claim). Missing/malformed storage or mismatched active ledger/current pair is Unknown. A tombstone receipt may be recovered idempotently by the same authenticated current pair before rotation; earlier receipts and old pair after rotation cannot be recovered as authority. Stored/Historical results are storage evidence only, not permission. The engine does not authenticate the typed caller; no active service imports it.
