@@ -404,6 +404,38 @@ class CompletedBackupRpcTests(unittest.TestCase):
         with patch.object(health, "_verify_backup", side_effect=changing):
             self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
 
+    def test_earlier_nested_asset_changes_during_later_scan_are_unknown(self):
+        first = self.snapshot / "releases/1.2/launcher.bin"
+        original_bytes = first.read_bytes()
+        original = health._asset_matches
+        def changing(root, components, *args):
+            result = original(root, components, *args)
+            if components[-1] == "asset.bin":
+                first.write_bytes(b"x" * len(original_bytes))
+            return result
+        with patch.object(health, "_asset_matches", side_effect=changing):
+            self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+        first.write_bytes(original_bytes)
+        self.assertEqual(health.completed_backup_status(self.snapshot), "verified")
+
+    def test_missing_observed_asset_returning_during_scan_is_unknown(self):
+        data = self.asset.read_bytes()
+        self.asset.unlink()
+        original = health._asset_matches
+        def changing(root, components, *args):
+            result = original(root, components, *args)
+            if components[-1] == "asset.bin":
+                self.asset.write_bytes(data)
+                self.asset.chmod(0o640)
+            return result
+        with patch.object(health, "_asset_matches", side_effect=changing):
+            self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+        self.assertEqual(health.completed_backup_status(self.snapshot), "verified")
+
+    def test_completed_witness_bound_is_unknown(self):
+        with patch.object(health, "_MAX_COMPLETED_WITNESSES", 1):
+            self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+
     def test_cli_combined_projection_uses_only_existing_static_copy(self):
         projection = self.root / "projection.json"
         with (patch.object(health, "local_mirror_status", return_value="lag"),

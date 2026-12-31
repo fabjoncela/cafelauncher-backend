@@ -54,8 +54,9 @@ Do not grant the collector write access to the backup or live backend data.
 The existing integrity and copied asset hashes are checked against only that
 static snapshot. SQLite immutable read-only is appropriate only for this
 independently closed snapshot, never for an active backend database. A 20-second
-verification budget (SQLite progress handler and bounded asset reads) yields
-Unknown if timed out or evidence is uncertain; genuine missing/corrupt content
+verification budget (SQLite progress handler, bounded asset reads and a final
+revalidation of at most 4096 observed nested directory/file or missing-path
+witnesses) yields Unknown if timed out or evidence is uncertain; genuine missing/corrupt content
 within a trusted selected snapshot is Failed. Fresh mirror evidence is still
 projected if backup is Unknown. Confirm the optional collector's effective
 sandbox, timer/runtime deadline and read-only snapshot access before separately

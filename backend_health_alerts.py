@@ -35,6 +35,7 @@ HEX = re.compile(r"[0-9a-f]{64}\Z")
 COMPLETED_BACKUP_ROOT = Path("/var/lib/cafelauncher-backup-snapshots")
 _COMPLETED_BACKUP_OWNER = 0
 _BACKUP_BUDGET_SECONDS = 20.0
+_MAX_COMPLETED_WITNESSES = 4096
 
 
 def _db(path: Path) -> sqlite3.Connection:
@@ -272,8 +273,30 @@ def _completed_deadline(deadline: float | None) -> None:
         raise TimeoutError("Completed backup verification budget exceeded")
 
 
+def _remember_completed(witnesses: dict, path: Path, directory: bool, entry) -> None:
+    witness = directory, entry
+    if path in witnesses:
+        if witnesses[path] != witness:
+            raise ValueError("Completed backup witness changed")
+    else:
+        if len(witnesses) >= _MAX_COMPLETED_WITNESSES:
+            raise ValueError("Completed backup witness limit exceeded")
+        witnesses[path] = witness
+
+
+def _revalidate_completed(witnesses: dict, deadline: float) -> None:
+    for path, (directory, expected) in witnesses.items():
+        _completed_deadline(deadline)
+        try:
+            actual = _completed_entry(path, directory)
+        except FileNotFoundError:
+            actual = None
+        if actual != expected:
+            raise ValueError("Completed backup witness changed")
+
+
 def _asset_matches(root: Path, components: tuple[str, ...], size: object, digest: object,
-                   deadline: float | None = None) -> bool:
+                   deadline: float | None = None, witnesses: dict | None = None) -> bool:
     if type(size) is not int or size < 0 or not isinstance(digest, str) or not HEX.fullmatch(digest):
         return False
     if not all(_component(p) for p in components):
@@ -282,17 +305,22 @@ def _asset_matches(root: Path, components: tuple[str, ...], size: object, digest
     path = root
     for index, component in enumerate(components):
         path /= component
+        directory = index != len(components) - 1
         try:
             st = path.lstat()
         except FileNotFoundError:
+            if witnesses is not None:
+                _remember_completed(witnesses, path, directory, None)
             return False
         if stat.S_ISLNK(st.st_mode):
             raise ValueError("Backup asset path is uncertain")
         expected_type = stat.S_ISREG if index == len(components) - 1 else stat.S_ISDIR
         if deadline is not None:
-            closed = _completed_entry(path, index != len(components) - 1)
+            closed = _completed_entry(path, directory)
             if closed[:2] != (st.st_dev, st.st_ino):
                 raise ValueError("Completed backup asset changed")
+            if witnesses is not None:
+                _remember_completed(witnesses, path, directory, closed)
         elif not expected_type(st.st_mode):
             return False
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
@@ -320,7 +348,8 @@ def _asset_matches(root: Path, components: tuple[str, ...], size: object, digest
         return held.st_size == size and read == size and h.hexdigest() == digest
 
 
-def _verify_backup(root: Path, db: Path, deadline: float | None = None) -> str:
+def _verify_backup(root: Path, db: Path, deadline: float | None = None,
+                   witnesses: dict | None = None) -> str:
     # immutable is allowed ONLY for a separately provisioned closed static copy.
     # The live backend database is never opened by this branch.
     connection = (_db(db) if deadline is None else
@@ -334,13 +363,13 @@ def _verify_backup(root: Path, db: Path, deadline: float | None = None) -> str:
             return "failed"
         releases = c.execute("SELECT version,launcher_size,launcher_sha256,module_size,module_sha256 FROM releases")
         for version, ls, lh, ms, mh in releases:
-            if not _asset_matches(root, ("releases", version, "launcher.bin"), ls, lh, deadline):
+            if not _asset_matches(root, ("releases", version, "launcher.bin"), ls, lh, deadline, witnesses):
                 return "failed"
-            if not _asset_matches(root, ("releases", version, "graphics-module.ps1"), ms, mh, deadline):
+            if not _asset_matches(root, ("releases", version, "graphics-module.ps1"), ms, mh, deadline, witnesses):
                 return "failed"
         tools = c.execute("SELECT tool_name,version,size,sha256 FROM tool_assets")
         for name, version, size, digest in tools:
-            if not _asset_matches(root, ("tools", name, version, "asset.bin"), size, digest, deadline):
+            if not _asset_matches(root, ("tools", name, version, "asset.bin"), size, digest, deadline, witnesses):
                 return "failed"
     _completed_deadline(deadline)
     return "verified"
@@ -385,16 +414,19 @@ def completed_backup_status(backup_dir: Path | None) -> str:
         except FileNotFoundError:
             unchanged()
             return "failed"  # Selected, trusted snapshot is missing its DB.
+        witnesses = {}
         try:
-            result = _verify_backup(backup_dir, db, deadline)
+            result = _verify_backup(backup_dir, db, deadline, witnesses)
         except sqlite3.DatabaseError as error:
             code = getattr(error, "sqlite_errorcode", 0) & 255
             if code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
                 raise
             result = "failed"
+        _revalidate_completed(witnesses, deadline)
         unchanged()
         if _completed_entry(db, False) != db_id:
             return "unknown"
+        _completed_deadline(deadline)
         return result
     except (OSError, ValueError, TypeError, sqlite3.Error, RuntimeError):
         return "unknown"
