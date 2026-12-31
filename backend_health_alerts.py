@@ -31,6 +31,10 @@ MIRROR = frozenset(("current", "lag", "unknown"))
 BACKUP = frozenset(("verified", "failed", "unknown"))
 SAFE_COMPONENT = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
+# Separately provisioned completed snapshots only; never the live data root.
+COMPLETED_BACKUP_ROOT = Path("/var/lib/cafelauncher-backup-snapshots")
+_COMPLETED_BACKUP_OWNER = 0
+_BACKUP_BUDGET_SECONDS = 20.0
 
 
 def _db(path: Path) -> sqlite3.Connection:
@@ -239,22 +243,42 @@ class MirrorHealthSocket:
                 pass
 
 
-def collect_local_mirror(now: int) -> dict:
+def collect_local_mirror(now: int, backup_dir: Path | None = None) -> dict:
     if type(now) is not int or now < 0:
         raise ValueError("invalid observation time")
     return {"version": VERSION, "observed_at": now,
-            "mirror": local_mirror_status(), "backup": "unknown"}
+            "mirror": local_mirror_status(), "backup": completed_backup_status(backup_dir)}
 
 
 def _component(value: object) -> bool:
     return isinstance(value, str) and value not in (".", "..") and SAFE_COMPONENT.fullmatch(value) is not None
 
 
-def _asset_matches(root: Path, components: tuple[str, ...], size: object, digest: object) -> bool:
+def _completed_entry(path: Path, directory: bool) -> tuple[int, int, int, int, int]:
+    """Root-owned, group-read-only closed backup trust domain (Linux only)."""
+    _rpc_uid()  # This policy is for the nonroot backend service only.
+    entry = path.lstat()
+    expected_type = stat.S_ISDIR if directory else stat.S_ISREG
+    if (not expected_type(entry.st_mode) or entry.st_uid != _COMPLETED_BACKUP_OWNER
+            or entry.st_gid != os.getegid()
+            or stat.S_IMODE(entry.st_mode) != (0o750 if directory else 0o640)
+            or (not directory and entry.st_nlink != 1)):
+        raise ValueError("Completed backup path is uncertain")
+    return entry.st_dev, entry.st_ino, entry.st_size, entry.st_mtime_ns, entry.st_ctime_ns
+
+
+def _completed_deadline(deadline: float | None) -> None:
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("Completed backup verification budget exceeded")
+
+
+def _asset_matches(root: Path, components: tuple[str, ...], size: object, digest: object,
+                   deadline: float | None = None) -> bool:
     if type(size) is not int or size < 0 or not isinstance(digest, str) or not HEX.fullmatch(digest):
         return False
     if not all(_component(p) for p in components):
         return False
+    _completed_deadline(deadline)
     path = root
     for index, component in enumerate(components):
         path /= component
@@ -265,22 +289,115 @@ def _asset_matches(root: Path, components: tuple[str, ...], size: object, digest
         if stat.S_ISLNK(st.st_mode):
             raise ValueError("Backup asset path is uncertain")
         expected_type = stat.S_ISREG if index == len(components) - 1 else stat.S_ISDIR
-        if not expected_type(st.st_mode):
+        if deadline is not None:
+            closed = _completed_entry(path, index != len(components) - 1)
+            if closed[:2] != (st.st_dev, st.st_ino):
+                raise ValueError("Completed backup asset changed")
+        elif not expected_type(st.st_mode):
             return False
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         held = os.fstat(stream.fileno())
         if (held.st_dev, held.st_ino) != (st.st_dev, st.st_ino) or not stat.S_ISREG(held.st_mode):
             raise ValueError("Backup asset changed during verification")
-        if held.st_size != size:
-            return False
+        if deadline is not None and (held.st_dev, held.st_ino, held.st_size,
+                held.st_mtime_ns, held.st_ctime_ns) != closed:
+            raise ValueError("Completed backup asset changed")
         h = hashlib.sha256()
         read = 0
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            read += len(chunk)
-            if read > size:
-                return False
-            h.update(chunk)
-        return read == size and h.hexdigest() == digest
+        if held.st_size == size:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                _completed_deadline(deadline)
+                read += len(chunk)
+                if read > size:
+                    break
+                h.update(chunk)
+        _completed_deadline(deadline)
+        if deadline is not None:
+            final = os.fstat(stream.fileno())
+            if (_completed_entry(path, False) != closed or (final.st_dev, final.st_ino,
+                    final.st_size, final.st_mtime_ns, final.st_ctime_ns) != closed):
+                raise ValueError("Completed backup asset changed")
+        return held.st_size == size and read == size and h.hexdigest() == digest
+
+
+def _verify_backup(root: Path, db: Path, deadline: float | None = None) -> str:
+    # immutable is allowed ONLY for a separately provisioned closed static copy.
+    # The live backend database is never opened by this branch.
+    connection = (_db(db) if deadline is None else
+                  sqlite3.connect(db.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=1))
+    with closing(connection) as c:
+        if deadline is not None:
+            c.execute("PRAGMA query_only=ON")
+            c.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        c.execute("BEGIN")
+        if c.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            return "failed"
+        releases = c.execute("SELECT version,launcher_size,launcher_sha256,module_size,module_sha256 FROM releases")
+        for version, ls, lh, ms, mh in releases:
+            if not _asset_matches(root, ("releases", version, "launcher.bin"), ls, lh, deadline):
+                return "failed"
+            if not _asset_matches(root, ("releases", version, "graphics-module.ps1"), ms, mh, deadline):
+                return "failed"
+        tools = c.execute("SELECT tool_name,version,size,sha256 FROM tool_assets")
+        for name, version, size, digest in tools:
+            if not _asset_matches(root, ("tools", name, version, "asset.bin"), size, digest, deadline):
+                return "failed"
+    _completed_deadline(deadline)
+    return "verified"
+
+
+def completed_backup_status(backup_dir: Path | None) -> str:
+    """Local-RPC companion: inspect only a closed, explicitly selected snapshot.
+
+    The independently provisioned fixed root and a direct child are root-owned
+    with backend-group read/traverse only. No live DB path or credentials are
+    required. Uncertain authority, sidecars, time budget, or changing evidence
+    are Unknown, never an invented failure or recovery.
+    """
+    if backup_dir is None:
+        return "unknown"
+    try:
+        root = COMPLETED_BACKUP_ROOT
+        if (not backup_dir.is_absolute() or backup_dir.parent != root
+                or not _component(backup_dir.name) or root.resolve() != root
+                or backup_dir.resolve() != backup_dir):
+            return "unknown"
+        root_id = _completed_entry(root, True)
+        snap_id = _completed_entry(backup_dir, True)
+        db = backup_dir / "cafelauncher.sqlite3"
+        deadline = time.monotonic() + _BACKUP_BUDGET_SECONDS
+        def no_sidecars():
+            for suffix in ("-wal", "-shm", "-journal"):
+                try:
+                    db.with_name(db.name + suffix).lstat()
+                except FileNotFoundError:
+                    continue
+                raise ValueError("Completed backup has SQLite sidecars")
+        def unchanged():
+            _completed_deadline(deadline)
+            no_sidecars()
+            if (_completed_entry(root, True) != root_id
+                    or _completed_entry(backup_dir, True) != snap_id):
+                raise ValueError("Completed backup changed")
+        no_sidecars()
+        try:
+            db_id = _completed_entry(db, False)
+        except FileNotFoundError:
+            unchanged()
+            return "failed"  # Selected, trusted snapshot is missing its DB.
+        try:
+            result = _verify_backup(backup_dir, db, deadline)
+        except sqlite3.DatabaseError as error:
+            code = getattr(error, "sqlite_errorcode", 0) & 255
+            if code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                raise
+            result = "failed"
+        unchanged()
+        if _completed_entry(db, False) != db_id:
+            return "unknown"
+        return result
+    except (OSError, ValueError, TypeError, sqlite3.Error, RuntimeError):
+        return "unknown"
 
 
 def backup_status(backup_dir: Path | None) -> str:
@@ -305,21 +422,7 @@ def backup_status(backup_dir: Path | None) -> str:
             return "unknown"
         if not stat.S_ISREG(db_mode):
             return "failed"
-        with closing(_db(db)) as c:
-            c.execute("BEGIN")
-            if c.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                return "failed"
-            releases = c.execute("SELECT version,launcher_size,launcher_sha256,module_size,module_sha256 FROM releases")
-            for version, ls, lh, ms, mh in releases:
-                if not _asset_matches(root, ("releases", version, "launcher.bin"), ls, lh):
-                    return "failed"
-                if not _asset_matches(root, ("releases", version, "graphics-module.ps1"), ms, mh):
-                    return "failed"
-            tools = c.execute("SELECT tool_name,version,size,sha256 FROM tool_assets")
-            for name, version, size, digest in tools:
-                if not _asset_matches(root, ("tools", name, version, "asset.bin"), size, digest):
-                    return "failed"
-        return "verified"
+        return _verify_backup(root, db)
     except sqlite3.DatabaseError as e:
         # SQLITE_CORRUPT/NOTADB are genuine observed integrity failures.
         code = getattr(e, "sqlite_errorcode", 0) & 255
@@ -552,9 +655,7 @@ def main(argv=None) -> int:
         now = int(time.time())
         if args.command == "project":
             if args.mirror_local_rpc:
-                if args.backup_dir is not None:
-                    raise ValueError("Local mirror RPC is mirror-only")
-                p = collect_local_mirror(now)
+                p = collect_local_mirror(now, args.backup_dir)
             else:
                 p = collect(args.backend_db, args.backup_dir, now)
             write_projection(args.projection, p, int(time.time()))

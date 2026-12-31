@@ -28,11 +28,39 @@ publication-state fields in one read. No profile/CFG/JSON read or write, public
 route, editor/admin credential or publication operation is introduced.
 
 The collector's explicit `project --mirror-local-rpc --projection ...` mode
-uses no backend database path; it cannot be combined with backup verification.
-It writes the same authenticated closed projection, with backup Unknown.
+uses no backend database path and, by default, backup remains Unknown.
 Missing, invalid, timed-out or disabled RPC yields fresh Unknown instead of a
 cached result. The old `--backend-db` mode and consumer contract remain
 unchanged. The optional bridge does not stop the existing backend if unavailable.
+
+### Completed backup verification with local mirror RPC (source review)
+
+An operator may separately select a genuine **completed** private, publishing-paused
+`backup.py` snapshot using `--backup-dir` with `--mirror-local-rpc`. This only
+verifies an existing backup; it does not run backup creation, pause publication,
+restore data or find/select a backup automatically. No snapshot is configured by
+default and no deployment or permission change is performed by this code.
+
+For this combined mode the selected directory must be an exact direct child of
+`/var/lib/cafelauncher-backup-snapshots`, with a simple component name. The
+dedicated root, selected directory and required asset directories must be root
+owned, backend-service group, mode 0750; required DB/assets must be root owned,
+same group, mode 0640 and single-linked. No symlinks, live data path, other
+snapshot roots, or SQLite WAL/SHM/journal sidecars are accepted. A separately
+reviewed operator process must provision this read-only closed copy and verify
+its genuine completion/provenance; the path alone cannot prove a backup ran.
+Do not grant the collector write access to the backup or live backend data.
+
+The existing integrity and copied asset hashes are checked against only that
+static snapshot. SQLite immutable read-only is appropriate only for this
+independently closed snapshot, never for an active backend database. A 20-second
+verification budget (SQLite progress handler and bounded asset reads) yields
+Unknown if timed out or evidence is uncertain; genuine missing/corrupt content
+within a trusted selected snapshot is Failed. Fresh mirror evidence is still
+projected if backup is Unknown. Confirm the optional collector's effective
+sandbox, timer/runtime deadline and read-only snapshot access before separately
+enabling this mode. The current projection schema and consumer are unchanged;
+no automatic backup creation, live DB read or synthetic alert is introduced.
 An operator must separately provision the fixed socket directory and reviewed
 unit policy; normal deployment does not enable that policy. Validate exact
 socket ownership and process identity, then the new collector output, before
