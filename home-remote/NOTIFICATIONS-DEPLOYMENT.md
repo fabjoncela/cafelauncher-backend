@@ -102,6 +102,17 @@ apply; no new Sentry mirror events, provider sends or profile/action changes
 are added. This review provides no writer, selection mutation, retention,
 automatic job or activation.
 
+**Rollback boundary:** stop the optional automated producer/selection rollout
+and return the collector to static version 1 while retaining the newly
+reviewed backward-compatible Home health consumer. It excludes or discards
+uncertain age pending events on V1 without changing mirror or integrity
+delivery. Do not select the older pre-V2 consumer binary while new age rows
+or pending events can exist: its generic pending drain does not recognize the
+age boundary. Reverting that binary requires a separately reviewed migration
+that safely clears only age pending state under the consumer lock; no raw
+outbox, existing incident, pairing, subscription or backup deletion is part
+of this rollback.
+
 ### Consumer host UID boundary (source review)
 
 Render the [consumer-only unit template](cafe-home-notification-health-consume.service.in)

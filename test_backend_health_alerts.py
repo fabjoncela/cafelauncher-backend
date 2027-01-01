@@ -680,6 +680,23 @@ class HealthAlertTests(unittest.TestCase):
         self.assertEqual(sample(50+PENDING_TTL,"stale",self.enqueue),0)
         self.assertEqual([e[1]["title"] for e in self.events],["Backup is current again"])
 
+    def test_v1_rollback_does_not_drain_new_age_pending(self):
+        def fail(*_args, **_kwargs):
+            raise RuntimeError("fixture uncertain")
+        def v2(stamp, age):
+            return {"version":2,"observed_at":stamp,"mirror":"current",
+                    "backup":"verified","backup_age":age}
+        self.assertEqual(self.monitor.observe(v2(0,"current"),0,self.enqueue),0)
+        with self.assertRaises(RuntimeError):
+            self.monitor.observe(v2(10,"stale"),10,fail)
+        # Same-timestamp V1 cannot drain the retained age event; a newer V1
+        # observation clears it. Existing consumer implementation is retained.
+        v1={"version":1,"observed_at":10,"mirror":"current","backup":"verified"}
+        self.assertEqual(self.monitor.observe(v1,10,self.enqueue),0)
+        self.assertEqual(self.monitor.observe({**v1,"observed_at":20},20,self.enqueue),0)
+        self.assertEqual(self.monitor.observe(v2(30,"stale"),30,self.enqueue),0)
+        self.assertEqual(self.events,[])
+
     def test_real_age_consumer_respects_health_subscription_and_dedup(self):
         path = self.root / "age-projection.json"
         state = self.root / "age-state.sqlite"
