@@ -4,7 +4,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 import backup
@@ -68,6 +68,42 @@ class PublishedBackupTests(unittest.TestCase):
         actual={str(p.relative_to(self.dest)) for p in self.dest.rglob("*") if p.is_file()}
         self.assertEqual(actual,{self.db.name,"releases/2026.11.07.1/launcher.bin","releases/2026.11.07.1/graphics-module.ps1","tools/logihub/1.0.0/asset.bin"})
         self.assertEqual((self.dest/"releases/2026.11.07.1/launcher.bin").read_bytes(),self.asset)
+
+    def test_unexpected_sidecar_refused_before_any_validation_read(self):
+        original_connect = sqlite3.connect
+        ro_reads = []
+        for suffix in ("-wal", "-shm", "-journal"):
+            with self.subTest(suffix=suffix):
+                dest = self.root / ("unexpected" + suffix)
+                target_db = dest / self.db.name
+                target = None
+
+                def connect(database, *args, **kw):
+                    nonlocal target
+                    connection = original_connect(database, *args, **kw)
+                    if database == target_db:
+                        target = connection
+                    elif database == target_db.as_uri() + "?mode=ro":
+                        ro_reads.append(suffix)
+                    return connection
+
+                @contextmanager
+                def close_and_inject(connection):
+                    try:
+                        yield connection
+                    finally:
+                        connection.close()
+                        if connection is target:
+                            # Simulate a surviving sidecar at the exact close
+                            # boundary, even if a later read could remove it.
+                            target_db.with_name(target_db.name + suffix).touch()
+
+                with patch.object(backup.sqlite3, "connect", side_effect=connect), patch.object(
+                        backup, "closing", side_effect=close_and_inject):
+                    with self.assertRaisesRegex(ValueError, "SQLite sidecars"):
+                        backup.create_backup(dest, published_only=True)
+                self.assertTrue(target_db.with_name(target_db.name + suffix).exists())
+        self.assertEqual(ro_reads, [])
 
     def test_hash_mismatch_aborts_candidate(self):
         (self.live/"releases/2026.11.07.1/launcher.bin").write_bytes(b"x"*len(self.asset))

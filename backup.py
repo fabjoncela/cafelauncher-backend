@@ -104,6 +104,12 @@ def _copy_published(root_fd, destination, parts, size, digest, end):
         os.close(fd)
 
 
+def _require_no_sqlite_sidecars(db):
+    for suffix in ("-wal", "-shm", "-journal"):
+        if os.path.lexists(str(db) + suffix):
+            raise ValueError("Published backup has SQLite sidecars")
+
+
 def _published_copy(source_db, data_dir, destination):
     if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY") or os.geteuid() <= 0:
         raise ValueError("Published backup requires nonroot Linux")
@@ -126,6 +132,7 @@ def _published_copy(source_db, data_dir, destination):
             # closed candidate while its writable target connection is held.
             if target.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
                 raise ValueError("Published backup journal mode differs")
+        _require_no_sqlite_sidecars(target_db)
         target_db.chmod(0o600)
         with closing(sqlite3.connect(target_db.as_uri() + "?mode=ro", uri=True, timeout=2)) as c:
             c.execute("PRAGMA query_only=ON")
@@ -140,9 +147,7 @@ def _published_copy(source_db, data_dir, destination):
         for parts, (size, digest) in inventory.items():
             _copy_published(root_fd, destination, parts, size, digest, end)
         _deadline(end)
-        for suffix in ("-wal", "-shm", "-journal"):
-            if os.path.lexists(str(target_db) + suffix):
-                raise ValueError("Published backup has SQLite sidecars")
+        _require_no_sqlite_sidecars(target_db)
     finally:
         os.close(root_fd)
 
