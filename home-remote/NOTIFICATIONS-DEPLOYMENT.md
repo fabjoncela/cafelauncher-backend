@@ -92,8 +92,15 @@ Age is stale strictly after 86400 seconds from the genuine completion, never
 from directory mtime or verification polling. Invalid/future/missing/replaced
 receipt or identity is Unknown for both. The new reader validates both closed
 versions; existing installed consumers must not be given version 2 until
-the coordinated upgrade. This review provides no writer, selection mutation,
-retention, automatic job, age notification or activation.
+the coordinated upgrade. The reviewed age consumer emits a separate health
+incident only after a genuine current receipt baseline, then a confirmed stale
+receipt; first-observation stale or Unknown is not a historical incident.
+Unknown or v1 fallback does not confirm recovery and cannot drain uncertain age
+notifications. A confirmed current receipt recovers an active age incident.
+The existing bounded pending/dedup and opted-in health subscription rules
+apply; no new Sentry mirror events, provider sends or profile/action changes
+are added. This review provides no writer, selection mutation, retention,
+automatic job or activation.
 
 ### Consumer host UID boundary (source review)
 

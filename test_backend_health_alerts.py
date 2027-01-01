@@ -638,6 +638,73 @@ class HealthAlertTests(unittest.TestCase):
         self.assertEqual(subprocess.run(cmd,capture_output=True,timeout=15).returncode,0)
         self.assertEqual(read_projection(path,os.geteuid(),int(time.time()))["backup"],"failed")
 
+    def test_backup_age_baseline_stale_recovery_and_v1_isolation(self):
+        def sample(stamp, age=None, integrity="verified"):
+            p = {"version": 1 if age is None else 2, "observed_at": stamp,
+                 "mirror": "current", "backup": integrity}
+            if age is not None:
+                p["backup_age"] = age
+            return self.monitor.observe(p, stamp, self.enqueue)
+        self.assertEqual(sample(0), 0)
+        with closing(sqlite3.connect(self.state)) as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM health_state WHERE name='backup_age'").fetchone(), (0,))
+        self.assertEqual(sample(10, "stale"), 0)  # initial old receipt, no historical alert
+        self.assertEqual(sample(20, "unknown"), 0)
+        self.assertEqual(sample(30, "current"), 0)  # first genuine good baseline
+        self.assertEqual(sample(40, "stale"), 1)
+        self.monitor = HealthMonitor(self.state, lag_seconds=100, max_gap=60)
+        self.assertEqual(sample(50, "stale"), 0)  # persisted dedup
+        self.assertEqual(sample(60, None), 0)     # v1 fallback is not age recovery
+        self.assertEqual(sample(70, "unknown"), 0)
+        self.assertEqual(sample(80, "current", "failed"), 2)  # independent integrity failure
+        self.assertEqual(sample(90, "current"), 1)
+        self.assertEqual([e[1]["title"] for e in self.events],
+                         ["Backup is overdue","Backup verification failed","Backup is current again",
+                          "Backup verification recovered"])
+        self.assertTrue(self.events[0][0].startswith("health:backup_age:"))
+        self.assertTrue(self.events[2][0].startswith("health:backup_age:"))
+        self.assertTrue(all(e[1]["kind"]=="health" and e[1]["url"]=="/?view=activity" for e in self.events))
+
+    def test_age_pending_unknown_or_expiry_does_not_replay(self):
+        def sample(stamp, age, enqueue):
+            return self.monitor.observe({"version":2,"observed_at":stamp,"mirror":"current",
+                                         "backup":"verified","backup_age":age},stamp,enqueue)
+        def fail(*_args, **_kwargs):
+            raise RuntimeError("fixture uncertain")
+        self.assertEqual(sample(0,"current",self.enqueue),0)
+        with self.assertRaises(RuntimeError):sample(10,"stale",fail)
+        self.assertEqual(sample(20,"unknown",self.enqueue),0)
+        self.assertEqual(sample(30,"stale",self.enqueue),0)
+        self.assertEqual(sample(40,"current",self.enqueue),1)
+        with self.assertRaises(RuntimeError):sample(50,"stale",fail)
+        self.assertEqual(sample(50+PENDING_TTL,"stale",self.enqueue),0)
+        self.assertEqual([e[1]["title"] for e in self.events],["Backup is current again"])
+
+    def test_real_age_consumer_respects_health_subscription_and_dedup(self):
+        path = self.root / "age-projection.json"
+        state = self.root / "age-state.sqlite"
+        notifications = self.root / "age-outbox.sqlite"
+        core = _load_notification_store()(notifications)
+        key = base64.urlsafe_b64encode(b"\x04" + bytes(64)).decode().rstrip("=")
+        auth = base64.urlsafe_b64encode(bytes(16)).decode().rstrip("=")
+        core.subscribe("https://fcm.googleapis.com/fcm/send/age-fixture",key,auth,health=True)
+        core.subscribe("https://fcm.googleapis.com/fcm/send/age-other",key,auth,health=False)
+        cmd = [sys.executable,"-I","-B",str(Path(__file__).with_name("backend_health_alerts.py")),
+               "consume","--projection",str(path),"--publisher-uid",str(os.geteuid()),
+               "--state-db",str(state),"--notification-db",str(notifications)]
+        now = int(time.time())
+        for stamp, age in ((now-1,"current"),(now,"stale"),(now,"stale")):
+            write_projection(path,{"version":2,"observed_at":stamp,"mirror":"current",
+                                   "backup":"verified","backup_age":age},now)
+            result=subprocess.run(cmd,capture_output=True,text=True,timeout=15)
+            self.assertEqual(result.returncode,0,result.stdout)
+        with closing(sqlite3.connect(notifications)) as c:
+            rows=c.execute("SELECT event_key,kind FROM events").fetchall()
+            self.assertEqual(len(rows),1)
+            self.assertTrue(rows[0][0].startswith("health:backup_age:"))
+            self.assertEqual(rows[0][1],"health")
+            self.assertEqual(c.execute("SELECT state FROM deliveries").fetchall(),[("pending",)])
+
     def test_real_consumer_entrypoint_enqueues_health_only(self):
         path = self.root / "status.json"
         state = self.root / "consumer-state.sqlite"

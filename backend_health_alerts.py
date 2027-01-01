@@ -695,7 +695,9 @@ class HealthMonitor:
             ("mirror", False): ("GitHub fallback behind", "At last check, the backend recorded a persistent mirror generation gap."),
             ("mirror", True): ("GitHub fallback caught up", "At last check, the recorded mirror generation matched the backend."),
             ("backup", False): ("Backup verification failed", "At last check, the selected backup did not pass integrity verification."),
-            ("backup", True): ("Backup verification recovered", "At last check, the selected backup passed integrity verification.")
+            ("backup", True): ("Backup verification recovered", "At last check, the selected backup passed integrity verification."),
+            ("backup_age", False): ("Backup is overdue", "At last check, the selected completed backup was more than 24 hours old."),
+            ("backup_age", True): ("Backup is current again", "At last check, the selected completed backup was no more than 24 hours old.")
         }
         title, body = messages[(name, recovery)]
         # A newer confirmed incident transition supersedes an unqueued
@@ -706,6 +708,33 @@ class HealthMonitor:
             raise RuntimeError("health notification queue capacity exceeded")
         c.execute("INSERT INTO health_pending VALUES (?,?,?,?,?)",
                   ("health:" + name + ":" + uuid.uuid4().hex, name, title, body, stamp))
+
+    def _observe_backup_age(self, c, p, stamp):
+        # A new consumer first establishes genuine current evidence. Initial
+        # stale/Unknown evidence does not invent a historical incident.
+        row = c.execute("SELECT last_stamp,since,active FROM health_state WHERE name='backup_age'").fetchone()
+        if p["version"] == 1 and row is None:
+            return  # Ordinary/static v1 adds no age state or notification.
+        last, armed, active = row if row else (-1, None, 0)
+        if stamp <= last:
+            return
+        status = p.get("backup_age", "unknown")
+        if status == "current":
+            armed = stamp
+            if active:
+                self._queue(c, "backup_age", True, stamp)
+                active = 0
+        elif status == "stale":
+            if armed is not None and not active:
+                self._queue(c, "backup_age", False, stamp)
+                active = 1
+        else:
+            # Unknown or rollback to v1 cannot confirm recovery or stale age.
+            # Keep the previously established baseline/active incident, but
+            # discard undelivered age transitions that may be stale.
+            c.execute("DELETE FROM health_pending WHERE name='backup_age'")
+        c.execute("INSERT OR REPLACE INTO health_state VALUES (?,?,?,?)",
+                  ("backup_age", stamp, armed, active))
 
     def observe(self, projection: dict, now: int, enqueue) -> int:
         p = validate_projection(projection, now, self.max_gap)
@@ -736,14 +765,15 @@ class HealthMonitor:
                     since = None  # Unknown cannot be a recovery or continuous lag.
                     c.execute("DELETE FROM health_pending WHERE name=?", (name,))
                 c.execute("INSERT OR REPLACE INTO health_state VALUES (?,?,?,?)", (name, stamp, since, active))
+            self._observe_backup_age(c, p, stamp)
 
         # Delivery is outside the observation transaction; the stable event key
         # makes retry after crash/uncertain enqueue safe at the destination.
-        return self._drain(enqueue, now)
+        return self._drain(enqueue, now, allow_age=p.get("backup_age") in ("current", "stale"))
 
-    def _drain(self, enqueue, now: int) -> int:
+    def _drain(self, enqueue, now: int, allow_age=False) -> int:
         with closing(sqlite3.connect(self.state_path)) as c:
-            pending = c.execute("SELECT event_key,title,body FROM health_pending WHERE stamp>? AND stamp<=? ORDER BY rowid LIMIT 32", (now-PENDING_TTL, now)).fetchall()
+            pending = c.execute("SELECT event_key,title,body FROM health_pending WHERE stamp>? AND stamp<=? AND (name!='backup_age' OR ?) ORDER BY rowid LIMIT 32", (now-PENDING_TTL, now, int(allow_age))).fetchall()
         sent = 0
         for key, title, body in pending:
             enqueue(key, kind="health", title=title, body=body, url="/?view=activity")
