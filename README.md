@@ -303,6 +303,11 @@ allocation against other writers) and a total copied-data bound; its
 120-second cooperative I/O deadline cannot interrupt a blocked kernel read
 or write. The eventual automation must also enforce an external hard runtime
 limit and disk reservation before sealing or switching any selection.
+The opt-in source connection is read-only/query-only; an idle WAL database
+without required sidecars under a read-only mount may refuse to open. This
+must keep the previous verified selection, never open a live immutable URI
+or escalate to writable access. Only the copied candidate is normalized to
+DELETE journal mode, verified and checked for absence of SQLite sidecars.
 
 Create each backup in a new or empty private directory outside the live backend data directory. The script uses SQLite's online backup API so committed WAL data is included, then copies the release and helper asset directories:
 

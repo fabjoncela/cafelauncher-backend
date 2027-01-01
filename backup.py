@@ -113,13 +113,19 @@ def _published_copy(source_db, data_dir, destination):
     root_fd = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         target_db = destination / source_db.name
-        with closing(sqlite3.connect(source_db.as_uri() + "?mode=rw", uri=True, timeout=2)) as source, closing(sqlite3.connect(target_db)) as target:
+        with closing(sqlite3.connect(source_db.as_uri() + "?mode=ro", uri=True, timeout=2)) as source, closing(sqlite3.connect(target_db)) as target:
+            source.execute("PRAGMA query_only=ON")
             page_size = source.execute("PRAGMA page_size").fetchone()[0]
             def progress(_status, _remaining, total):
                 _deadline(end)
                 if total * page_size > _MAX_BYTES or shutil.disk_usage(destination).free < _DISK_RESERVE:
                     raise ValueError("Published backup size or disk reserve exceeded")
             source.backup(target, pages=128, progress=progress, sleep=0.1)
+            # SQLite backup copies WAL journal mode. Read-only validation of a
+            # WAL-mode copy may itself leave sidecars; normalize only the
+            # closed candidate while its writable target connection is held.
+            if target.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
+                raise ValueError("Published backup journal mode differs")
         target_db.chmod(0o600)
         with closing(sqlite3.connect(target_db.as_uri() + "?mode=ro", uri=True, timeout=2)) as c:
             c.execute("PRAGMA query_only=ON")
@@ -134,6 +140,9 @@ def _published_copy(source_db, data_dir, destination):
         for parts, (size, digest) in inventory.items():
             _copy_published(root_fd, destination, parts, size, digest, end)
         _deadline(end)
+        for suffix in ("-wal", "-shm", "-journal"):
+            if os.path.lexists(str(target_db) + suffix):
+                raise ValueError("Published backup has SQLite sidecars")
     finally:
         os.close(root_fd)
 

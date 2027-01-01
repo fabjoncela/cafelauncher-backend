@@ -1614,7 +1614,9 @@ class ApiTests(unittest.TestCase):
             candidate = Path(temp) / "candidate"
             with patch.object(backup, "_published_inventory", side_effect=concurrent_after_database_copy):
                 backup.create_backup(candidate, published_only=True)
-            with closing(sqlite3.connect(candidate / live.name)) as c:
+            self.assertFalse(list(candidate.glob(live.name + "-*")))
+            with closing(sqlite3.connect((candidate / live.name).as_uri()+"?mode=ro",uri=True)) as c:
+                self.assertEqual(c.execute("PRAGMA journal_mode").fetchone(), ("delete",))
                 self.assertEqual(c.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
                 self.assertEqual(c.execute("SELECT * FROM profile_revisions ORDER BY profile_name, revision").fetchall(), baseline)
                 self.assertEqual(c.execute("SELECT version FROM releases").fetchall(), [(old,)])
