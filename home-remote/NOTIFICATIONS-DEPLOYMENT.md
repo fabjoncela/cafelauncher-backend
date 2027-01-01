@@ -68,6 +68,51 @@ socket ownership and process identity, then the new collector output, before
 enabling the consumer, and keep rollback to disabled monitoring available.
 No root-owned files, services, profiles or backups are changed by source review.
 
+### Optional automated backup selection receipt (source review)
+
+Static `--backup-dir` and ordinary mirror-only projection remain version 1.
+An explicitly opted-in `--mirror-local-rpc --backup-selection` collector reads
+only the fixed root's `selected.json` and the selected automated snapshot's
+`completion.json`, which must be byte-identical, root-owned/backend-group
+0640 single-link canonical sorted compact ASCII JSON plus newline (max 1024
+bytes). Exact version-1 receipt fields are `version`, `snapshot` (canonical
+`auto-YYYYMMDDTHHMMSSZ-<32 lowercase hex>`), integer UTC `completed_at`,
+`snapshot_dev`, `snapshot_inode`, `db_dev`, `db_inode`. The name's creation
+timestamp is only a bounded consistency check (completion within 3600 seconds),
+not a freshness source. Receipt and snapshot/DB identity are checked before
+and after the existing independent integrity/asset verifier. Only the
+trusted future writer may issue the completion receipt after sealing and
+verifying the snapshot, then atomically commit the selected pointer.
+The receipt itself is metadata, not a published asset or part of the copied
+database inventory.
+
+The opt-in collector emits closed projection version 2, adding only
+`backup_age` (`current`, `stale`, `unknown`), independent of `backup` integrity.
+Age is stale strictly after 86400 seconds from the genuine completion, never
+from directory mtime or verification polling. Invalid/future/missing/replaced
+receipt or identity is Unknown for both. The new reader validates both closed
+versions; existing installed consumers must not be given version 2 until
+the coordinated upgrade. The reviewed age consumer emits a separate health
+incident only after a genuine current receipt baseline, then a confirmed stale
+receipt; first-observation stale or Unknown is not a historical incident.
+Unknown or v1 fallback does not confirm recovery and cannot drain uncertain age
+notifications. A confirmed current receipt recovers an active age incident.
+The existing bounded pending/dedup and opted-in health subscription rules
+apply; no new Sentry mirror events, provider sends or profile/action changes
+are added. This review provides no writer, selection mutation, retention,
+automatic job or activation.
+
+**Rollback boundary:** stop the optional automated producer/selection rollout
+and return the collector to static version 1 while retaining the newly
+reviewed backward-compatible Home health consumer. It excludes or discards
+uncertain age pending events on V1 without changing mirror or integrity
+delivery. Do not select the older pre-V2 consumer binary while new age rows
+or pending events can exist: its generic pending drain does not recognize the
+age boundary. Reverting that binary requires a separately reviewed migration
+that safely clears only age pending state under the consumer lock; no raw
+outbox, existing incident, pairing, subscription or backup deletion is part
+of this rollback.
+
 ### Consumer host UID boundary (source review)
 
 Render the [consumer-only unit template](cafe-home-notification-health-consume.service.in)

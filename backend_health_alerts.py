@@ -36,6 +36,11 @@ COMPLETED_BACKUP_ROOT = Path("/var/lib/cafelauncher-backup-snapshots")
 _COMPLETED_BACKUP_OWNER = 0
 _BACKUP_BUDGET_SECONDS = 20.0
 _MAX_COMPLETED_WITNESSES = 4096
+_SELECTION_LIMIT = 1024
+_SELECTION_NAME = re.compile(r"auto-([0-9]{8}T[0-9]{6}Z)-[a-f0-9]{32}\Z")
+_SELECTION_AGE_SECONDS = 86400
+_SELECTION_MAX_COMPLETION_WINDOW = 3600
+BACKUP_AGE = frozenset(("current", "stale", "unknown"))
 
 
 def _db(path: Path) -> sqlite3.Connection:
@@ -432,6 +437,99 @@ def completed_backup_status(backup_dir: Path | None) -> str:
         return "unknown"
 
 
+def _read_selection_receipt(path: Path) -> tuple[bytes, tuple]:
+    before = _completed_entry(path, False)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        held = os.fstat(f.fileno())
+        identity = (held.st_dev, held.st_ino, held.st_size, held.st_mtime_ns, held.st_ctime_ns)
+        if (identity != before or held.st_uid != _COMPLETED_BACKUP_OWNER
+                or held.st_gid != os.getegid() or stat.S_IMODE(held.st_mode) != 0o640
+                or not stat.S_ISREG(held.st_mode) or held.st_nlink != 1):
+            raise ValueError("Completed backup receipt changed")
+        raw = f.read(_SELECTION_LIMIT + 1)
+    if len(raw) > _SELECTION_LIMIT or _completed_entry(path, False) != before:
+        raise ValueError("Completed backup receipt changed")
+    return raw, before
+
+
+def _selection_receipt(raw: bytes, now: int) -> dict:
+    data = json.loads(raw.decode("ascii"))
+    keys = {"version", "snapshot", "completed_at", "snapshot_dev", "snapshot_inode",
+            "db_dev", "db_inode"}
+    if not isinstance(data, dict) or set(data) != keys:
+        raise ValueError("Invalid completed backup receipt")
+    canonical = (json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
+    if raw != canonical:
+        raise ValueError("Noncanonical completed backup receipt")
+    if (type(data["version"]) is not int or data["version"] != 1
+            or type(data["completed_at"]) is not int or not 0 <= data["completed_at"] <= now
+            or not isinstance(data["snapshot"], str)):
+        raise ValueError("Invalid completed backup receipt")
+    match = _SELECTION_NAME.fullmatch(data["snapshot"])
+    if match is None:
+        raise ValueError("Invalid automated snapshot name")
+    started = datetime.strptime(match.group(1), "%Y%m%dT%H%M%SZ")
+    from datetime import timezone
+    started = int(started.replace(tzinfo=timezone.utc).timestamp())
+    if not 0 <= data["completed_at"] - started <= _SELECTION_MAX_COMPLETION_WINDOW:
+        raise ValueError("Invalid completed backup time")
+    for name in ("snapshot_dev", "snapshot_inode", "db_dev", "db_inode"):
+        if type(data[name]) is not int or not 0 <= data[name] < 2**64:
+            raise ValueError("Invalid completed backup identity")
+    if not data["snapshot_inode"] or not data["db_inode"]:
+        raise ValueError("Invalid completed backup identity")
+    return data
+
+
+def selected_backup_status(now: int) -> tuple[str, str]:
+    """Read an explicitly committed, root-owned selection and verified completion.
+
+    Only the immutable snapshot selector crosses this boundary; receipt timestamps
+    describe real completion, not current verification or file modification time.
+    The eventual writer must independently verify and seal before publishing.
+    """
+    if type(now) is not int or now < 0:
+        return "unknown", "unknown"
+    try:
+        root = COMPLETED_BACKUP_ROOT
+        if root.resolve() != root:
+            raise ValueError("Unsafe backup root")
+        _completed_entry(root, True)
+        selection = root / "selected.json"
+        selected = _read_selection_receipt(selection)
+        data = _selection_receipt(selected[0], now)
+        snapshot = root / data["snapshot"]
+        if snapshot.resolve() != snapshot:
+            raise ValueError("Unsafe selected snapshot")
+        proof = snapshot / "completion.json"
+        completed = _read_selection_receipt(proof)
+        if completed[0] != selected[0]:
+            raise ValueError("Backup selection and completion differ")
+        db = snapshot / "cafelauncher.sqlite3"
+        def identity_matches():
+            return (_completed_entry(snapshot, True)[:2] == (data["snapshot_dev"], data["snapshot_inode"])
+                    and _completed_entry(db, False)[:2] == (data["db_dev"], data["db_inode"]))
+        if not identity_matches():
+            raise ValueError("Selected backup identity differs")
+        result = completed_backup_status(snapshot)
+        if (not identity_matches() or _read_selection_receipt(selection) != selected
+                or _read_selection_receipt(proof) != completed):
+            raise ValueError("Selected backup changed during verification")
+        age = "stale" if now - data["completed_at"] > _SELECTION_AGE_SECONDS else "current"
+        return result, age
+    except (OSError, ValueError, TypeError, RuntimeError, OverflowError):
+        return "unknown", "unknown"
+
+
+def collect_selected_mirror(now: int) -> dict:
+    if type(now) is not int or now < 0:
+        raise ValueError("invalid observation time")
+    mirror = local_mirror_status()
+    backup, age = selected_backup_status(now)
+    return {"version": 2, "observed_at": now, "mirror": mirror, "backup": backup,
+            "backup_age": age}
+
+
 def backup_status(backup_dir: Path | None) -> str:
     """Independently check the operator-selected completed backup, never restore it.
 
@@ -480,10 +578,17 @@ def collect(backend_db: Path, backup_dir: Path | None, now: int) -> dict:
 
 
 def validate_projection(value: object, now: int, max_age: int = 120) -> dict:
-    if not isinstance(value, dict) or set(value) != {"version", "observed_at", "mirror", "backup"}:
+    if not isinstance(value, dict) or type(value.get("version")) is not int:
         raise ValueError("invalid health projection")
-    if type(value["version"]) is not int or value["version"] != VERSION:
+    keys = {"version", "observed_at", "mirror", "backup"}
+    if value["version"] == 2:
+        keys.add("backup_age")
+    elif value["version"] != VERSION:
         raise ValueError("invalid health version")
+    if set(value) != keys:
+        raise ValueError("invalid health projection")
+    if value["version"] == 2 and (not isinstance(value["backup_age"], str) or value["backup_age"] not in BACKUP_AGE):
+        raise ValueError("invalid backup age status")
     stamp = value["observed_at"]
     if type(now) is not int or type(stamp) is not int or not 0 <= stamp <= now or now - stamp > max_age:
         raise ValueError("stale health observation")
@@ -590,7 +695,9 @@ class HealthMonitor:
             ("mirror", False): ("GitHub fallback behind", "At last check, the backend recorded a persistent mirror generation gap."),
             ("mirror", True): ("GitHub fallback caught up", "At last check, the recorded mirror generation matched the backend."),
             ("backup", False): ("Backup verification failed", "At last check, the selected backup did not pass integrity verification."),
-            ("backup", True): ("Backup verification recovered", "At last check, the selected backup passed integrity verification.")
+            ("backup", True): ("Backup verification recovered", "At last check, the selected backup passed integrity verification."),
+            ("backup_age", False): ("Backup is overdue", "At last check, the selected completed backup was more than 24 hours old."),
+            ("backup_age", True): ("Backup is current again", "At last check, the selected completed backup was no more than 24 hours old.")
         }
         title, body = messages[(name, recovery)]
         # A newer confirmed incident transition supersedes an unqueued
@@ -601,6 +708,33 @@ class HealthMonitor:
             raise RuntimeError("health notification queue capacity exceeded")
         c.execute("INSERT INTO health_pending VALUES (?,?,?,?,?)",
                   ("health:" + name + ":" + uuid.uuid4().hex, name, title, body, stamp))
+
+    def _observe_backup_age(self, c, p, stamp):
+        # A new consumer first establishes genuine current evidence. Initial
+        # stale/Unknown evidence does not invent a historical incident.
+        row = c.execute("SELECT last_stamp,since,active FROM health_state WHERE name='backup_age'").fetchone()
+        if p["version"] == 1 and row is None:
+            return  # Ordinary/static v1 adds no age state or notification.
+        last, armed, active = row if row else (-1, None, 0)
+        if stamp <= last:
+            return
+        status = p.get("backup_age", "unknown")
+        if status == "current":
+            armed = stamp
+            if active:
+                self._queue(c, "backup_age", True, stamp)
+                active = 0
+        elif status == "stale":
+            if armed is not None and not active:
+                self._queue(c, "backup_age", False, stamp)
+                active = 1
+        else:
+            # Unknown or rollback to v1 cannot confirm recovery or stale age.
+            # Keep the previously established baseline/active incident, but
+            # discard undelivered age transitions that may be stale.
+            c.execute("DELETE FROM health_pending WHERE name='backup_age'")
+        c.execute("INSERT OR REPLACE INTO health_state VALUES (?,?,?,?)",
+                  ("backup_age", stamp, armed, active))
 
     def observe(self, projection: dict, now: int, enqueue) -> int:
         p = validate_projection(projection, now, self.max_gap)
@@ -631,14 +765,15 @@ class HealthMonitor:
                     since = None  # Unknown cannot be a recovery or continuous lag.
                     c.execute("DELETE FROM health_pending WHERE name=?", (name,))
                 c.execute("INSERT OR REPLACE INTO health_state VALUES (?,?,?,?)", (name, stamp, since, active))
+            self._observe_backup_age(c, p, stamp)
 
         # Delivery is outside the observation transaction; the stable event key
         # makes retry after crash/uncertain enqueue safe at the destination.
-        return self._drain(enqueue, now)
+        return self._drain(enqueue, now, allow_age=p.get("backup_age") in ("current", "stale"))
 
-    def _drain(self, enqueue, now: int) -> int:
+    def _drain(self, enqueue, now: int, allow_age=False) -> int:
         with closing(sqlite3.connect(self.state_path)) as c:
-            pending = c.execute("SELECT event_key,title,body FROM health_pending WHERE stamp>? AND stamp<=? ORDER BY rowid LIMIT 32", (now-PENDING_TTL, now)).fetchall()
+            pending = c.execute("SELECT event_key,title,body FROM health_pending WHERE stamp>? AND stamp<=? AND (name!='backup_age' OR ?) ORDER BY rowid LIMIT 32", (now-PENDING_TTL, now, int(allow_age))).fetchall()
         sent = 0
         for key, title, body in pending:
             enqueue(key, kind="health", title=title, body=body, url="/?view=activity")
@@ -675,7 +810,9 @@ def main(argv=None) -> int:
     mirror_source = project.add_mutually_exclusive_group(required=True)
     mirror_source.add_argument("--backend-db", type=Path)
     mirror_source.add_argument("--mirror-local-rpc", action="store_true")
-    project.add_argument("--backup-dir", type=Path)
+    backup_source = project.add_mutually_exclusive_group()
+    backup_source.add_argument("--backup-dir", type=Path)
+    backup_source.add_argument("--backup-selection", action="store_true")
     project.add_argument("--projection", required=True, type=Path)
     consume = commands.add_parser("consume")
     consume.add_argument("--projection", required=True, type=Path)
@@ -686,7 +823,11 @@ def main(argv=None) -> int:
     try:
         now = int(time.time())
         if args.command == "project":
-            if args.mirror_local_rpc:
+            if args.backup_selection:
+                if not args.mirror_local_rpc:
+                    raise ValueError("Selected backup requires local mirror RPC")
+                p = collect_selected_mirror(now)
+            elif args.mirror_local_rpc:
                 p = collect_local_mirror(now, args.backup_dir)
             else:
                 p = collect(args.backend_db, args.backup_dir, now)

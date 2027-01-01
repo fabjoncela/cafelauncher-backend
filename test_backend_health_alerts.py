@@ -436,6 +436,81 @@ class CompletedBackupRpcTests(unittest.TestCase):
         with patch.object(health, "_MAX_COMPLETED_WITNESSES", 1):
             self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
 
+    def selected_receipt(self, completed=1767225600):
+        name = "auto-20260101T000000Z-" + "a" * 32
+        # Rename the disposable snapshot only; its stable inode is retained.
+        target = self.archive / name
+        if self.snapshot != target:
+            self.snapshot.rename(target)
+            self.snapshot = target
+            self.db = target / "cafelauncher.sqlite3"
+            self.asset = target / "tools/tool/1.2/asset.bin"
+        ds, bs = target.stat(), self.db.stat()
+        data = {"version": 1, "snapshot": name, "completed_at": completed,
+                "snapshot_dev": ds.st_dev, "snapshot_inode": ds.st_ino,
+                "db_dev": bs.st_dev, "db_inode": bs.st_ino}
+        import json
+        raw = (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+        for path in (self.archive / "selected.json", target / "completion.json"):
+            path.write_bytes(raw)
+            path.chmod(0o640)
+        return data
+
+    def test_selected_receipt_age_boundary_and_integrity_are_independent(self):
+        data = self.selected_receipt()
+        stamp = data["completed_at"]
+        self.assertEqual(health.selected_backup_status(stamp + 86400), ("verified", "current"))
+        self.assertEqual(health.selected_backup_status(stamp + 86401), ("verified", "stale"))
+        original = self.asset.read_bytes()
+        self.asset.write_bytes(b"x" * len(original))
+        self.assertEqual(health.selected_backup_status(stamp + 1), ("failed", "current"))
+        self.asset.write_bytes(original)
+        self.assertEqual(health.selected_backup_status(stamp + 1), ("verified", "current"))
+
+    def test_selection_refuses_future_mismatch_symlink_or_replacement(self):
+        data = self.selected_receipt()
+        stamp = data["completed_at"]
+        self.assertEqual(health.selected_backup_status(stamp - 1), ("unknown", "unknown"))
+        selected = self.archive / "selected.json"
+        initial = selected.read_bytes()
+        selected.write_bytes(initial + b" ")
+        self.assertEqual(health.selected_backup_status(stamp), ("unknown", "unknown"))
+        selected.write_bytes(initial)
+        other = self.archive / "other.json"
+        selected.rename(other)
+        selected.symlink_to(other)
+        self.assertEqual(health.selected_backup_status(stamp), ("unknown", "unknown"))
+        selected.unlink()
+        other.rename(selected)
+        original = health.completed_backup_status
+        def replaced(path):
+            result = original(path)
+            # A same-byte pointer replacement is an uncertain multi-step observation.
+            other.write_bytes(initial)
+            other.chmod(0o640)
+            os.replace(other, selected)
+            return result
+        with patch.object(health, "completed_backup_status", side_effect=replaced):
+            self.assertEqual(health.selected_backup_status(stamp), ("unknown", "unknown"))
+
+    def test_selected_cli_v2_only_and_reader_accepts_v1(self):
+        data = self.selected_receipt()
+        stamp = data["completed_at"]
+        projection = self.root / "projection.json"
+        with (patch.object(health, "local_mirror_status", return_value="current"),
+              patch.object(health.time, "time", return_value=stamp + 1)):
+            self.assertEqual(health.main(["project", "--mirror-local-rpc", "--backup-selection",
+                                          "--projection", str(projection)]), 0)
+        p = health.read_projection(projection, os.geteuid(), stamp + 1)
+        self.assertEqual(p, {"version": 2, "observed_at": stamp + 1, "mirror": "current",
+                             "backup": "verified", "backup_age": "current"})
+        v1 = {"version": 1, "observed_at": stamp, "mirror": "current", "backup": "unknown"}
+        self.assertEqual(health.validate_projection(v1, stamp), v1)
+        with self.assertRaises(ValueError):
+            health.validate_projection({**v1, "backup_age": "current"}, stamp)
+        with self.assertRaises(ValueError):
+            health.validate_projection({**v1, "version": 2}, stamp)
+
     def test_cli_combined_projection_uses_only_existing_static_copy(self):
         projection = self.root / "projection.json"
         with (patch.object(health, "local_mirror_status", return_value="lag"),
@@ -562,6 +637,90 @@ class HealthAlertTests(unittest.TestCase):
         (self.backup/"tools/tool/1.2/asset.bin").write_bytes(b"corrupt")
         self.assertEqual(subprocess.run(cmd,capture_output=True,timeout=15).returncode,0)
         self.assertEqual(read_projection(path,os.geteuid(),int(time.time()))["backup"],"failed")
+
+    def test_backup_age_baseline_stale_recovery_and_v1_isolation(self):
+        def sample(stamp, age=None, integrity="verified"):
+            p = {"version": 1 if age is None else 2, "observed_at": stamp,
+                 "mirror": "current", "backup": integrity}
+            if age is not None:
+                p["backup_age"] = age
+            return self.monitor.observe(p, stamp, self.enqueue)
+        self.assertEqual(sample(0), 0)
+        with closing(sqlite3.connect(self.state)) as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM health_state WHERE name='backup_age'").fetchone(), (0,))
+        self.assertEqual(sample(10, "stale"), 0)  # initial old receipt, no historical alert
+        self.assertEqual(sample(20, "unknown"), 0)
+        self.assertEqual(sample(30, "current"), 0)  # first genuine good baseline
+        self.assertEqual(sample(40, "stale"), 1)
+        self.monitor = HealthMonitor(self.state, lag_seconds=100, max_gap=60)
+        self.assertEqual(sample(50, "stale"), 0)  # persisted dedup
+        self.assertEqual(sample(60, None), 0)     # v1 fallback is not age recovery
+        self.assertEqual(sample(70, "unknown"), 0)
+        self.assertEqual(sample(80, "current", "failed"), 2)  # independent integrity failure
+        self.assertEqual(sample(90, "current"), 1)
+        self.assertEqual([e[1]["title"] for e in self.events],
+                         ["Backup is overdue","Backup verification failed","Backup is current again",
+                          "Backup verification recovered"])
+        self.assertTrue(self.events[0][0].startswith("health:backup_age:"))
+        self.assertTrue(self.events[2][0].startswith("health:backup_age:"))
+        self.assertTrue(all(e[1]["kind"]=="health" and e[1]["url"]=="/?view=activity" for e in self.events))
+
+    def test_age_pending_unknown_or_expiry_does_not_replay(self):
+        def sample(stamp, age, enqueue):
+            return self.monitor.observe({"version":2,"observed_at":stamp,"mirror":"current",
+                                         "backup":"verified","backup_age":age},stamp,enqueue)
+        def fail(*_args, **_kwargs):
+            raise RuntimeError("fixture uncertain")
+        self.assertEqual(sample(0,"current",self.enqueue),0)
+        with self.assertRaises(RuntimeError):sample(10,"stale",fail)
+        self.assertEqual(sample(20,"unknown",self.enqueue),0)
+        self.assertEqual(sample(30,"stale",self.enqueue),0)
+        self.assertEqual(sample(40,"current",self.enqueue),1)
+        with self.assertRaises(RuntimeError):sample(50,"stale",fail)
+        self.assertEqual(sample(50+PENDING_TTL,"stale",self.enqueue),0)
+        self.assertEqual([e[1]["title"] for e in self.events],["Backup is current again"])
+
+    def test_v1_rollback_does_not_drain_new_age_pending(self):
+        def fail(*_args, **_kwargs):
+            raise RuntimeError("fixture uncertain")
+        def v2(stamp, age):
+            return {"version":2,"observed_at":stamp,"mirror":"current",
+                    "backup":"verified","backup_age":age}
+        self.assertEqual(self.monitor.observe(v2(0,"current"),0,self.enqueue),0)
+        with self.assertRaises(RuntimeError):
+            self.monitor.observe(v2(10,"stale"),10,fail)
+        # Same-timestamp V1 cannot drain the retained age event; a newer V1
+        # observation clears it. Existing consumer implementation is retained.
+        v1={"version":1,"observed_at":10,"mirror":"current","backup":"verified"}
+        self.assertEqual(self.monitor.observe(v1,10,self.enqueue),0)
+        self.assertEqual(self.monitor.observe({**v1,"observed_at":20},20,self.enqueue),0)
+        self.assertEqual(self.monitor.observe(v2(30,"stale"),30,self.enqueue),0)
+        self.assertEqual(self.events,[])
+
+    def test_real_age_consumer_respects_health_subscription_and_dedup(self):
+        path = self.root / "age-projection.json"
+        state = self.root / "age-state.sqlite"
+        notifications = self.root / "age-outbox.sqlite"
+        core = _load_notification_store()(notifications)
+        key = base64.urlsafe_b64encode(b"\x04" + bytes(64)).decode().rstrip("=")
+        auth = base64.urlsafe_b64encode(bytes(16)).decode().rstrip("=")
+        core.subscribe("https://fcm.googleapis.com/fcm/send/age-fixture",key,auth,health=True)
+        core.subscribe("https://fcm.googleapis.com/fcm/send/age-other",key,auth,health=False)
+        cmd = [sys.executable,"-I","-B",str(Path(__file__).with_name("backend_health_alerts.py")),
+               "consume","--projection",str(path),"--publisher-uid",str(os.geteuid()),
+               "--state-db",str(state),"--notification-db",str(notifications)]
+        now = int(time.time())
+        for stamp, age in ((now-1,"current"),(now,"stale"),(now,"stale")):
+            write_projection(path,{"version":2,"observed_at":stamp,"mirror":"current",
+                                   "backup":"verified","backup_age":age},now)
+            result=subprocess.run(cmd,capture_output=True,text=True,timeout=15)
+            self.assertEqual(result.returncode,0,result.stdout)
+        with closing(sqlite3.connect(notifications)) as c:
+            rows=c.execute("SELECT event_key,kind FROM events").fetchall()
+            self.assertEqual(len(rows),1)
+            self.assertTrue(rows[0][0].startswith("health:backup_age:"))
+            self.assertEqual(rows[0][1],"health")
+            self.assertEqual(c.execute("SELECT state FROM deliveries").fetchall(),[("pending",)])
 
     def test_real_consumer_entrypoint_enqueues_health_only(self):
         path = self.root / "status.json"
