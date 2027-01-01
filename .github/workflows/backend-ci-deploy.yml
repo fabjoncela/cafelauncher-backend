@@ -47,7 +47,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Run backend tests
-        run: python -m unittest -v test_backend test_error_reports test_backend_health_alerts test_mirror_checker_concurrent_review
+        run: python -m unittest -v test_backend test_error_reports test_backend_health_alerts test_mirror_checker_concurrent_review test_published_backup
       - name: Run private editor authorization and stale-save tests
         run: python -m unittest -v test_editor.PrivateEditorTests
       - name: Verify disposable Linux private-admin socket peer authority

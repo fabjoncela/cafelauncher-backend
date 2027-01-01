@@ -1561,6 +1561,65 @@ class ApiTests(unittest.TestCase):
         )
         self.assertEqual(status, 400)
 
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW") and hasattr(os, "geteuid") and getattr(os, "geteuid", lambda: 0)() > 0,
+                         "nonroot Linux published backup fixture required")
+    def test_published_backup_is_consistent_during_real_api_writes(self) -> None:
+        token = os.environ["CAFELAUNCHER_PUBLISH_TOKEN"]
+        sync = os.environ["CAFELAUNCHER_SYNC_TOKEN"]
+        old, later, staged = "2026.11.07.1", "2026.11.07.2", "2026.11.07.3"
+        launcher = launcher_asset(b"immutable fixture")
+        module = b"fixture graphics module"
+        def upload(version, kind, data):
+            self.assertEqual(self.request(f"/v1/admin/releases/{version}/{kind}", method="PUT",
+                body=data, token=token, content_type="application/octet-stream")[0], 201)
+        def publish_version(version):
+            upload(version, "launcher", launcher)
+            upload(version, "graphics-module", module)
+            self.assertEqual(self.request(f"/v1/admin/releases/{version}/manifest",
+                         method="PUT", body=b"{}", token=token)[0], 201)
+        self.assertEqual(self.put_bundle(0, token=sync, cfg='sensitivity "1.2"\n')[0], 200)
+        publish_version(old)
+        upload(staged, "launcher", launcher)
+        reviewed = inspect_staged_releases.inspect_staged_releases(staged)
+        self.assertEqual(len(reviewed), 1)
+        live = Path(self.temp.name) / "cafelauncher.sqlite3"
+        with closing(sqlite3.connect(live)) as c:
+            baseline = c.execute("SELECT * FROM profile_revisions ORDER BY profile_name, revision").fetchall()
+        inventory = backup._published_inventory
+        def concurrent_after_database_copy(db):
+            rows = inventory(db)
+            errors = []
+            def writer():
+                try:
+                    self.assertEqual(self.put_bundle(1, token=sync, cfg='sensitivity "1.8"\n')[0], 200)
+                    publish_version(later)
+                    self.assertEqual(inspect_staged_releases.remove_staged_release(staged, reviewed[0]["files"]), 1)
+                except BaseException as e:
+                    errors.append(e)
+            worker = threading.Thread(target=writer)
+            worker.start()
+            worker.join(10)
+            self.assertFalse(worker.is_alive())
+            if errors:
+                raise errors[0]
+            return rows
+        with tempfile.TemporaryDirectory() as temp:
+            candidate = Path(temp) / "candidate"
+            with patch.object(backup, "_published_inventory", side_effect=concurrent_after_database_copy):
+                backup.create_backup(candidate, published_only=True)
+            with closing(sqlite3.connect(candidate / live.name)) as c:
+                self.assertEqual(c.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                self.assertEqual(c.execute("SELECT * FROM profile_revisions ORDER BY profile_name, revision").fetchall(), baseline)
+                self.assertEqual(c.execute("SELECT version FROM releases").fetchall(), [(old,)])
+            files = {str(p.relative_to(candidate)) for p in candidate.rglob("*") if p.is_file()}
+            self.assertEqual(files, {live.name, f"releases/{old}/launcher.bin", f"releases/{old}/graphics-module.ps1"})
+            self.assertEqual((candidate / "releases" / old / "launcher.bin").read_bytes(), launcher)
+        self.assertEqual(self.request("/v1/releases/latest")[0], 200)
+        self.assertEqual(json.loads(self.request("/v1/releases/latest")[2])["version"], later)
+        with closing(sqlite3.connect(live)) as c:
+            self.assertEqual(c.execute("SELECT MAX(revision) FROM profile_revisions WHERE profile_name='FabMode'").fetchone(), (2,))
+        self.assertFalse((Path(self.temp.name) / "releases" / staged).exists())
+
     def test_release_publish_manifest_hashes_and_download(self) -> None:
         token = os.environ["CAFELAUNCHER_PUBLISH_TOKEN"]
         launcher = launcher_asset(b"launcher prototype")
