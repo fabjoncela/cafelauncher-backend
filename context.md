@@ -43,6 +43,15 @@ strict projection owner/ACL checks, private state paths, NoNewPrivileges and
 UMask remain in force; other units keep their original sandbox. This template
 is source review, not installation or notification evidence.
 
+## Optional combined mirror and completed-backup verification (source review)
+The existing same-UID local mirror RPC collector remains mirror-only unless an
+operator explicitly selects a genuine completed static snapshot in the separately
+provisioned [private backup root](home-remote/NOTIFICATIONS-DEPLOYMENT.md#completed-backup-verification-with-local-mirror-rpc-source-review).
+The verifier reads only that root-owned copy and its recorded release/tool hashes;
+it never creates/restores a backup or reads the live backend database. Unsafe,
+unselected, timed-out or changing evidence remains Unknown while fresh mirror
+status continues. The existing Home projection and incident consumer are shared.
+
 ## Optional mirror Sentry incident observer (source review only)
 
 The [private optional Sentry observer](home-remote/NOTIFICATIONS-DEPLOYMENT.md#optional-sentry-incident-logging-source-review-explicitly-disabled)

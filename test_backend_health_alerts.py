@@ -279,10 +279,171 @@ class MirrorLocalRpcTests(unittest.TestCase):
             self.assertEqual(health.main(["project", "--mirror-local-rpc", "--projection", str(projection)]), 0)
         p = health.read_projection(projection, os.geteuid(), int(time.time()))
         self.assertEqual((p["mirror"], p["backup"]), ("unknown", "unknown"))
-        self.assertEqual(health.main(["project", "--mirror-local-rpc", "--backup-dir",
-                                      str(self.root), "--projection", str(projection)]), 1)
+        # An unsafe/unselected backup path must not suppress fresh mirror evidence.
+        with (patch.object(health, "local_mirror_status", return_value="current"),
+              patch.object(health, "_db", side_effect=AssertionError("collector live DB access"))):
+            self.assertEqual(health.main(["project", "--mirror-local-rpc", "--backup-dir",
+                                          str(self.root), "--projection", str(projection)]), 0)
+        p = health.read_projection(projection, os.geteuid(), int(time.time()))
+        self.assertEqual((p["mirror"], p["backup"]), ("current", "unknown"))
 
 
+
+
+@unittest.skipUnless(hasattr(socket, "SO_PEERCRED") and hasattr(os, "geteuid")
+                     and getattr(os, "geteuid", lambda: 0)() > 0,
+                     "nonroot Linux completed-snapshot fixture required")
+class CompletedBackupRpcTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="cafe-completed-backup-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.archive = self.root / "archive"
+        self.snapshot = self.archive / "completed"
+        self.snapshot.mkdir(parents=True)
+        self.db = self.snapshot / "cafelauncher.sqlite3"
+        self.live = self.root / "live.sqlite3"
+        asset = b"disposable backup bytes"
+        sha = hashlib.sha256(asset).hexdigest()
+        with closing(sqlite3.connect(self.live)) as c, c:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("CREATE TABLE releases(version TEXT, launcher_size INT, launcher_sha256 TEXT,module_size INT,module_sha256 TEXT)")
+            c.execute("CREATE TABLE tool_assets(tool_name TEXT,version TEXT,size INT,sha256 TEXT)")
+            c.execute("INSERT INTO releases VALUES(?,?,?,?,?)",("1.2",len(asset),sha,len(asset),sha))
+            c.execute("INSERT INTO tool_assets VALUES(?,?,?,?)",("tool","1.2",len(asset),sha))
+        with closing(sqlite3.connect(self.live)) as source, closing(sqlite3.connect(self.db)) as target:
+            source.backup(target)
+        for rel in ("releases/1.2/launcher.bin", "releases/1.2/graphics-module.ps1",
+                    "tools/tool/1.2/asset.bin"):
+            path = self.snapshot / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(asset)
+        self.asset = self.snapshot / "tools/tool/1.2/asset.bin"
+        for path in [self.archive, *self.archive.rglob("*")]:
+            path.chmod(0o750 if path.is_dir() else 0o640)
+        # Only disposable fixtures substitute their own owner for production root.
+        root_patch = patch.object(health, "COMPLETED_BACKUP_ROOT", self.archive)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+        owner_patch = patch.object(health, "_COMPLETED_BACKUP_OWNER", os.geteuid())
+        owner_patch.start()
+        self.addCleanup(owner_patch.stop)
+
+    def test_known_completed_snapshot_and_no_live_db_access(self):
+        before = {str(p): p.read_bytes() for p in self.archive.rglob("*") if p.is_file()}
+        live_before = self.live.read_bytes()
+        connect = sqlite3.connect
+        def exact(uri_text, *args, **kwargs):
+            self.assertEqual(uri_text, self.db.as_uri() + "?mode=ro&immutable=1")
+            self.assertTrue(kwargs["uri"])
+            return connect(uri_text, *args, **kwargs)
+        with (patch.object(health, "_db", side_effect=AssertionError("collector live DB access")),
+              patch.object(health.sqlite3, "connect", side_effect=exact),
+              patch.object(health, "local_mirror_status", return_value="current")):
+            self.assertEqual(health.collect_local_mirror(5, self.snapshot),
+                             {"version": 1, "observed_at": 5, "mirror": "current", "backup": "verified"})
+            self.assertEqual(health.collect_local_mirror(6)["backup"], "unknown")
+        self.assertEqual(before, {str(p): p.read_bytes() for p in self.archive.rglob("*") if p.is_file()})
+        self.assertEqual(self.live.read_bytes(), live_before)
+
+    def test_closed_failures_and_recovery_preserve_mirror(self):
+        original = self.asset.read_bytes()
+        with patch.object(health, "local_mirror_status", return_value="lag"):
+            self.asset.write_bytes(b"x" * len(original))
+            self.assertEqual(health.collect_local_mirror(5, self.snapshot)["backup"], "failed")
+            self.asset.write_bytes(original)
+            self.assertEqual(health.collect_local_mirror(6, self.snapshot),
+                             {"version": 1, "observed_at": 6, "mirror": "lag", "backup": "verified"})
+            self.asset.unlink()
+            self.assertEqual(health.collect_local_mirror(7, self.snapshot)["backup"], "failed")
+            self.db.unlink()
+            self.assertEqual(health.collect_local_mirror(8, self.snapshot)["backup"], "failed")
+
+    def test_unsafe_paths_owner_mode_sidecars_and_budget_unknown(self):
+        with patch.object(health.sqlite3, "connect", side_effect=AssertionError("unsafe DB opened")):
+            self.assertEqual(health.completed_backup_status(self.root), "unknown")
+            self.assertEqual(health.completed_backup_status(self.archive / "missing"), "unknown")
+            self.assertEqual(health.completed_backup_status(Path("completed")), "unknown")
+            with patch.object(health, "_COMPLETED_BACKUP_OWNER", 0):
+                self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+            self.db.chmod(0o660)
+            self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+            self.db.chmod(0o640)
+            for suffix in ("-wal", "-shm", "-journal"):
+                sidecar = self.db.with_name(self.db.name + suffix)
+                sidecar.touch()
+                self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+                sidecar.unlink()
+            helper = self.snapshot / "hardlink"
+            os.link(self.db, helper)
+            self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+            helper.unlink()
+            self.db.rename(helper)
+            self.db.symlink_to(self.live)
+            self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+            self.db.unlink()
+            helper.rename(self.db)
+        with patch.object(health, "_BACKUP_BUDGET_SECONDS", 0):
+            self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+
+    def test_unsafe_asset_or_replaced_evidence_unknown(self):
+        link = self.snapshot / "asset-hardlink"
+        os.link(self.asset, link)
+        self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+        link.unlink()
+        self.asset.rename(link)
+        self.asset.symlink_to(link)
+        self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+        self.asset.unlink()
+        link.rename(self.asset)
+        original = health._verify_backup
+        def changing(*args):
+            result = original(*args)
+            self.db.touch()
+            return result
+        with patch.object(health, "_verify_backup", side_effect=changing):
+            self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+
+    def test_earlier_nested_asset_changes_during_later_scan_are_unknown(self):
+        first = self.snapshot / "releases/1.2/launcher.bin"
+        original_bytes = first.read_bytes()
+        original = health._asset_matches
+        def changing(root, components, *args):
+            result = original(root, components, *args)
+            if components[-1] == "asset.bin":
+                first.write_bytes(b"x" * len(original_bytes))
+            return result
+        with patch.object(health, "_asset_matches", side_effect=changing):
+            self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+        first.write_bytes(original_bytes)
+        self.assertEqual(health.completed_backup_status(self.snapshot), "verified")
+
+    def test_missing_observed_asset_returning_during_scan_is_unknown(self):
+        data = self.asset.read_bytes()
+        self.asset.unlink()
+        original = health._asset_matches
+        def changing(root, components, *args):
+            result = original(root, components, *args)
+            if components[-1] == "asset.bin":
+                self.asset.write_bytes(data)
+                self.asset.chmod(0o640)
+            return result
+        with patch.object(health, "_asset_matches", side_effect=changing):
+            self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+        self.assertEqual(health.completed_backup_status(self.snapshot), "verified")
+
+    def test_completed_witness_bound_is_unknown(self):
+        with patch.object(health, "_MAX_COMPLETED_WITNESSES", 1):
+            self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
+
+    def test_cli_combined_projection_uses_only_existing_static_copy(self):
+        projection = self.root / "projection.json"
+        with (patch.object(health, "local_mirror_status", return_value="lag"),
+              patch.object(health, "_db", side_effect=AssertionError("collector live DB access"))):
+            self.assertEqual(health.main(["project", "--mirror-local-rpc", "--backup-dir",
+                                         str(self.snapshot), "--projection", str(projection)]), 0)
+        result = health.read_projection(projection, os.geteuid(), int(time.time()))
+        self.assertEqual((result["mirror"], result["backup"]), ("lag", "verified"))
 
 
 class HealthAlertTests(unittest.TestCase):
