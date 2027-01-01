@@ -43,6 +43,19 @@ strict projection owner/ACL checks, private state paths, NoNewPrivileges and
 UMask remain in force; other units keep their original sandbox. This template
 is source review, not installation or notification evidence.
 
+## Optional daily verified backend backup (source review)
+The existing manual backup remains unchanged. The optional published-only
+producer copies the complete SQLite snapshot and only immutable assets named
+by its copied database, excluding unpublished staging. A separate review
+writer seals an independent root-owned copy, verifies it and atomically switches
+a closed completion receipt; retention planning never deletes files yet.
+The opt-in v2 health projection reports backup integrity and genuine completion
+age separately, with an independent stale/recovery phone incident. Existing
+v1 static backup and mirror monitoring remain valid; rollback retains the new
+backward-compatible consumer. See [producer review](deploy/DAILY-BACKUP-PRODUCER-REVIEW.md)
+and [receipt/consumer contract](home-remote/NOTIFICATIONS-DEPLOYMENT.md#optional-automated-backup-selection-receipt-source-review).
+No scheduler, real retention deletion or activation is enabled by this source.
+
 ## Optional combined mirror and completed-backup verification (source review)
 The existing same-UID local mirror RPC collector remains mirror-only unless an
 operator explicitly selects a genuine completed static snapshot in the separately

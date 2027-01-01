@@ -83,6 +83,98 @@ class RootDisposableTests(unittest.TestCase):
             self.assertEqual((a.stat().st_uid,a.stat().st_gid,stat.S_IMODE(a.stat().st_mode)),(0,gid,0o640))
             self.assertEqual((source/'tools'/'logihub'/'v1'/'asset.bin').stat().st_uid,uid)
 
+    def test_real_nonroot_producer_seal_and_exact_selected_reader(self):
+        import hashlib
+        import shutil
+        import sqlite3
+        import sys
+        from contextlib import closing
+        from unittest.mock import patch
+        import backup
+        with tempfile.TemporaryDirectory(prefix="cafe-daily-cross-") as scratch:
+            base = Path(scratch).resolve()
+            uid = gid = 65534  # disposable synthetic account; no real service or production path
+            os.chown(base, 0, gid)
+            base.chmod(0o710)
+            source_code = base / "code"
+            source_code.mkdir(mode=0o750)
+            os.chown(source_code,0,gid)
+            source_code.chmod(0o750)
+            for name in ("backup.py","backend_health_alerts.py","server.py","validation.py","error_reports.py"):
+                path = source_code / name
+                shutil.copyfile(Path(__file__).resolve().parent / name, path)
+                os.chown(path,0,gid)
+                path.chmod(0o640)
+            live = base / "fixture-live"
+            live.mkdir(mode=0o700)
+            db = live / producer.DB
+            asset = b"real disposable immutable fixture"
+            digest = hashlib.sha256(asset).hexdigest()
+            with closing(sqlite3.connect(db)) as c,c:
+                c.execute("PRAGMA journal_mode=WAL")
+                c.execute("CREATE TABLE releases(version TEXT,launcher_size INT,launcher_sha256 TEXT,module_size INT,module_sha256 TEXT)")
+                c.execute("CREATE TABLE tool_assets(tool_name TEXT,version TEXT,size INT,sha256 TEXT)")
+                c.execute("CREATE TABLE profile_revisions(cfg_text TEXT)")
+                c.execute("INSERT INTO profile_revisions VALUES('fixture cfg')")
+                c.execute("INSERT INTO releases VALUES(?,?,?,?,?)",("2026.11.07.1",len(asset),digest,len(asset),digest))
+                c.execute("INSERT INTO tool_assets VALUES(?,?,?,?)",("logihub","v1.2.3",len(asset),digest))
+            for rel in ("releases/2026.11.07.1/launcher.bin","releases/2026.11.07.1/graphics-module.ps1",
+                        "tools/logihub/v1.2.3/asset.bin"):
+                p=live/rel;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(asset)
+            for p in [live,*live.rglob("*")]:
+                os.chown(p,uid,gid);p.chmod(0o700 if p.is_dir() else 0o600)
+            stage = base / "input"
+            stage.mkdir(mode=0o700)
+            os.chown(stage,uid,gid)
+            stage.chmod(0o700)
+            archive = base / "archive"
+            archive.mkdir(mode=0o750)
+            os.chown(archive,0,gid)
+            archive.chmod(0o750)
+            seal = archive / ".seal"
+            seal.mkdir(mode=0o700)
+            start = int(time.time())
+            end = time.monotonic()+60
+            backup_code = ('import sys;sys.path.insert(0,sys.argv[1]);import backup;'
+                           'sys.argv=["backup.py","--published-only",sys.argv[2]];sys.exit(backup.main())')
+            with patch.object(producer,"DATA",live):
+                producer.run_child([sys.executable,"-I","-B","-c",backup_code,str(source_code),str(stage)],
+                                   uid,gid,end,source_code)
+            fd=os.open(stage,producer.DIRFLAGS)
+            try:
+                producer.seal(fd,seal,uid,gid,end,backup._published_inventory)
+            finally:
+                os.close(fd)
+            name="auto-"+datetime.fromtimestamp(start,timezone.utc).strftime("%Y%m%dT%H%M%SZ")+"-"+"a"*32
+            final=archive/name
+            os.chown(seal,0,gid);seal.chmod(0o750);seal.rename(final)
+            check_code=('import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);'
+                        'import backend_health_alerts as h;h.COMPLETED_BACKUP_ROOT=Path(sys.argv[2]);'
+                        'sys.exit(0 if h.completed_backup_status(Path(sys.argv[3]))=="verified" else 71)')
+            with patch.object(producer,"DATA",live):
+                producer.run_child([sys.executable,"-I","-B","-c",check_code,str(source_code),str(archive),str(final)],
+                                   uid,gid,end,source_code)
+            now=int(time.time());d,b=final.stat(),(final/producer.DB).stat()
+            raw=producer.canonical_receipt(dict(version=1,snapshot=name,completed_at=now,
+                snapshot_dev=d.st_dev,snapshot_inode=d.st_ino,db_dev=b.st_dev,db_inode=b.st_ino),now)
+            child=os.open(final,producer.DIRFLAGS);root_fd=os.open(archive,producer.DIRFLAGS)
+            try:
+                producer.write_new(child,"completion.json",raw,gid)
+                producer.switch_selection(root_fd,None,raw,gid,now)
+                self.assertEqual(producer.read_selection(root_fd,gid,now),raw)
+            finally:
+                os.close(child);os.close(root_fd)
+            self.assertEqual((archive/"selected.json").read_bytes(),(final/"completion.json").read_bytes())
+            for p in (archive/"selected.json",final/"completion.json"):
+                st=p.stat()
+                self.assertEqual((st.st_uid,st.st_gid,stat.S_IMODE(st.st_mode),st.st_nlink),(0,gid,0o640,1))
+            selected_code=('import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);'
+                           'import backend_health_alerts as h;h.COMPLETED_BACKUP_ROOT=Path(sys.argv[2]);'
+                           'sys.exit(0 if h.selected_backup_status(int(sys.argv[3]))==("verified","current") else 72)')
+            with patch.object(producer,"DATA",live):
+                producer.run_child([sys.executable,"-I","-B","-c",selected_code,str(source_code),str(archive),str(now)],
+                                   uid,gid,end,source_code)
+
     def test_selection_atomic_and_refuses_changed_prior(self):
         with tempfile.TemporaryDirectory() as scratch:
             root=Path(scratch); gid=os.getegid(); root.chmod(0o750)
