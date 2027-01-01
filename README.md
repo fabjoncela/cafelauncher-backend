@@ -289,6 +289,16 @@ The initial local import has been performed. It created revision 1 for FabMode, 
 
 ## Backup
 
+For separately reviewed automated backup staging, Linux's opt-in
+`backup.py --published-only <new-private-directory>` uses the complete SQLite
+online snapshot as the authoritative published release/tool inventory. It copies
+and checks only those immutable asset paths, never unpublished staged upload
+fragments or later releases. A concurrent profile edit or later publication
+does not make the snapshot inconsistent. The existing manual full-copy default
+remains unchanged and still requires pausing publishing. The opt-in candidate
+must be independently sealed and verified before selection; this command does
+not schedule backups, choose a snapshot, delete copies, or send alerts.
+
 Create each backup in a new or empty private directory outside the live backend data directory. The script uses SQLite's online backup API so committed WAL data is included, then copies the release and helper asset directories:
 
 ```powershell
