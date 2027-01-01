@@ -24,6 +24,7 @@ _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _MAX_FILES = 4096
 _MAX_BYTES = 64 * 1024**3
 _BUDGET = 120.0
+_DISK_RESERVE = 1024**3
 
 
 def _deadline(end):
@@ -39,7 +40,9 @@ def _component(value):
 
 def _published_inventory(db):
     inventory = {}
-    total = 0
+    total = db.stat().st_size
+    if total > _MAX_BYTES:
+        raise ValueError("Published backup size limit exceeded")
     def add(parts, size, sha):
         nonlocal total
         parts = tuple(_component(p) for p in parts)
@@ -54,9 +57,13 @@ def _published_inventory(db):
         c.execute("PRAGMA query_only=ON")
         for version, size, sha, msize, msha in c.execute(
                 "SELECT version,launcher_size,launcher_sha256,module_size,module_sha256 FROM releases"):
+            if not server._is_launcher_release_version(version):
+                raise ValueError("Invalid published release identity")
             add(("releases", version, "launcher.bin"), size, sha)
             add(("releases", version, "graphics-module.ps1"), msize, msha)
         for name, version, size, sha in c.execute("SELECT tool_name,version,size,sha256 FROM tool_assets"):
+            if name != "logihub" or not isinstance(version, str) or not server.TOOL_VERSION.fullmatch(version):
+                raise ValueError("Invalid published tool identity")
             add(("tools", name, version, "asset.bin"), size, sha)
     return inventory
 
@@ -101,13 +108,27 @@ def _published_copy(source_db, data_dir, destination):
     if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY") or os.geteuid() <= 0:
         raise ValueError("Published backup requires nonroot Linux")
     end = time.monotonic() + _BUDGET
+    if shutil.disk_usage(destination).free < _DISK_RESERVE + source_db.stat().st_size:
+        raise ValueError("Published backup disk reserve unavailable")
     root_fd = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         target_db = destination / source_db.name
         with closing(sqlite3.connect(source_db.as_uri() + "?mode=rw", uri=True, timeout=2)) as source, closing(sqlite3.connect(target_db)) as target:
-            source.backup(target, pages=128, progress=lambda *_: _deadline(end), sleep=0.1)
+            page_size = source.execute("PRAGMA page_size").fetchone()[0]
+            def progress(_status, _remaining, total):
+                _deadline(end)
+                if total * page_size > _MAX_BYTES or shutil.disk_usage(destination).free < _DISK_RESERVE:
+                    raise ValueError("Published backup size or disk reserve exceeded")
+            source.backup(target, pages=128, progress=progress, sleep=0.1)
         target_db.chmod(0o600)
+        with closing(sqlite3.connect(target_db.as_uri() + "?mode=ro", uri=True, timeout=2)) as c:
+            c.execute("PRAGMA query_only=ON")
+            c.set_progress_handler(lambda: int(time.monotonic() >= end), 1000)
+            if c.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise ValueError("Copied database integrity differs")
         inventory = _published_inventory(target_db)
+        if shutil.disk_usage(destination).free < _DISK_RESERVE + sum(size for size, _ in inventory.values()):
+            raise ValueError("Published backup disk reserve unavailable")
         for name in ("releases", "tools"):
             (destination / name).mkdir(mode=0o700)
         for parts, (size, digest) in inventory.items():
