@@ -21,6 +21,14 @@ def expect_refusal(callback, category):
 
 
 def main():
+    if sys.argv[1:] == ["--expect-timeout-refusal"]:
+        # This exercises the actual mismatched unit property, never supplies
+        # the value or bypasses the observer.
+        expect_refusal(verify_disposable_scope, "UnexpectedUnitTimeout")
+        print("DisposableSystemdWrongTimeoutRefused")
+        return
+    if sys.argv[1:]:
+        raise ValueError("Unexpected fixture arguments")
     verify_disposable_scope()
     with subprocess.Popen(["/usr/bin/python3", "-I", "-c", "import time; time.sleep(30)"],
                           user=65534, group=65534, extra_groups=[],

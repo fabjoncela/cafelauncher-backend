@@ -51,7 +51,7 @@ def _one_cgroup_path():
 def _properties(unit):
     keys = ("Id", "Type", "Transient", "FragmentPath", "DropInPaths",
             "KillMode", "Delegate", "ControlGroup", "MainPID", "ProtectControlGroups",
-            "PrivateMounts")
+            "PrivateMounts", "TimeoutStartUSec")
     command = ["/usr/bin/systemctl", "--system", "show", "--no-pager"]
     command.extend("--property=" + key for key in keys)
     command.extend(["--", unit])
@@ -108,6 +108,7 @@ def verify_disposable_scope():
     require(_read_bounded("/proc/1/comm").strip() == "systemd", "ActualSystemdRequired")
     path, unit = _one_cgroup_path()
     props = _properties(unit)
+    timeout = props.pop("TimeoutStartUSec")
     require(props == {
         "Id": unit, "Type": "oneshot", "Transient": "yes",
         "FragmentPath": "/run/systemd/transient/" + unit, "DropInPaths": "",
@@ -118,3 +119,7 @@ def verify_disposable_scope():
             "PrivateMountNamespaceRequired")
     _verify_membership(path)
     require(_one_cgroup_path() == (path, unit), "CgroupScopeChanged")
+    # systemctl show renders a 60-second time_usec as 1min. Any other output
+    # (including absent/ambiguous properties) fails closed; actual host proof
+    # remains mandatory.
+    require(timeout == "1min", "UnexpectedUnitTimeout")
