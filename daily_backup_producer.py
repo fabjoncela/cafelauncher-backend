@@ -144,6 +144,7 @@ def switch_selection(root_fd, previous, raw, gid, now):
 
 def retention_plan(receipts, selected, prior, now):
     """Pure planning only; input must first be individually held/verified by caller."""
+    receipts = tuple(receipts)
     rows = [decode_receipt(raw, now) for raw in receipts]
     require(len({r['snapshot'] for r in rows}) == len(rows), 'DuplicateReceipt')
     ordered = sorted(rows, key=lambda r:(r['completed_at'], r['snapshot']), reverse=True)
@@ -151,7 +152,7 @@ def retention_plan(receipts, selected, prior, now):
     for raw in (selected, prior):
         if raw is not None:
             name = decode_receipt(raw, now)['snapshot']
-            require(name in {r['snapshot'] for r in rows}, 'ProtectedReceiptUnverified')
+            require(raw in receipts, 'ProtectedReceiptUnverified')
             protected.add(name)
     return tuple(r['snapshot'] for r in ordered if r['snapshot'] not in protected)
 

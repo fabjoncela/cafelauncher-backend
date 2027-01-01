@@ -40,6 +40,22 @@ class ReceiptPlanningTests(unittest.TestCase):
         with self.assertRaises(ValueError): producer.retention_plan(raws+[b'{}'],raws[0],raws[1],now)
 
 
+    def test_retention_rejects_same_name_changed_protected_receipt(self):
+        now=1767225600
+        raws=[receipt(now-86400*i,i+1) for i in range(10)]
+        for index in (0,8):
+            original=producer.decode_receipt(raws[index],now)
+            for key, replacement in (('snapshot_inode',99),('db_inode',100),
+                                      ('completed_at',original['completed_at']-1)):
+                changed=producer.canonical_receipt(dict(original,**{key:replacement}),now)
+                self.assertNotEqual(changed,raws[index])
+                self.assertEqual(producer.decode_receipt(changed,now)['snapshot'],original['snapshot'])
+                selected=changed if index==0 else raws[0]
+                prior=changed if index==8 else raws[8]
+                with self.subTest(index=index,key=key), self.assertRaisesRegex(ValueError,'ProtectedReceiptUnverified'):
+                    producer.retention_plan(iter(raws),selected,prior,now)
+
+
 @unittest.skipUnless(os.name=='posix' and getattr(os,'geteuid',lambda:-1)()==0 and hasattr(os,'O_NOFOLLOW'),
                      'Actual disposable Linux root fixture required, no fake credentials')
 class RootDisposableTests(unittest.TestCase):
