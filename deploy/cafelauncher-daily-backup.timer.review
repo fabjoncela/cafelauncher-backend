@@ -1,0 +1,12 @@
+# Review-only; no bootstrap/install script consumes this unit.
+[Unit]
+Description=CafeLauncher verified daily backup schedule (explicit opt-in)
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Europe/Tirane
+AccuracySec=1min
+Persistent=true
+Unit=cafelauncher-daily-backup.service
+
+[Install]
+WantedBy=timers.target

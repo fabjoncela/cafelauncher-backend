@@ -1,0 +1,33 @@
+# Review-only; no bootstrap/install script consumes this unit.
+[Unit]
+Description=CafeLauncher verified daily backup (explicit opt-in)
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/opt/cafelauncher-backend/current
+ExecStart=/usr/bin/env -i PATH=/usr/bin:/bin LANG=C /usr/bin/python3 -I -B /opt/cafelauncher-backend/current/daily_backup_producer.py --create-one --cleanup-input --retain-seven
+TimeoutStartSec=660s
+TimeoutStopSec=30s
+KillMode=control-group
+SendSIGKILL=yes
+Restart=no
+Delegate=no
+UMask=0077
+NoNewPrivileges=yes
+PrivateMounts=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETUID CAP_SETGID CAP_KILL
+ReadOnlyPaths=/opt/cafelauncher-backend /var/lib/cafelauncher-backend
+ReadWritePaths=/var/lib/cafelauncher-backup-snapshots /var/lib/cafelauncher-backup-staging
+InaccessiblePaths=-/etc/cafelauncher-backend.env
