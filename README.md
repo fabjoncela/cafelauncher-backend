@@ -298,7 +298,8 @@ does not make the snapshot inconsistent. The existing manual full-copy default
 remains unchanged and still requires pausing publishing. The opt-in candidate
 must be independently sealed and verified before selection; this command does
 not schedule backups, choose a snapshot, delete copies, or send alerts. The
-producer checks a 1 GiB free-disk reserve and a total copied-data bound; its
+producer performs point-in-time 1 GiB free-disk reserve checks (not guaranteed
+allocation against other writers) and a total copied-data bound; its
 120-second cooperative I/O deadline cannot interrupt a blocked kernel read
 or write. The eventual automation must also enforce an external hard runtime
 limit and disk reservation before sealing or switching any selection.

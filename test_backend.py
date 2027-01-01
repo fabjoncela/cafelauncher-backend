@@ -1569,6 +1569,8 @@ class ApiTests(unittest.TestCase):
         old, later, staged = "2026.11.07.1", "2026.11.07.2", "2026.11.07.3"
         launcher = launcher_asset(b"immutable fixture")
         module = b"fixture graphics module"
+        tool_old, tool_later = "v1.2.3", "v1.2.4"
+        tool_asset = b"fixture immutable logihub"
         def upload(version, kind, data):
             self.assertEqual(self.request(f"/v1/admin/releases/{version}/{kind}", method="PUT",
                 body=data, token=token, content_type="application/octet-stream")[0], 201)
@@ -1577,8 +1579,12 @@ class ApiTests(unittest.TestCase):
             upload(version, "graphics-module", module)
             self.assertEqual(self.request(f"/v1/admin/releases/{version}/manifest",
                          method="PUT", body=b"{}", token=token)[0], 201)
+        def publish_tool(version):
+            self.assertEqual(self.request(f"/v1/admin/tools/logihub/{version}", method="PUT",
+                body=tool_asset, token=token, content_type="application/octet-stream")[0], 201)
         self.assertEqual(self.put_bundle(0, token=sync, cfg='sensitivity "1.2"\n')[0], 200)
         publish_version(old)
+        publish_tool(tool_old)
         upload(staged, "launcher", launcher)
         reviewed = inspect_staged_releases.inspect_staged_releases(staged)
         self.assertEqual(len(reviewed), 1)
@@ -1593,6 +1599,7 @@ class ApiTests(unittest.TestCase):
                 try:
                     self.assertEqual(self.put_bundle(1, token=sync, cfg='sensitivity "1.8"\n')[0], 200)
                     publish_version(later)
+                    publish_tool(tool_later)
                     self.assertEqual(inspect_staged_releases.remove_staged_release(staged, reviewed[0]["files"]), 1)
                 except BaseException as e:
                     errors.append(e)
@@ -1611,12 +1618,15 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(c.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
                 self.assertEqual(c.execute("SELECT * FROM profile_revisions ORDER BY profile_name, revision").fetchall(), baseline)
                 self.assertEqual(c.execute("SELECT version FROM releases").fetchall(), [(old,)])
+                self.assertEqual(c.execute("SELECT tool_name,version FROM tool_assets").fetchall(), [("logihub",tool_old)])
             files = {str(p.relative_to(candidate)) for p in candidate.rglob("*") if p.is_file()}
-            self.assertEqual(files, {live.name, f"releases/{old}/launcher.bin", f"releases/{old}/graphics-module.ps1"})
+            self.assertEqual(files, {live.name, f"releases/{old}/launcher.bin", f"releases/{old}/graphics-module.ps1", f"tools/logihub/{tool_old}/asset.bin"})
             self.assertEqual((candidate / "releases" / old / "launcher.bin").read_bytes(), launcher)
+            self.assertEqual((candidate / "tools" / "logihub" / tool_old / "asset.bin").read_bytes(), tool_asset)
         self.assertEqual(self.request("/v1/releases/latest")[0], 200)
         self.assertEqual(json.loads(self.request("/v1/releases/latest")[2])["version"], later)
         with closing(sqlite3.connect(live)) as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM tool_assets WHERE tool_name='logihub'").fetchone(), (2,))
             self.assertEqual(c.execute("SELECT MAX(revision) FROM profile_revisions WHERE profile_name='FabMode'").fetchone(), (2,))
         self.assertFalse((Path(self.temp.name) / "releases" / staged).exists())
 
