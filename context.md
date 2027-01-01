@@ -48,13 +48,20 @@ The existing manual backup remains unchanged. The optional published-only
 producer copies the complete SQLite snapshot and only immutable assets named
 by its copied database, excluding unpublished staging. A separate review
 writer seals an independent root-owned copy, verifies it and atomically switches
-a closed completion receipt; retention planning never deletes files yet.
+a closed completion receipt. Explicit opt-in retention runs only after durable
+selection and scratch identity readback under the original writer lock, preserving
+the selected and prior verified snapshots plus the seven newest; failures leave
+the committed selection and do not retry. Scratch inputs remain retained.
 The opt-in v2 health projection reports backup integrity and genuine completion
 age separately, with an independent stale/recovery phone incident. Existing
 v1 static backup and mirror monitoring remain valid; rollback retains the new
 backward-compatible consumer. See [producer review](deploy/DAILY-BACKUP-PRODUCER-REVIEW.md)
 and [receipt/consumer contract](home-remote/NOTIFICATIONS-DEPLOYMENT.md#optional-automated-backup-selection-receipt-source-review).
-No scheduler, real retention deletion or activation is enabled by this source.
+See [retention review](deploy/DAILY-BACKUP-RETENTION-REVIEW.md) and
+[disposable supervision fixture](deploy/DAILY-BACKUP-SUPERVISION-FIXTURE-REVIEW.md).
+No scheduler, production retention, scratch cleanup or activation is enabled by
+this source. Disposable supervision proves neither global FD absence nor actual
+cleanup authority; production remains held pending independent cleanup acceptance.
 
 ## Optional combined mirror and completed-backup verification (source review)
 The existing same-UID local mirror RPC collector remains mirror-only unless an

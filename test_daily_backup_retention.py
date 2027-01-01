@@ -253,6 +253,7 @@ real_retain=r._retain
 observed=[]
 def observe(fd,root,selected,previous,gid,end,inventory_reader,verify):
     assert previous==prior and selected!=prior
+    assert scratch_checks==[selected], 'scratch evidence must precede retention'
     assert p.read_selection(fd,gid,int(time.time()))==selected
     # Demonstrate original producer lock remains held: independent open
     # description must fail nonblocking exclusive acquisition.
@@ -271,10 +272,29 @@ def observe(fd,root,selected,previous,gid,end,inventory_reader,verify):
     observed.append(expected)
     return count
 r._retain=observe
+scratch_checks=[]
+real_scratch_review=p.review_selected_scratch
+def scratch_review(*args):
+    result=real_scratch_review(*args)
+    scratch_checks.append(args[4])
+    return result
+p.review_selected_scratch=scratch_review
 assert p.create_one(retain_seven=True)==0 and len(observed)==1
+assert scratch_checks==[(p.ROOT/'selected.json').read_bytes()]
 assert before-names()==observed[0]
 assert p.decode_receipt(prior,int(time.time()))['snapshot'] in names()
 assert not any(x.name.startswith('.retention-') for x in p.ROOT.iterdir())
+# A changed/uncertain input after durable selection must prevent retention.
+# This injects a refusal at the reviewed boundary, not a fake successful proof.
+before=names()
+prior=(p.ROOT/'selected.json').read_bytes()
+def refuse_scratch(*args):
+    raise ValueError('ScratchIdentityChanged')
+p.review_selected_scratch=refuse_scratch
+assert p.create_one(retain_seven=True)==72
+assert len(observed)==1 and before<names()
+assert (p.ROOT/'selected.json').read_bytes()!=prior
+assert p.decode_receipt(prior,int(time.time()))['snapshot'] in names()
 print('REAL_DISPOSABLE_WRITER_RETENTION_PASS')
 """
             result=subprocess.run([sys.executable,'-I','-B','-c',code,str(release)],

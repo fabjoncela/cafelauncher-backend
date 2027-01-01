@@ -69,7 +69,10 @@ Retention planning preserves seven newest verified snapshots plus exact
 current and previous even if older. The optional retention companion
 (DAILY-BACKUP-RETENTION-REVIEW.md) is called only from the durable post-switch
 branch under the original continuously held producer lock after capturing the
-prior exact receipt. First selection without prior skips deletion. It remains
+prior exact receipt, and only after successful selected scratch identity readback.
+Scratch uncertainty after durable selection returns a closed retention-unavailable
+status when retention would otherwise run; it does not delete or roll back.
+First selection without prior skips deletion. It remains
 off by default, and independently reviewed explicit rollout and native Linux
 tests are prerequisites. Failed, unknown and manual paths are never admitted
 as inputs or deletion targets. No scratch cleanup is included in this branch;
