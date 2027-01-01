@@ -68,6 +68,33 @@ socket ownership and process identity, then the new collector output, before
 enabling the consumer, and keep rollback to disabled monitoring available.
 No root-owned files, services, profiles or backups are changed by source review.
 
+### Optional automated backup selection receipt (source review)
+
+Static `--backup-dir` and ordinary mirror-only projection remain version 1.
+An explicitly opted-in `--mirror-local-rpc --backup-selection` collector reads
+only the fixed root's `selected.json` and the selected automated snapshot's
+`completion.json`, which must be byte-identical, root-owned/backend-group
+0640 single-link canonical sorted compact ASCII JSON plus newline (max 1024
+bytes). Exact version-1 receipt fields are `version`, `snapshot` (canonical
+`auto-YYYYMMDDTHHMMSSZ-<32 lowercase hex>`), integer UTC `completed_at`,
+`snapshot_dev`, `snapshot_inode`, `db_dev`, `db_inode`. The name's creation
+timestamp is only a bounded consistency check (completion within 3600 seconds),
+not a freshness source. Receipt and snapshot/DB identity are checked before
+and after the existing independent integrity/asset verifier. Only the
+trusted future writer may issue the completion receipt after sealing and
+verifying the snapshot, then atomically commit the selected pointer.
+The receipt itself is metadata, not a published asset or part of the copied
+database inventory.
+
+The opt-in collector emits closed projection version 2, adding only
+`backup_age` (`current`, `stale`, `unknown`), independent of `backup` integrity.
+Age is stale strictly after 86400 seconds from the genuine completion, never
+from directory mtime or verification polling. Invalid/future/missing/replaced
+receipt or identity is Unknown for both. The new reader validates both closed
+versions; existing installed consumers must not be given version 2 until
+the coordinated upgrade. This review provides no writer, selection mutation,
+retention, automatic job, age notification or activation.
+
 ### Consumer host UID boundary (source review)
 
 Render the [consumer-only unit template](cafe-home-notification-health-consume.service.in)

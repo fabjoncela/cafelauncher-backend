@@ -436,6 +436,81 @@ class CompletedBackupRpcTests(unittest.TestCase):
         with patch.object(health, "_MAX_COMPLETED_WITNESSES", 1):
             self.assertEqual(health.completed_backup_status(self.snapshot), "unknown")
 
+    def selected_receipt(self, completed=1767225600):
+        name = "auto-20260101T000000Z-" + "a" * 32
+        # Rename the disposable snapshot only; its stable inode is retained.
+        target = self.archive / name
+        if self.snapshot != target:
+            self.snapshot.rename(target)
+            self.snapshot = target
+            self.db = target / "cafelauncher.sqlite3"
+            self.asset = target / "tools/tool/1.2/asset.bin"
+        ds, bs = target.stat(), self.db.stat()
+        data = {"version": 1, "snapshot": name, "completed_at": completed,
+                "snapshot_dev": ds.st_dev, "snapshot_inode": ds.st_ino,
+                "db_dev": bs.st_dev, "db_inode": bs.st_ino}
+        import json
+        raw = (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+        for path in (self.archive / "selected.json", target / "completion.json"):
+            path.write_bytes(raw)
+            path.chmod(0o640)
+        return data
+
+    def test_selected_receipt_age_boundary_and_integrity_are_independent(self):
+        data = self.selected_receipt()
+        stamp = data["completed_at"]
+        self.assertEqual(health.selected_backup_status(stamp + 86400), ("verified", "current"))
+        self.assertEqual(health.selected_backup_status(stamp + 86401), ("verified", "stale"))
+        original = self.asset.read_bytes()
+        self.asset.write_bytes(b"x" * len(original))
+        self.assertEqual(health.selected_backup_status(stamp + 1), ("failed", "current"))
+        self.asset.write_bytes(original)
+        self.assertEqual(health.selected_backup_status(stamp + 1), ("verified", "current"))
+
+    def test_selection_refuses_future_mismatch_symlink_or_replacement(self):
+        data = self.selected_receipt()
+        stamp = data["completed_at"]
+        self.assertEqual(health.selected_backup_status(stamp - 1), ("unknown", "unknown"))
+        selected = self.archive / "selected.json"
+        initial = selected.read_bytes()
+        selected.write_bytes(initial + b" ")
+        self.assertEqual(health.selected_backup_status(stamp), ("unknown", "unknown"))
+        selected.write_bytes(initial)
+        other = self.archive / "other.json"
+        selected.rename(other)
+        selected.symlink_to(other)
+        self.assertEqual(health.selected_backup_status(stamp), ("unknown", "unknown"))
+        selected.unlink()
+        other.rename(selected)
+        original = health.completed_backup_status
+        def replaced(path):
+            result = original(path)
+            # A same-byte pointer replacement is an uncertain multi-step observation.
+            other.write_bytes(initial)
+            other.chmod(0o640)
+            os.replace(other, selected)
+            return result
+        with patch.object(health, "completed_backup_status", side_effect=replaced):
+            self.assertEqual(health.selected_backup_status(stamp), ("unknown", "unknown"))
+
+    def test_selected_cli_v2_only_and_reader_accepts_v1(self):
+        data = self.selected_receipt()
+        stamp = data["completed_at"]
+        projection = self.root / "projection.json"
+        with (patch.object(health, "local_mirror_status", return_value="current"),
+              patch.object(health.time, "time", return_value=stamp + 1)):
+            self.assertEqual(health.main(["project", "--mirror-local-rpc", "--backup-selection",
+                                          "--projection", str(projection)]), 0)
+        p = health.read_projection(projection, os.geteuid(), stamp + 1)
+        self.assertEqual(p, {"version": 2, "observed_at": stamp + 1, "mirror": "current",
+                             "backup": "verified", "backup_age": "current"})
+        v1 = {"version": 1, "observed_at": stamp, "mirror": "current", "backup": "unknown"}
+        self.assertEqual(health.validate_projection(v1, stamp), v1)
+        with self.assertRaises(ValueError):
+            health.validate_projection({**v1, "backup_age": "current"}, stamp)
+        with self.assertRaises(ValueError):
+            health.validate_projection({**v1, "version": 2}, stamp)
+
     def test_cli_combined_projection_uses_only_existing_static_copy(self):
         projection = self.root / "projection.json"
         with (patch.object(health, "local_mirror_status", return_value="lag"),
