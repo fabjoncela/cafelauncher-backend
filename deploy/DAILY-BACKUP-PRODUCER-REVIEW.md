@@ -88,3 +88,26 @@ static verifier readback, interruption/failure atomicity, and external
 supervision before the implementation is admitted. Cross-test canonical receipt
 with exact selection reader after branch integration. Windows pure tests do
 not establish Linux privilege or deployment readiness.
+
+
+## Scratch evidence prerequisite only (no cleanup authority)
+
+The writer retains the exact input directory descriptor through the completed
+selector transition under the existing producer lock. It records closed
+source entry identities during seal, verifies them again after copying, then
+rechecks the same selected receipt and input root/entry identities after the
+durable transition. The same-suffix input alone is eligible for later review;
+the renamed seal is the completed snapshot and is not scratch. A failed
+post-selection scratch check is reported separately from the successful
+snapshot selection. Both outcomes deliberately retain the input and forbid
+unattended scheduling; failed, unknown and manual paths remain untouched.
+
+The existing child wait confirms only the fixed child leader exited, not
+absence of descendants or unrelated backend-UID open descriptors. No recursive
+deletion or cleanup call is admitted. A later separately reviewed cleanup
+implementation must establish bounded, genuine child/supervisor quiescence and
+keep held input/selector/producer lock evidence, use a backend-UID no-follow
+dirfd cleanup rather than privileged recursive deletion, and allow root to
+remove only the verified empty same-run directory under its held trusted
+parent. Any mismatch/uncertainty retains the path. Do not infer global FD
+absence or schedule periodic writes pending real Linux cleanup tests.

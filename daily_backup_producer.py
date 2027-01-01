@@ -175,26 +175,34 @@ def run_child(argv, uid, gid, end, cwd):
             raise
 
 
-def stage_tree(fd, uid, end, prefix=(), depth=0):
+def stage_tree(fd, uid, end, prefix=(), depth=0, *, observed=None, device=None):
     deadline(end)
     require(depth <= 4, 'StagingDepthInvalid')
     result = set()
+    if device is None:
+        device = os.fstat(fd).st_dev
     for name in os.listdir(fd):
         require(re.fullmatch(r'[A-Za-z0-9_.-]{1,100}',name) and name not in ('.','..'), 'StagingNameInvalid')
         s = os.stat(name, dir_fd=fd, follow_symlinks=False)
         require(s.st_uid == uid and not stat.S_IMODE(s.st_mode) & 0o022, 'StagingAuthorityInvalid')
         parts = prefix + (name,)
+        require(s.st_dev == device, 'StagingDeviceChanged')
+        if observed is not None:
+            require(parts not in observed and len(observed) < MAX_NAMES, 'StagingInventoryLimit')
+            observed[parts] = identity(s)
         if stat.S_ISDIR(s.st_mode):
             child = os.open(name, DIRFLAGS, dir_fd=fd)
             try:
                 require(identity(os.fstat(child)) == identity(s), 'StagingDirectoryChanged')
                 result.add((parts, True))
-                result.update(stage_tree(child, uid, end, parts, depth+1))
+                result.update(stage_tree(child, uid, end, parts, depth+1, observed=observed, device=device))
+                require(identity(os.fstat(child)) == identity(s), 'StagingDirectoryChanged')
             finally:
                 os.close(child)
         else:
             require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1, 'StagingFileInvalid')
             result.add((parts, False))
+        require(identity(os.stat(name, dir_fd=fd, follow_symlinks=False)) == identity(s), 'StagingEntryChanged')
         require(len(result) <= MAX_NAMES, 'StagingInventoryLimit')
     return result
 
@@ -235,7 +243,9 @@ def copy_file(source_root, target, parts, uid, gid, limit, end):
 
 def seal(source_fd, target, uid, gid, end, inventory_reader):
     # Destination is root-created mode0700; backend-owned files never get chowned.
-    first = stage_tree(source_fd, uid, end)
+    source_root = identity(os.fstat(source_fd))
+    observed = {}
+    first = stage_tree(source_fd, uid, end, observed=observed)
     db_size = copy_file(source_fd,target,(DB,),uid,gid,MAX_BYTES,end)
     inventory = inventory_reader(target/DB)
     expected_files = {(DB,), *inventory}
@@ -247,7 +257,9 @@ def seal(source_fd, target, uid, gid, end, inventory_reader):
         target.joinpath(*parts).mkdir(mode=0o700)
     for parts,(size,_) in inventory.items():
         require(copy_file(source_fd,target,parts,uid,gid,size,end)==size, 'SealAssetSizeDiffers')
-    require(stage_tree(source_fd,uid,end)==expected, 'StagingInventoryChanged')
+    final = {}
+    require(stage_tree(source_fd,uid,end,observed=final)==expected and observed==final
+            and identity(os.fstat(source_fd))==source_root, 'StagingInventoryChanged')
     # Closed target inventory before exposure, no SQLite sidecars.
     actual = {(tuple(p.relative_to(target).parts),p.is_dir()) for p in target.rglob('*')}
     require(actual == expected, 'SealedInventoryDiffers')
@@ -257,6 +269,24 @@ def seal(source_fd, target, uid, gid, end, inventory_reader):
             os.fchown(fd,0,gid); os.fchmod(fd,0o750); os.fsync(fd)
         finally:
             os.close(fd)
+    return source_root, observed
+
+
+def review_selected_scratch(root_fd, stage_fd, source_fd, source_name, raw, gid, uid, now, end, captured):
+    """Read-only continuity check, NOT cleanup authority or scope quiescence."""
+    candidate = decode_receipt(raw, now)
+    require(source_name == "input-"+candidate["snapshot"][5:], "ScratchNameMismatch")
+    exact_dir(root_fd,0,gid,0o750)
+    exact_dir(stage_fd,0,gid,0o710)
+    exact_dir(source_fd,uid,gid,0o700)
+    require(read_selection(root_fd,gid,now) == raw, "ScratchSelectionChanged")
+    origin, entries = captured
+    current = {}
+    stage_tree(source_fd,uid,end,observed=current)
+    require(current == entries and identity(os.fstat(source_fd)) == origin ==
+            identity(os.stat(source_name,dir_fd=stage_fd,follow_symlinks=False)), "ScratchIdentityChanged")
+    deadline(end)
+    require(read_selection(root_fd,gid,now) == raw, "ScratchSelectionChanged")
 
 
 def trusted_source():
@@ -306,32 +336,40 @@ def create_one():
                 require(identity(os.fstat(fd))==identity(os.stat(source.name,dir_fd=stage_fd,follow_symlinks=False)),'StagingRootChanged')
                 os.mkdir(target.name,0o700,dir_fd=root_fd)
                 # Root-owned independent copy; stage never becomes the selected path.
-                seal(fd,target,uid,gid,end,backup._published_inventory)
+                captured=seal(fd,target,uid,gid,end,backup._published_inventory)
+                dest_fd=os.open(target.name,DIRFLAGS,dir_fd=root_fd)
+                try:
+                    os.fchown(dest_fd,0,gid); os.fchmod(dest_fd,0o750); os.fsync(dest_fd)
+                    require(name not in os.listdir(root_fd),'SnapshotExists')
+                    os.rename(target.name,name,src_dir_fd=root_fd,dst_dir_fd=root_fd)
+                    os.fsync(root_fd)
+                    check_code=('import sys; sys.path.insert(0,sys.argv[1]); import backend_health_alerts as h; '
+                                'from pathlib import Path; sys.exit(0 if h.completed_backup_status(Path(sys.argv[2]))=="verified" else 71)')
+                    run_child(['/usr/bin/python3','-I','-c',check_code,str(release),str(ROOT/name)],uid,gid,end,release)
+                    d=exact_dir(dest_fd,0,gid,0o750)
+                    db_fd=os.open(DB,FILEFLAGS,dir_fd=dest_fd)
+                    try:
+                        db=exact_file(db_fd,0,gid,0o640)
+                    finally:
+                        os.close(db_fd)
+                    completed=int(time.time()); deadline(end)
+                    raw=canonical_receipt(dict(version=1,snapshot=name,completed_at=completed,snapshot_dev=d.st_dev,
+                                               snapshot_inode=d.st_ino,db_dev=db.st_dev,db_inode=db.st_ino),completed)
+                    write_new(dest_fd,'completion.json',raw,gid)
+                    deadline(end)
+                    switch_selection(root_fd,previous,raw,gid,completed)
+                    # Post-commit scratch identity failures do not invalidate the verified snapshot.
+                    # No cleanup is authorized; the child scope cannot yet prove quiescence.
+                    try:
+                        review_selected_scratch(root_fd,stage_fd,fd,source.name,raw,gid,uid,completed,end,captured)
+                    except Exception:
+                        print("BackupScratchIdentityUncertain",file=sys.stderr)
+                    else:
+                        print("BackupScratchRetainedAwaitingSupervisedCleanup",file=sys.stderr)
+                finally:
+                    os.close(dest_fd)
             finally:
                 os.close(fd)
-            dest_fd=os.open(target.name,DIRFLAGS,dir_fd=root_fd)
-            try:
-                os.fchown(dest_fd,0,gid); os.fchmod(dest_fd,0o750); os.fsync(dest_fd)
-                require(name not in os.listdir(root_fd),'SnapshotExists')
-                os.rename(target.name,name,src_dir_fd=root_fd,dst_dir_fd=root_fd)
-                os.fsync(root_fd)
-                check_code=('import sys; sys.path.insert(0,sys.argv[1]); import backend_health_alerts as h; '
-                            'from pathlib import Path; sys.exit(0 if h.completed_backup_status(Path(sys.argv[2]))=="verified" else 71)')
-                run_child(['/usr/bin/python3','-I','-c',check_code,str(release),str(ROOT/name)],uid,gid,end,release)
-                d=exact_dir(dest_fd,0,gid,0o750)
-                db_fd=os.open(DB,FILEFLAGS,dir_fd=dest_fd)
-                try:
-                    db=exact_file(db_fd,0,gid,0o640)
-                finally:
-                    os.close(db_fd)
-                completed=int(time.time()); deadline(end)
-                raw=canonical_receipt(dict(version=1,snapshot=name,completed_at=completed,snapshot_dev=d.st_dev,
-                                           snapshot_inode=d.st_ino,db_dev=db.st_dev,db_inode=db.st_ino),completed)
-                write_new(dest_fd,'completion.json',raw,gid)
-                deadline(end)
-                switch_selection(root_fd,previous,raw,gid,completed)
-            finally:
-                os.close(dest_fd)
         finally:
             os.close(lock)
     finally:

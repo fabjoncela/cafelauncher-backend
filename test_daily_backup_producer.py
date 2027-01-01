@@ -175,6 +175,48 @@ class RootDisposableTests(unittest.TestCase):
                 producer.run_child([sys.executable,"-I","-B","-c",selected_code,str(source_code),str(archive),str(now)],
                                    uid,gid,end,source_code)
 
+    def test_selected_scratch_review_is_read_only_and_refuses_change(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            base=Path(scratch); root=base/'snapshots'; stages=base/'stages'
+            uid,gid=65534,65534
+            for directory,mode in ((root,0o750),(stages,0o710)):
+                directory.mkdir(); os.chown(directory,0,gid); directory.chmod(mode)
+            now=int(time.time())
+            name='auto-'+datetime.fromtimestamp(now-1,timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+('1'*32)
+            source_name='input-'+name[5:]
+            source=stages/source_name; source.mkdir(); os.chown(source,uid,gid); source.chmod(0o700)
+            input_file=source/producer.DB; input_file.write_bytes(b'input')
+            os.chown(input_file,uid,gid); input_file.chmod(0o600)
+            complete=root/name; complete.mkdir(); os.chown(complete,0,gid); complete.chmod(0o750)
+            db=complete/producer.DB; db.write_bytes(b'sealed')
+            os.chown(db,0,gid); db.chmod(0o640)
+            raw=producer.canonical_receipt(dict(version=1,snapshot=name,completed_at=now,
+                snapshot_dev=complete.stat().st_dev,snapshot_inode=complete.stat().st_ino,
+                db_dev=db.stat().st_dev,db_inode=db.stat().st_ino),now)
+            r,sf,fd,cf=(os.open(x,producer.DIRFLAGS) for x in (root,stages,source,complete))
+            try:
+                entries={}; producer.stage_tree(fd,uid,time.monotonic()+10,observed=entries)
+                captured=(producer.identity(os.fstat(fd)),entries)
+                def review(source_name=source_name):
+                    producer.review_selected_scratch(r,sf,fd,source_name,raw,gid,uid,
+                        now,time.monotonic()+10,captured)
+                with self.assertRaisesRegex(ValueError,'ScratchSelectionChanged'): review()
+                producer.write_new(cf,'completion.json',raw,gid)
+                producer.switch_selection(r,None,raw,gid,now)
+                review()
+                self.assertEqual(input_file.read_bytes(),b'input')
+                with self.assertRaisesRegex(ValueError,'ScratchNameMismatch'): review('manual-copy')
+                extra=source/'extra'; extra.write_bytes(b'unknown')
+                os.chown(extra,uid,gid); extra.chmod(0o600)
+                with self.assertRaisesRegex(ValueError,'ScratchIdentityChanged'): review()
+                self.assertEqual(extra.read_bytes(),b'unknown')
+                self.assertEqual(db.read_bytes(),b'sealed')
+                self.assertEqual(producer.read_selection(r,gid,now),raw)
+            finally:
+                for handle in (cf,fd,sf,r):
+                    os.close(handle)
+
+
     def test_selection_atomic_and_refuses_changed_prior(self):
         with tempfile.TemporaryDirectory() as scratch:
             root=Path(scratch); gid=os.getegid(); root.chmod(0o750)
