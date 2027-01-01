@@ -1,13 +1,17 @@
 # Optional daily backup retention (source review only)
 
 The existing producer's pure seven-success retention plan is unchanged. This
-separate companion is **not called by the producer yet**, has no executable
-command, timer, installer or production setting, and is disabled by default.
-No source merge alone enables deletion. A separately reviewed explicit
-operator rollout must wire the call directly after a new durable,
-independently verified selection, retaining the original producer lock
-continuously, the prior receipt and the same hard runtime deadline/cgroup.
-Never invoke as a standalone cleanup of historical snapshots.
+separate companion has no standalone command or independently callable
+production deletion entry, timer, installer or production setting. Only an
+explicit `--create-one --retain-seven` invocation enables retention, requiring
+separate reviewed operator rollout. Without that option nothing is deleted.
+The sole production call is inline after a new durable, independently verified
+selection within the original writer transaction, with the exact prior receipt
+captured under the same continuously held original producer lock and the same
+hard runtime deadline/cgroup. No new lock is opened/re-acquired to admit
+retention. A first selection without prior receipt never deletes.
+Exit 72 separately reports already committed selection with uncertain retention;
+never roll back or retry automatically. No source merge alone enables deletion.
 
 The function counts only exact `auto-YYYYMMDDTHHMMSSZ-<32 lower hex>` snapshots
 whose canonical root-owned completion receipt agrees with the exact directory
@@ -49,6 +53,12 @@ synthetic fixture verifier and inventory, and is not production admission.
 Tests: `python -B -m unittest -v test_daily_backup_retention.py`. The default-off
 test is portable; `RootRetentionTests` require actual disposable Linux root
 and exercise exact eligibility, unexpected inventory, symlink/hardlink,
-protected receipt mismatch, changed selection and changed candidate. They
-test mechanics only; integrated real database/UID verification and negative
-interruption tests must still complete before production rollout.
+protected receipt mismatch, changed selection/candidate, missing prior and
+interrupted quarantine. These test
+mechanics only. `RootWriterRetentionIntegration` redirects paths to a unique
+root-owned temporary deployment and uses the actual nonroot child UID, exact
+producer and independent static verifier source against SQLite and real
+published asset bytes. It tests first-selection no deletion, fresh second
+selection, eligibility, and competing lock refusal. Historical fixture
+receipts are fixture setup, not production evidence. Hosted root execution
+and independent rollout review remain required.

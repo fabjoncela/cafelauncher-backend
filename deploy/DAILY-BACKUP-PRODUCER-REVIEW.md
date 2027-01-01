@@ -1,7 +1,8 @@
 # Daily backup producer review (source only)
 
 `daily_backup_producer.py --create-one` is an explicit one-shot entry, not a
-scheduler, installer, deletion command, or new privilege grant. It refuses the
+scheduler, installer, or privilege grant. Optional retention is separately
+reviewed and disabled unless explicit `--retain-seven` accompanies creation. It refuses the
 normal nonroot invocation and all alternate directory arguments. Do not install,
 run, or grant sudo for it on a production server based on this source review.
 Actual deployment, exact source/receipt integration, independent privileged
@@ -64,17 +65,15 @@ If failure occurs after selector rename but before durable readback, report
 uncertain and never infer which selection survived or start retention. Before
 rename any failure preserves existing selection. No automatic retry.
 
-Retention is a **pure plan function only**, not a filesystem deleter. Its inputs
-must be genuinely completed, independently reverified receipts and held trusted
-closed candidates. It retains seven newest verified snapshots plus any current
-and previous verified selection even if older. Malformed, duplicate, missing
-protected receipt or uncertain identity refuses the plan. Unknown/manual and
-failed/staging paths must never be admitted as inputs or deletion targets.
-A later reviewed retention writer would require exact root-held directory and
-file identities, repeat independent verification and selector stability, a
-bounded supervised deletion mechanism, owner opt-in and separate real tests.
-The current source intentionally deletes nothing, even its own scratch; do not
-schedule it unattended yet. Failed unselected paths need separate recovery.
+Retention planning preserves seven newest verified snapshots plus exact
+current and previous even if older. The optional retention companion
+(DAILY-BACKUP-RETENTION-REVIEW.md) is called only from the durable post-switch
+branch under the original continuously held producer lock after capturing the
+prior exact receipt. First selection without prior skips deletion. It remains
+off by default, and independently reviewed explicit rollout and native Linux
+tests are prerequisites. Failed, unknown and manual paths are never admitted
+as inputs or deletion targets. No scratch cleanup is included in this branch;
+do not schedule unattended until the separate scratch review is completed.
 
 ## Test status
 

@@ -9,9 +9,7 @@ import os
 import re
 import secrets
 import stat
-import sys
 import time
-from pathlib import Path
 
 import daily_backup_producer as producer
 
@@ -161,9 +159,9 @@ def delete_tree(fd, tree, gid, mount, end, guard, prefix=()):
 
 
 def _retain(root_fd, root, selected, prior, gid, end, inventory_reader, verify):
-    """Disposable-test seam. Production entry separately pins root and lock."""
+    """Private transaction helper and disposable-test seam; never a standalone operation."""
     mount = assert_root(root_fd,root,gid)
-    producer.require(selected is not None and selected != prior, 'NewSelectionRequired')
+    producer.require(selected is not None and prior is not None and selected != prior, 'NewSelectionRequired')
     protected_unchanged(root_fd,selected,prior,gid)
     qualified = {}
     # Count only matching auto paths; manual/failed/staging/quarantine untouched.
@@ -233,34 +231,6 @@ def _retain(root_fd, root, selected, prior, gid, end, inventory_reader, verify):
     return deleted
 
 
-def retain_after_selection(*, enabled=False, root_fd, lock_fd, selected, prior, end):
-    """No action by default. Future reviewed producer calls with enabled=True.
 
-    Must be called directly after durable successful selection, with original
-    lock FD still continuously held. Never usable as an independent sweep.
-    """
-    if not enabled:
-        return 0
-    producer.require(enabled is True and sys.platform=='linux' and os.geteuid()==0,'RootLinuxRequired')
-    import fcntl
-    import pwd
-    release = producer.trusted_source()
-    st = Path(__file__).lstat()
-    producer.require(Path(__file__).resolve().parent==release and stat.S_ISREG(st.st_mode)
-                     and st.st_uid==0 and not stat.S_IMODE(st.st_mode)&0o022,'RetentionSourceInvalid')
-    account = pwd.getpwnam('cafelauncher')
-    uid,gid=account.pw_uid,account.pw_gid
-    producer.require(uid>0 and gid>0 and producer.ROOT.resolve()==producer.ROOT,'RetentionAuthorityInvalid')
-    lock = os.fstat(lock_fd)
-    producer.require(stat.S_ISREG(lock.st_mode) and lock.st_uid==0 and lock.st_nlink==1
-                     and stat.S_IMODE(lock.st_mode)==0o600
-                     and producer.identity(lock)==producer.identity(os.stat('.daily.lock',dir_fd=root_fd,follow_symlinks=False)),
-                     'RetentionLockInvalid')
-    fcntl.flock(lock_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)  # same original open description
-    import backup
-    check_code=('import sys; sys.path.insert(0,sys.argv[1]); import backend_health_alerts as h; '
-                'from pathlib import Path; sys.exit(0 if h.completed_backup_status(Path(sys.argv[2]))=="verified" else 71)')
-    def verify(path):
-        producer.run_child(['/usr/bin/python3','-I','-c',check_code,str(release),str(path)],uid,gid,end,release)
-        return True
-    return _retain(root_fd,producer.ROOT,selected,prior,gid,end,backup._published_inventory,verify)
+if __name__ == "__main__":
+    raise SystemExit("Retention is available only inside a newly completed producer transaction.")

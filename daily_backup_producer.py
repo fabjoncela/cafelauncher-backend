@@ -300,12 +300,18 @@ def trusted_source():
     return release
 
 
-def create_one():
+def create_one(*, retain_seven=False):
     require(sys.platform == 'linux' and os.geteuid() == 0, 'RootLinuxRequired')
     require(ROOT.resolve()==ROOT and STAGING.resolve()==STAGING, 'BackupRootInvalid')
     import fcntl
     import pwd
     release = trusted_source()
+    require(type(retain_seven) is bool, 'RetentionOptInInvalid')
+    if retain_seven:
+        companion = release/'daily_backup_retention.py'
+        entry = companion.lstat()
+        require(stat.S_ISREG(entry.st_mode) and entry.st_uid==0
+                and not stat.S_IMODE(entry.st_mode)&0o022, 'RetentionSourceInvalid')
     account = pwd.getpwnam('cafelauncher'); uid,gid=account.pw_uid,account.pw_gid
     require(uid>0 and gid>0, 'BackendUserInvalid')
     sys.path.insert(0,str(release))
@@ -364,8 +370,32 @@ def create_one():
                         review_selected_scratch(root_fd,stage_fd,fd,source.name,raw,gid,uid,completed,end,captured)
                     except Exception:
                         print("BackupScratchIdentityUncertain",file=sys.stderr)
+                        if retain_seven and previous is not None:
+                            print("BackupCompletedSelectedRetentionUnavailable",file=sys.stderr)
+                            return 72
                     else:
                         print("BackupScratchRetainedAwaitingSupervisedCleanup",file=sys.stderr)
+                    # Deliberately inline: only this post-switch branch may invoke
+                    # retention, after actual verification and durable selection,
+                    # using prior captured under the continuously held original
+                    # writer lock. No separate lock re-acquisition or sweep entry.
+                    # A first selection has no prior receipt; never delete then.
+                    if retain_seven and previous is not None:
+                        try:
+                            import daily_backup_retention
+                            require(Path(daily_backup_retention.__file__).resolve()==companion,
+                                    'RetentionSourceInvalid')
+                            def verify(candidate):
+                                run_child(['/usr/bin/python3','-I','-c',check_code,str(release),str(candidate)],
+                                          uid,gid,end,release)
+                                return True
+                            daily_backup_retention._retain(root_fd,ROOT,raw,previous,gid,end,
+                                                          backup._published_inventory,verify)
+                        except Exception:
+                            # Selection has already durably committed. Retention
+                            # uncertainty is distinct; do not roll back or retry.
+                            print('BackupCompletedSelectedRetentionUnavailable',file=sys.stderr)
+                            return 72
                 finally:
                     os.close(dest_fd)
             finally:
@@ -374,18 +404,21 @@ def create_one():
             os.close(lock)
     finally:
         os.close(stage_fd); os.close(root_fd)
-    # No cleanup or deletion, even on success; retention is separately reviewed.
+    # No scratch deletion in this source branch.
     print('BackupCompletedSelected')
+    return 0
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--create-one',action='store_true')
+    parser.add_argument('--retain-seven',action='store_true',
+                        help='Explicit opt-in only with a newly created verified backup')
     args=parser.parse_args()
     if not args.create_one:
         parser.error('Explicit one-shot creation required; no default action')
     try:
-        create_one()
+        return create_one(retain_seven=args.retain_seven)
     except Exception:
         print('BackupUnavailableOrSelectionUncertain',file=sys.stderr)
         return 71
